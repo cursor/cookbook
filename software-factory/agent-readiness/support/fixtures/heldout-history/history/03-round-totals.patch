@@ -1,0 +1,25 @@
+diff --git a/src/cart.js b/src/cart.js
+index 3eb9b64..76ad4cb 100644
+--- a/src/cart.js
++++ b/src/cart.js
+@@ -17,7 +17,7 @@ export function total(prices) {
+   for (const p of prices) {
+     sum += p;
+   }
+-  return sum;
++  return Math.round(sum * 100) / 100;
+ }
+ 
+ export function isAdult(age) {
+diff --git a/test/cart.test.js b/test/cart.test.js
+index eff273d..bda5cbc 100644
+--- a/test/cart.test.js
++++ b/test/cart.test.js
+@@ -17,6 +17,7 @@ test("isValidCode wants a 6-character string", () => {
+ 
+ test("total adds the prices", () => {
+   assert.equal(total([]), 0);
++  assert.equal(total([0.1, 0.2]), 0.3);
+   assert.equal(total([1, 2, 3]), 6);
+ });
+ 

@@ -1,28 +1,44 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { inventory, orgSkillBuilders } from "./lib/assets.ts";
 import { addContractCommand, checkComponent, discoverContract } from "./lib/contract.ts";
 import { compareAudits, weakeningFlags } from "./lib/diff.ts";
 import { addEvidence, recordObservation } from "./lib/evidence.ts";
+import { levelResult } from "./lib/format.ts";
 import { ghAvailable, ghJson } from "./lib/gh.ts";
+import { HOOKS_FILE, guardInstalled, installGuard, probeGuard, uninstallGuard } from "./lib/guard.ts";
 import { auditIds, loadSealedAudit, pushHistory, readHistory, readRoadmap, writeRoadmap } from "./lib/history.ts";
+import { foreignLockfiles } from "./lib/languages/index.ts";
 import { MAX_PRS, computeOutcomes, fetchPrs, loadPrsFile } from "./lib/outcomes.ts";
+import { PREVIEW } from "./lib/preview.ts";
 import { buildProfile } from "./lib/profile.ts";
 import { redact } from "./lib/redact.ts";
-import { evidenceFromPhase, hostExecutor, newBudget, registryValuesOf, replay, runContract } from "./lib/replay.ts";
+import { MEMORY_ENV, memoryOverride } from "./lib/container.ts";
+import { ALLOW_HOST_ENV, HOST_NOT_ALLOWED, assertPlatformSupported, evidenceFromPhase, hostAllowed, hostExecutor, newBudget, reapOrphans, recordHostConsent, registryValuesOf, replay, runContract } from "./lib/replay.ts";
 import { latestRubricVersion, loadRubric } from "./lib/rubric.ts";
-import { SCAN_BOUND_MINUTES, sampledScope } from "./lib/scope.ts";
+import { SCAN_BOUND_MINUTES, capCutFolders, sampledScope } from "./lib/scope.ts";
 import { validateAgainst } from "./lib/schema.ts";
-import { blockedBy, componentStates } from "./lib/score.ts";
+import { componentStates, gatingInstruction, heldForReview, secretScanShort } from "./lib/score.ts";
+import type { Rubric } from "./lib/rubric.ts";
+import { VERDICT_WORD, blockedBy, judge, verdictWord } from "./lib/verdict.ts";
 import { buildSealedReport, recheck, seal, verifySeal } from "./lib/seal.ts";
+import { LEASE_HOURS, endSession, lease, recordGrant, startSession } from "./lib/session.ts";
+import { cleanupLeftovers } from "./lib/cleanup.ts";
 import { composeServices, renderEnvFiles, renderVerifySkill, serviceKey, writeFiles } from "./lib/skill.ts";
 import { staticSignals } from "./lib/signals.ts";
 import { instructionItems, safetyScan } from "./lib/static.ts";
-import type { Audit, CommandKind, Narration, Result, Roadmap, ScanBound, ScenarioId, ScenarioSpec, Strength, Tier } from "./lib/types.ts";
-import { addDays, exists, fail, git, nowIso, randomHex, readJson, readText, sha256, today, writeJson } from "./lib/util.ts";
-import { commitReader, currentDraftId, initAudit, loadDraft, paths, refreshTree, releaseManifest, resolveRepo, saveDraft, scratchTree } from "./lib/workspace.ts";
+import type { NarrationChoices } from "./lib/model.ts";
+import { WORKS_LEAD, slotErrors } from "./lib/model.ts";
+import type { Audit, CommandKind, CondId, Level, Narration, Result, Roadmap, ScanBound, ScenarioId, ScenarioSpec, Strength, Tier } from "./lib/types.ts";
+import { exists, fail, git, nowIso, randomHex, readJson, readText, sha256, today, windowStart, writeJson } from "./lib/util.ts";
+import { WAIVER_FILE, applyWaivers, loadWaivers } from "./lib/waivers.ts";
+import { CONFIG_FILE, applyCommandConfig, isConfigCommand, loadCommandConfig } from "./lib/config.ts";
+import { assertDraft, commitReader, currentDraftId, initAudit, loadDraft, paths, refreshTree, releaseManifest, resolveRepo, saveDraft, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
+import { disposableAnswer } from "./lib/proofenv.ts";
 
-const BOOLEAN = new Set(["force", "remediate", "inherit-env", "no-mutants", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "help"]);
+const BOOLEAN = new Set(["images", "force", "remediate", "inherit-env", "allow-host", "no-mutants", "held-out", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "help"]);
+
+const MIN_NODE: [number, number] = [22, 14];
 
 interface Args {
   positional: string[];
@@ -92,7 +108,7 @@ function scenarioIds(a: Args): ScenarioId[] {
 
 // Signs that agents already open PRs here: agent branch names in merges, or agent co-author trailers.
 function agentHistory(repo: string): string | null {
-  const r = git(["log", `--since=${addDays(today(), -90)}`, "--format=%s%n%b", "-n", "500"], repo);
+  const r = git(["log", `--since=${windowStart(90)}`, "--format=%s%n%b", "-n", "500"], repo);
   const text = r.stdout;
   const branches = text.match(/\b(cursor|codex|claude|copilot|devin)\/[\w./-]+/gi) ?? [];
   const trailers = text.match(/^Co-authored-by: .*(Cursor|Codex|Claude|Copilot|Devin)/gim) ?? [];
@@ -107,9 +123,14 @@ function cmdInit(a: Args): void {
   const registryEnv = csv(opt(a, "registry-env"));
   for (const k of registryEnv) if (!/^[A-Z_][A-Z0-9_]*$/.test(k)) fail(`--registry-env takes variable names, not values: ${k}`);
   for (const k of registryEnv) if (k.startsWith("SA_")) fail(`--registry-env can't pass ${k}: the audit's own settings, such as the seal key, never reach the repo's code.`);
-  const { audit, local } = initAudit({ repo: repoOf(a), scenarios, tier, registryEnv, inheritEnv: Boolean(a.flags["inherit-env"]), force: Boolean(a.flags.force) });
+  const { audit, local, abandoned } = initAudit({ repo: repoOf(a), scenarios, tier, registryEnv, inheritEnv: Boolean(a.flags["inherit-env"]), force: Boolean(a.flags.force) });
+  if (abandoned) log(`Abandoned ${abandoned}: its draft and audit tree are removed.`);
+  for (const gone of reapOrphans(process.env.SA_READINESS_RUNTIME || "auto")) log(`Removed ${gone}, left by an audit that was stopped before it could clean up.`);
   log(`Opened ${audit.id} (${tier}) at ${audit.repo.commit.slice(0, 7)}${scenarios.length ? `, with the ${scenarios.map((s) => s.id).join(" and ")} ${scenarios.length > 1 ? "scenarios" : "scenario"} for every component` : ""}${audit.repo.dirtyTree ? "; uncommitted changes are not audited" : ""}.`);
   log(`Audit tree: ${local.tree}`);
+  if (audit.repo.shallow) log("This clone is shallow, so change shares and the active-component rule come only from the commits it has. Run `git fetch --unshallow` (or `--shallow-since`) before the audit for shares over the full window.");
+  if (audit.repo.submodulesMissing?.length) log(`Submodules not checked out on this machine, so the audit tree lacks them: ${audit.repo.submodulesMissing.join(", ")}. Run \`git submodule update --init --recursive\` first if the build or tests need them.`);
+  if (audit.repo.lfsPointers) log(`${audit.repo.lfsPointers} Git LFS ${audit.repo.lfsPointers === 1 ? "file stays a pointer" : "files stay pointers"} in the audit tree. Run \`git lfs pull\` first if the build or tests read them.`);
   if (audit.seed.pinned) log("Planted-fault seed is pinned by SA_READINESS_EVAL_SEED: this is an eval run, not a production audit.");
 }
 
@@ -123,38 +144,59 @@ function cmdScan(a: Args): void {
   refreshTree(repo, audit.repo.commit, local.tree);
   const profile = buildProfile(repo, local.tree, rubric, audit.repo.commit);
   profile.scope = bound.scope;
+  if (profile.sharesUnread) log(`Change shares couldn't be read (${profile.sharesUnread}), so every component's share reads 0% and the coverage line says so.`);
   audit.profile = profile;
-  audit.safety = safetyScan(local.tree, profile, bound);
+  audit.safety = safetyScan(local.tree, profile, bound, rubric.safety?.blockingSecretClasses, rubric.safety?.reviewSecretClasses);
   audit.instructions = instructionItems(local.tree, profile);
   for (const item of audit.instructions.filter((i) => i.staticResult === "fail")) {
     const ev = addEvidence(audit, { checkId: "context.instructions_verified", condition: "instructions", strength: "static", where: "static", result: "fail", summary: `${item.source}:${item.line} \`${item.text}\`: ${item.staticReason}` });
     item.evidenceId = ev.id;
   }
+  const workingWaivers = join(repo, WAIVER_FILE);
+  audit.waivers = loadWaivers(local.tree, rubric, today(), existsSync(workingWaivers) ? readFileSync(workingWaivers, "utf8") : null) ?? undefined;
+  applyWaivers(audit);
+  if (audit.waivers?.ignored) log(`Waivers: ${audit.waivers.ignored}.`);
+  for (const r of audit.waivers?.rejected ?? []) log(`Waiver ${r.id} refused: ${r.reason}.`);
   const blocking = audit.safety.filter((s) => s.blocking);
   const { scanned, total } = bound.scope.secrets;
   // A secret scan the bound cut short can't show the repo is clean, only that it found none so far.
   const cutShort = !blocking.length && scanned < total ? `the secret scan read ${scanned} of ${total} files before the scan's ${boundMinutes}-minute bound (--budget-scan)` : undefined;
-  addEvidence(audit, { checkId: "safety.execution_boundary", condition: "safety", strength: "static", where: "static", result: blocking.length ? "fail" : cutShort ? "not_run" : "pass", summary: blocking.length ? blocking.map((b) => `${b.file}${b.line ? ":" + b.line : ""} ${b.detail}`).join("; ") : cutShort ? `no blocking findings in the files read; ${cutShort}` : `no blocking findings; ${audit.safety.length} ${audit.safety.length === 1 ? "item" : "items"} listed for review`, ...(cutShort ? { blocked: cutShort } : {}) });
+  const unread = blocking.length ? null : secretScanShort(audit);
+  addEvidence(audit, { checkId: "safety.execution_boundary", condition: "safety", strength: "static", where: "static", result: blocking.length ? "fail" : unread ? "not_run" : "pass", summary: blocking.length ? blocking.map((b) => `${b.file}${b.line ? ":" + b.line : ""} ${b.detail}`).join("; ") : cutShort ? `no blocking findings in the files read; ${cutShort}` : unread ? `no blocking findings: ${unread}` : `no blocking findings; ${audit.safety.length} ${audit.safety.length === 1 ? "item" : "items"} listed for review`, ...(cutShort ? { blocked: cutShort } : {}) });
   if (profile.components.some((c) => c.assessed)) addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "toolchain", component: "*", strength: "static", where: "static", result: profile.toolchain.pinned ? "pass" : "fail", summary: profile.toolchain.pinned ? `toolchain pinned in ${profile.toolchain.files.join(", ")}` : `missing ${profile.toolchain.missing.join(" and ")}` });
   audit.assets = inventory(repo, local.tree, audit.instructions, bound);
   const sampled = sampledScope(audit);
   if (sampled) log(`Sampled: ${sampled}.`);
+  if (bound.scope.fileCap) {
+    const unreached = capCutFolders(audit);
+    log(`Warning: the scan stops at ${bound.scope.fileCap.toLocaleString("en-US")} files, and this commit tracks more. ${unreached.length ? `It didn't list everything in ${unreached.slice(0, 8).join(", ")}${unreached.length > 8 ? ` and ${unreached.length - 8} more` : ""}, so components there may be missing from this audit; each is listed as not assessed.` : "Components in the files past the cap are missing from this audit."}`);
+  }
   const assessedIds = new Set(profile.components.filter((c) => c.assessed).map((c) => c.id));
-  const agentCmds = audit.contract.filter((c) => c.source !== "readiness" && !c.source.includes("scripts.") && !c.source.startsWith(".cursor/environment.json"));
+  const agentCmds = audit.contract.filter((c) => c.source !== "readiness" && !c.source.includes("scripts.") && !c.source.startsWith(".cursor/environment.json") && !isConfigCommand(c));
   for (const c of agentCmds.filter((x) => x.component !== "*" && !assessedIds.has(x.component))) log(`Dropped ${c.id} (${c.command}): ${c.component} isn't an assessed component after this scan.`);
   audit.contract = [...discoverContract(profile, local.tree, rubric, audit.safety), ...agentCmds.filter((x) => x.component === "*" || assessedIds.has(x.component))];
+  const workingConfig = join(repo, CONFIG_FILE);
+  const config = loadCommandConfig(local.tree, profile, existsSync(workingConfig) ? readFileSync(workingConfig, "utf8") : null);
+  if (config) {
+    for (const line of applyCommandConfig(audit.contract, config, profile)) log(`${line}.`);
+    if (config.ignored) log(`Command config: ${config.ignored}.`);
+    for (const r of config.rejected) log(`Command config ${r.at} refused: ${r.reason}`);
+    audit.commandConfig = { digest: config.digest, entries: config.entries.map(({ line: _line, ...e }) => e), rejected: config.rejected, ignored: config.ignored };
+  } else delete audit.commandConfig;
   audit.signals = staticSignals(local.tree, profile, audit.contract);
   saveDraft(p, audit);
   log(`Scanned ${audit.repo.name}: ${profile.repoType}, package manager ${profile.packageManager ?? "none"}.`);
   for (const c of profile.components) log(`  ${c.id.padEnd(14)} ${String(Math.round(c.changeShare * 100)).padStart(3)}% of changes  ${c.assessed ? "assessed" : `not assessed: ${c.notAssessedReason}`}`);
   const agentWork = agentHistory(repo);
   if (agentWork && audit.tier !== "external-systems") log(`Agent work in the history (${agentWork}). Offer --tier external-systems so the report can measure agent PRs against other PRs; it reads pull requests through gh.`);
-  log(`Contract: ${audit.contract.length} commands. Instructions: ${audit.instructions.length} items, ${audit.instructions.filter((i) => i.result === "fail").length} wrong. Safety: ${blocking.length} blocking, ${audit.safety.length - blocking.length} listed.`);
+  log(`Contract: ${audit.contract.length} commands. Instructions: ${audit.instructions.length} items, ${instructionCounts(audit, rubric)}. Safety: ${blocking.length} blocking, ${heldForReview(audit).length} held for review, ${audit.safety.length - blocking.length - heldForReview(audit).length} listed.`);
   if (a.flags.strict) {
-    const wrong = audit.instructions.filter((i) => i.result === "fail");
+    // Only an item that holds a level fails the check; a wrong README or CONTRIBUTING line is listed in the report.
+    const wrong = audit.instructions.filter((i) => i.result === "fail" && gatingInstruction(rubric, i));
     for (const i of wrong) log(`  wrong instruction ${i.source}:${i.line} \`${i.text}\`: ${i.reason}`);
     for (const s of blocking) log(`  blocking safety finding ${s.file}${s.line ? ":" + s.line : ""}: ${s.detail}`);
-    if (wrong.length || blocking.length) fail("Static checks failed.", 1);
+    for (const s of heldForReview(audit)) log(`  safety finding held for review ${s.file}${s.line ? ":" + s.line : ""}: ${s.detail}`);
+    if (wrong.length || blocking.length || heldForReview(audit).length) fail("Static checks failed.", 1);
   }
 }
 
@@ -213,8 +255,8 @@ async function cmdRun(a: Args): Promise<void> {
   requireTier(audit, "local-exec", "run");
   if (!audit.profile) fail("Run `readiness scan` first.");
   const rubric = loadRubric(audit.rubric);
-  const scratch = scratchTree(repo, audit.repo.commit);
-  const ex = hostExecutor(scratch.dir, audit.environment.registryEnv, audit.environment.inheritEnv, "host");
+  // Asked before the copy is made, so a refused run leaves no copy of the repo behind.
+  if (!hostAllowed()) fail(`This runs the repo's commands on this machine, outside a container, which needs the user's yes first: ${HOST_NOT_ALLOWED}. Ask the user, then rerun with --allow-host.`);
   const registryValues = registryValuesOf(audit);
   const component = opt(a, "component");
   if (component) checkComponent(audit.profile, component);
@@ -225,9 +267,16 @@ async function cmdRun(a: Args): Promise<void> {
   const id = opt(a, "id");
   const selected = audit.contract.filter((c) => (id ? c.id === id : true) && (!component || c.component === component || c.component === "*") && c.kind !== "start");
   const comps = new Set(audit.profile.components.filter((c) => c.assessed && (!component || c.id === component)).map((c) => c.id));
+  const scratch = scratchTree(repo, audit.repo.commit);
+  let ex: ReturnType<typeof hostExecutor> | null = null;
   try {
-    const results = await runContract(ex, selected, { components: comps, budget: newBudget(rubric.budgets.componentMinutes, rubric.budgets.totalMinutes), registryValues, onResult: (r) => log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${r.status}${r.diagnosis ? ` (${r.diagnosis.detail})` : ""}`) });
-    for (const r of results) evidenceFromPhase(audit, ex, r, registryValues);
+    ex = hostExecutor(scratch.dir, audit.environment.registryEnv, audit.environment.inheritEnv, "host");
+    const results = await runContract(ex, selected, { components: comps, budget: newBudget(rubric.budgets.componentMinutes, rubric.budgets.totalMinutes), registryValues });
+    for (const r of results) {
+      const ev = evidenceFromPhase(audit, ex, r, registryValues);
+      log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${verdictWord(ev, rubric)}${r.diagnosis ? ` (${r.diagnosis.detail})` : ""}`);
+    }
+    recordHostConsent(audit, repo);
     if (a.flags.instructions) {
       for (const item of audit.instructions.filter((i) => i.category === "replay" && i.staticResult === "pass")) {
         const out = await ex.exec(item.text, ".", 300);
@@ -239,12 +288,24 @@ async function cmdRun(a: Args): Promise<void> {
           log(`  ${item.source}:${item.line} ${item.text}: ${ok ? "pass" : "fail"} on the host; the replay's ${item.result} stands`);
           continue;
         }
-        item.result = ok ? "pass" : "fail";
+        // Like the replay's host fallback: this machine isn't a clean environment, so a failure here
+        // leaves the instruction unproven rather than wrong.
+        item.result = ok ? "pass" : "not_run";
+        if (ok) delete item.blocked;
+        else {
+          item.reason = `not proven: it failed on this machine (exit ${out.exitCode ?? "none"}${out.timedOut ? ", timed out" : ""}), and only a clean container can show an instruction is wrong`;
+          item.blocked = "it ran on this machine, not in a clean container";
+        }
         item.evidenceId = ev.id;
-        log(`  ${item.source}:${item.line} ${item.text}: ${item.result}`);
+        log(`  ${item.source}:${item.line} ${item.text}: ${ok ? "pass" : "not proven, failed on this machine"}`);
       }
     }
   } finally {
+    try {
+      ex?.close();
+    } catch {
+      // Teardown errors must not skip scratch disposal or discard collected results.
+    }
     scratch.dispose();
   }
   saveDraft(p, audit);
@@ -259,6 +320,7 @@ async function cmdReplay(a: Args): Promise<void> {
     await replay(audit, repo, local.tree, rubric, {
       component: opt(a, "component"),
       mutants: !a.flags["no-mutants"],
+      heldOut: Boolean(a.flags["held-out"]),
       instructions: !a.flags["no-instructions"],
       runtime: str(a, "runtime", process.env.SA_READINESS_RUNTIME || "auto"),
       image: opt(a, "image") ?? (process.env.SA_READINESS_IMAGE || undefined),
@@ -286,10 +348,10 @@ function cmdRecord(a: Args): void {
 }
 
 function lockPatterns(audit: Audit): string[] {
-  return ["package-lock.json", "yarn.lock", "pnpm-lock.yaml"].filter((f) => !audit.profile?.lockfiles.includes(f));
+  return foreignLockfiles().filter((f) => !audit.profile?.lockfiles.includes(f));
 }
 
-function cmdOutcomes(a: Args): void {
+async function cmdOutcomes(a: Args): Promise<void> {
   const repo = repoOf(a);
   const { audit, paths: p } = loadDraft(repo);
   if (!audit.profile) fail("Run `readiness scan` first.");
@@ -305,6 +367,7 @@ function cmdOutcomes(a: Args): void {
   let prs;
   let source: "gh" | "file";
   let truncated = false;
+  let reverts: { unavailable?: string; limited?: string } | undefined;
   const input = opt(a, "input");
   if (input) {
     prs = loadPrsFile(resolve(input));
@@ -313,41 +376,63 @@ function cmdOutcomes(a: Args): void {
     requireTier(audit, "external-systems", "Reading pull requests from GitHub");
     if (!ghAvailable()) fail("gh isn't authenticated. Run `gh auth login`, or pass --input with a recorded PR file.");
     const slug = opt(a, "repo-slug") ?? ghJson<{ nameWithOwner: string }>(["repo", "view", "--json", "nameWithOwner"], repo).nameWithOwner;
-    ({ prs, truncated } = fetchPrs(slug, days));
+    ({ prs, truncated, reverts } = await fetchPrs(slug, days, MAX_PRS, { reverts: rubric.outcomes.revertDays !== undefined }));
     source = "gh";
   }
-  audit.outcomes = computeOutcomes(prs, audit.profile.components, rubric, filter, days, source, lockPatterns(audit), truncated);
+  audit.outcomes = computeOutcomes(prs, audit.profile.components, rubric, filter, days, source, lockPatterns(audit), truncated, reverts);
   saveDraft(p, audit);
   const o = audit.outcomes;
   log(`Outcomes ${o.window.from} to ${o.window.to}: ${o.agent.opened} agent PRs (${o.agent.merged} merged), ${o.control.opened} other PRs. Filter: ${JSON.stringify(filter)}.`);
   if (source === "file") log("Outcomes from a recorded PR file make this an eval audit: verify-seal won't accept it as a production result.");
-  if (truncated) log(`gh returned ${MAX_PRS} PRs, its cap, so the window may hold more. Level 3 isn't measured from a partial window.`);
+  if (truncated) log(`GitHub's search returns at most ${MAX_PRS} PRs and the window holds more, so Level 3 isn't measured from it. Pass a shorter --window-days.`);
+  if (o.filesIncomplete) log(`${o.filesIncomplete} agent ${o.filesIncomplete === 1 ? "PR changes" : "PRs change"} more files than GitHub lists, so ${o.filesIncomplete === 1 ? "it isn't" : "they aren't"} counted toward any component.`);
 }
+
+const SLOTS_HINT = "Narration picks ids from the report model, and the report writes the words from the audit's own records. Run `readiness status` for the choices, and say anything else in your reply.";
 
 function cmdNarrate(a: Args): void {
   const repo = repoOf(a);
   const { audit, paths: p } = loadDraft(repo);
+  if (!audit.profile) fail("Run `readiness scan` before narrating.");
+  const text = ["headline", "gap", "title"].filter((f) => opt(a, f));
+  if (text.length) fail(`narrate takes no text (--${text.join(", --")}). ${SLOTS_HINT}`, 2);
   const n: Narration = opt(a, "file") ? readJson<Narration>(resolve(str(a, "file"))) : { ...(audit.narration ?? {}) };
-  if (opt(a, "headline")) n.headline = str(a, "headline");
+  if (opt(a, "lead")) n.lead = str(a, "lead");
+  if (opt(a, "cause")) {
+    const cause = str(a, "cause");
+    const at = cause.indexOf("=");
+    n.cause = { condition: (at < 0 ? cause : cause.slice(0, at)) as CondId, evidence: at < 0 ? "" : cause.slice(at + 1) };
+  }
+  if (opt(a, "works")) n.works = csv(opt(a, "works"));
   if (opt(a, "ask")) n.ask = str(a, "ask");
-  for (const kv of csv(opt(a, "gap"))) {
-    const [k, v] = kv.split("=");
-    n.gaps = { ...(n.gaps ?? {}), [k]: v };
-  }
-  for (const kv of csv(opt(a, "title"))) {
-    const [k, v] = kv.split("=");
-    n.titles = { ...(n.titles ?? {}), [k]: v };
-  }
+  const rubric = loadRubric(audit.rubric);
+  const draft = JSON.parse(JSON.stringify({ ...audit, narration: n })) as Audit;
+  const preview = buildSealedReport(draft, rubric, readHistory(p), readRoadmap(p), repo, "");
+  const errors = slotErrors(n, preview.choices);
+  if (!errors.length && n.works?.length && !preview.report.executive.headline.includes(WORKS_LEAD)) errors.push("works would take the headline past its word limit; choose fewer");
+  if (errors.length) fail(`Narration refused:\n- ${errors.join("\n- ")}\n${SLOTS_HINT}`, 2);
   audit.narration = n;
   saveDraft(p, audit);
-  log("Narration saved. `readiness seal` checks it against the part 1 rules and the computed numbers.");
+  log(`Narration saved. Part 1 now reads:\n  Headline: ${preview.report.executive.headline}\n  Ask: ${preview.report.executive.ask}`);
 }
 
 // One wording for a level wherever status prints it, matching part 4 of the report.
-function levelText(row: { level: number | null; couldBe: number | null; unproven: boolean } | undefined): string {
-  if (!row || row.level === null) return "not assessed";
-  if (row.unproven) return "Level 1 unproven on this machine (could be 1)";
-  return `Level ${row.level}${row.couldBe !== null ? ` (could be ${row.couldBe})` : ""}`;
+function levelText(row: { level: Level | null; couldBe: Level | null; unproven: boolean; status?: string; settleBy?: { text: string } | null } | undefined): string {
+  if (!row) return "not assessed";
+  return row.status === "undetermined" && row.settleBy ? `${levelResult(row)}; to settle it: ${row.settleBy.text}` : levelResult(row);
+}
+
+// Wrong items that gate, and those listed for the reader, as the scan's summary line counts them.
+function instructionCounts(audit: Audit, rubric: Rubric): string {
+  const wrong = audit.instructions.filter((i) => i.result === "fail");
+  const gating = wrong.filter((i) => gatingInstruction(rubric, i)).length;
+  return `${gating} wrong${wrong.length > gating ? `, ${wrong.length - gating} wrong outside the agent files, listed` : ""}`;
+}
+
+// A row's verdict as `status` prints it, with why it is blocked or where it ran.
+function statusWord(e: Audit["evidence"][number], rubric: Rubric): string {
+  const j = judge(e, rubric);
+  return j.verdict === "blocked" ? `blocked (${blockedBy(e) ?? j.reason})` : `${VERDICT_WORD[j.verdict]} (${e.result === "not_run" ? "not run" : e.strength})`;
 }
 
 function cmdStatus(a: Args): void {
@@ -357,7 +442,7 @@ function cmdStatus(a: Args): void {
   const comps = audit.profile?.components.filter((c) => c.assessed) ?? [];
   // The ids narration may use, from the report the seal would build right now.
   const preview = audit.profile ? buildSealedReport(JSON.parse(JSON.stringify(audit)) as Audit, rubric, readHistory(p), readRoadmap(p), repo, "") : null;
-  const part1 = preview ? { heading: preview.report.executive.heading, gaps: preview.report.executive.gaps.map((g) => ({ itemId: g.itemId, text: g.text })), roadmapItems: preview.roadmap.items.map((i) => i.id) } : null;
+  const part1 = preview ? { heading: preview.report.executive.heading, headline: preview.report.executive.headline, ask: preview.report.executive.ask, gaps: preview.report.executive.gaps.map((g) => ({ itemId: g.itemId, text: g.text })), roadmapItems: preview.roadmap.items.map((i) => i.id) } : null;
   const levels = preview?.report.components.included ?? [];
   const summary = {
     id: audit.id,
@@ -378,11 +463,12 @@ function cmdStatus(a: Args): void {
       };
     }),
     contract: audit.contract.map((c) => `${c.id}: ${c.command}`),
-    evidence: audit.evidence.map((e) => `${e.id} ${e.checkId} ${e.component ?? ""} ${blockedBy(e) ? `blocked (${blockedBy(e)})` : `${e.result} (${e.result === "not_run" ? "not run" : e.strength})`}: ${e.summary}`),
+    evidence: audit.evidence.map((e) => `${e.id} ${e.checkId} ${e.component ?? ""} ${statusWord(e, rubric)}: ${e.summary}`),
     instructionsWrong: audit.instructions.filter((i) => i.result === "fail").map((i) => `${i.source}:${i.line} ${i.text}: ${i.reason}`),
-    safety: audit.safety.map((s) => `${s.blocking ? "BLOCKING" : "listed"} ${s.kind} ${s.file}${s.line ? ":" + s.line : ""}: ${s.detail}`),
+    safety: audit.safety.map((s) => `${s.blocking ? "BLOCKING" : s.review && !s.waived ? "REVIEW" : "listed"} ${s.kind} ${s.file}${s.line ? ":" + s.line : ""}: ${s.detail}`),
     outcomes: audit.outcomes ? { window: audit.outcomes.window, agent: audit.outcomes.agent.opened, control: audit.outcomes.control.opened } : null,
     part1,
+    narration: preview ? { chosen: audit.narration, choices: preview.choices } : null,
   };
   if (a.flags.json) log(JSON.stringify(summary, null, 2));
   else {
@@ -391,10 +477,21 @@ function cmdStatus(a: Args): void {
     if (summary.instructionsWrong.length) log(`Wrong instructions:\n  ${summary.instructionsWrong.join("\n  ")}`);
     if (summary.safety.length) log(`Safety:\n  ${summary.safety.join("\n  ")}`);
     if (part1) {
-      log(`Part 1 now: ${part1.heading}`);
-      log(part1.gaps.length ? `Part 1 gaps (narrate with --gap <id>=<text>):\n  ${part1.gaps.map((g) => `${g.itemId}: ${g.text}`).join("\n  ")}` : "Part 1 has no gaps to narrate.");
+      log(`Part 1 now: ${part1.heading}\n  Headline: ${part1.headline}\n  Ask: ${part1.ask}`);
+      if (part1.gaps.length) log(`Part 1 gaps:\n  ${part1.gaps.map((g) => `${g.itemId}: ${g.text}`).join("\n  ")}`);
     }
+    if (preview) log(narrationText(preview.choices));
   }
+}
+
+// The slots narrate accepts, each with what part 1 would say for it.
+function narrationText(ch: NarrationChoices): string {
+  const lines = ["Narration choices (readiness narrate --lead <id> --cause <condition>=<evidence> --works <id,id> --ask <id>):"];
+  lines.push(`  lead: ${ch.lead.join(", ") || "none"}`);
+  lines.push(ch.cause.length ? `  cause:\n${ch.cause.map((c) => `    ${c.condition}=${c.evidence} (${c.component}): ${c.summary.slice(0, 160)}`).join("\n")}` : "  cause: none");
+  lines.push(ch.works.length ? `  works:\n${ch.works.map((w) => `    ${w.evidence}: ${w.says}`).join("\n")}` : "  works: none");
+  lines.push(ch.ask.length ? `  ask:\n${ch.ask.map((x) => `    ${x.id}: ${x.says}`).join("\n")}` : "  ask: none");
+  return lines.join("\n");
 }
 
 function cmdSeal(a: Args): void {
@@ -404,15 +501,29 @@ function cmdSeal(a: Args): void {
   log(`Report: ${join(p.latest, "report.md")}`);
   log(`Stored: ${r.dir}`);
   log(`Headline: ${r.report.executive.headline}`);
+  if (PREVIEW) log(PREVIEW);
+}
+
+// When the audited commit's tree differs from HEAD's outside .agent-readiness/, the sealed report
+// describes an older tree: a level read from it isn't HEAD's.
+function staleAuditNote(repo: string, audit: Audit): string | null {
+  const head = git(["rev-parse", "HEAD"], repo).stdout.trim();
+  if (!head || head === audit.repo.commit) return null;
+  const same = git(["diff", "--quiet", "--no-ext-diff", "--no-textconv", audit.repo.commit, head, "--", ".", ":(exclude).agent-readiness"], repo).ok;
+  if (same) return null;
+  const n = Number(git(["rev-list", "--count", `${audit.repo.commit}..${head}`], repo).stdout.trim()) || 0;
+  return `NOTE: ${audit.id} audited ${audit.repo.commit.slice(0, 7)}; HEAD (${head.slice(0, 7)}) is ${n ? `${n} commit${n === 1 ? "" : "s"} later and ` : ""}different code, so this report doesn't describe HEAD. Run a new audit, or \`readiness recheck\` to rerun its commands on HEAD in a clean container.`;
 }
 
 function cmdVerify(a: Args): void {
   const p = paths(repoOf(a));
   const { audit } = loadSealedAudit(p, a.positional[1] ?? "latest");
+  const stale = staleAuditNote(p.repo, audit);
+  if (stale) log(stale);
   const r = verifySeal(p, audit.id, { releaseRepo: opt(a, "release-repo"), releaseRef: opt(a, "release-ref"), tierExternal: opt(a, "tier") === "external-systems" || audit.tier === "external-systems", allowUnkeyed: Boolean(a.flags["allow-unkeyed"]) });
   for (const l of r.lines) log(l);
   if (!r.ok) fail("Seal verification failed.", 2);
-  if (!r.production && !a.flags["allow-eval"]) fail(`This is an eval audit (${audit.seed.pinned ? "pinned seed" : "outcomes from a recorded PR file"}), not a production result. Pass --allow-eval to accept it.`, 3);
+  if (!r.production && !a.flags["allow-eval"]) fail(`This is an eval audit (${audit.seed.pinned ? "pinned seed" : audit.clockPinned ? "clock set by SA_READINESS_NOW" : "outcomes from a recorded PR file"}), not a production result. Pass --allow-eval to accept it.`, 3);
 }
 
 async function cmdRecheck(a: Args): Promise<void> {
@@ -428,6 +539,8 @@ function cmdDiff(a: Args): void {
   const to = loadSealedAudit(p, a.positional[2] ?? "latest").audit;
   const history = readHistory(p);
   const d = compareAudits(p.repo, from, to, history.find((h) => h.id === from.id), history.find((h) => h.id === to.id));
+  const stale = a.flags.json ? null : staleAuditNote(p.repo, to);
+  if (stale) log(stale);
   if (a.flags.json) log(JSON.stringify(d, null, 2));
   else {
     log(`${d.from} -> ${d.to}${d.rubricChanged ? ` (rubric ${d.rubricChanged.from} -> ${d.rubricChanged.to})` : ""}`);
@@ -565,9 +678,80 @@ function cmdFeedback(a: Args): void {
   log(`Wrote ${f}. It holds the rubric version, check, evidence digests and your note, and no source code. Send it to the account team.`);
 }
 
+function cmdGuard(a: Args): void {
+  const repo = repoOf(a);
+  const sub = a.positional[1] ?? "status";
+  if (sub === "install") {
+    const r = installGuard(repo);
+    if (r.status === "tracked") log(`${HOOKS_FILE} is committed in this repo, so it was left alone. To refuse the repo's own commands on this machine during an audit, add this command as a beforeShellExecution and a beforeReadFile hook: node --experimental-strip-types --no-warnings .cursor/skills/agent-readiness/scripts/guard.ts`);
+    else log(`${r.status === "installed" ? "Added" : "Already in place:"} the readiness guard in ${HOOKS_FILE}, kept out of git. While an audit's session is open, it refuses the repo's own install, build and test commands on this machine until the user's yes is recorded with \`readiness allow-host\`, and at any time once the draft is open, and reads of the audit's draft records and planted faults. Outside a session it lets everything run. New agent sessions on this machine load it; a cloud agent, which starts from the committed tree, never does. \`readiness guard uninstall\` takes it out.`);
+    return;
+  }
+  if (sub === "uninstall") {
+    const r = uninstallGuard(repo);
+    if (r.status === "tracked") log(`${HOOKS_FILE} is committed in this repo, so the guard never changed it. Remove its hook entries there if you added them.`);
+    else log(r.status === "removed" ? `Removed the readiness guard: ${HOOKS_FILE} and the exclude file are as they were before \`guard install\`.` : "The readiness guard isn't installed here.");
+    return;
+  }
+  if (sub !== "status") fail("Use `readiness guard install`, `readiness guard uninstall` or `readiness guard status`.");
+  const l = lease(repo);
+  const installed = guardInstalled(repo);
+  const probe = installed ? probeGuard(repo) : null;
+  if (probe && !probe.answers) {
+    log(`Guard listed in ${HOOKS_FILE}, but ${probe.detail}, so it enforces nothing. Cursor runs it with its own PATH, which needs Node ${MIN_NODE.join(".")} or later.`);
+    return;
+  }
+  log(`Guard ${installed ? `installed in ${HOOKS_FILE}` : "not installed"}. ${l.valid ? `Enforcing: session ${l.session!.id} is open${l.session!.auditId ? ` with draft ${l.session!.auditId}` : ""}, until ${l.session!.expiresAt}.` : `Not enforcing: ${l.why}.`}`);
+}
+
+function cmdSession(a: Args): void {
+  const repo = repoOf(a);
+  const sub = a.positional[1] ?? "status";
+  if (sub === "start") {
+    writeRecordsIgnore(paths(repo));
+    const { session, renewed } = startSession(repo);
+    log(`${renewed ? "Renewed" : "Opened"} session ${session.id} until ${session.expiresAt} (${LEASE_HOURS} hours, renewed by every audit step). The seal, \`readiness session end\` or expiry ends it.`);
+    return;
+  }
+  if (sub === "end") {
+    log(endSession(repo) ? "Ended the session. The guard no longer enforces here; any draft stays until `readiness init --force` or a seal." : "No session was open.");
+    return;
+  }
+  if (sub !== "status") fail("Use `readiness session start`, `readiness session end` or `readiness session status`.");
+  const l = lease(repo);
+  if (a.flags.json) log(JSON.stringify({ valid: l.valid, why: l.why, session: l.session }, null, 2));
+  else log(l.valid ? `Session ${l.session!.id} open until ${l.session!.expiresAt}${l.session!.auditId ? `, draft ${l.session!.auditId}` : ", no draft yet"}${l.session!.grant ? "; the user's yes to host mode is recorded" : ""}.` : `No session: ${l.why}.`);
+}
+
+// The user's answer to whether this machine is disposable, asked once per audit when the audit
+// can't tell. Written into the draft, so a hand edit is refused at the next step and the seal keeps it.
+function cmdDisposable(a: Args): void {
+  const { audit, paths: p } = loadDraft(repoOf(a));
+  assertDraft(audit);
+  const answer = opt(a, "answer");
+  audit.environment.disposable = disposableAnswer(audit, answer, opt(a, "note") ?? "", redact);
+  saveDraft(p, audit);
+  log(answer === "yes" ? "Recorded the user's yes, confirmed at this machine's terminal: this machine is disposable, declared by the user. Host mode here can prove Level 1, and the report says it was declared." : "Recorded the user's no: host mode here stays unproven.");
+}
+
+function cmdAllowHost(a: Args): void {
+  const repo = repoOf(a);
+  const note = opt(a, "note");
+  if (!note) fail("Pass --note with the user's words, for example --note \"yes, run npm test here\". Record a yes only after the user gives it.");
+  writeRecordsIgnore(paths(repo));
+  const s = recordGrant(repo, note, nowIso());
+  log(`Recorded the user's yes to running repo commands on this machine in session ${s.id}. The seal ends the session and clears it, so the next audit asks again.`);
+}
+
+function cmdCleanup(a: Args): void {
+  const r = cleanupLeftovers(paths(repoOf(a)), { images: Boolean(a.flags.images) });
+  log(r.length ? `Removed ${r.length} leftover${r.length === 1 ? "" : "s"}:\n  ${r.join("\n  ")}` : "Nothing left behind by earlier audits.");
+}
+
 function cmdVersion(a: Args): void {
   const m = releaseManifest();
   log(`agent-readiness skill ${m?.version ?? "unreleased"} (${m?.tag ?? "no release manifest"}), rubric ${latestRubricVersion()}`);
+  if (PREVIEW) log(PREVIEW);
   const upstream = opt(a, "upstream");
   if (upstream) {
     if (str(a, "tier", "local-exec") !== "external-systems") fail("--upstream reads GitHub, so it needs --tier external-systems.");
@@ -596,7 +780,12 @@ async function cmdAudit(a: Args): Promise<void> {
   if (loadDraft(repoOf(a)).audit.tier === "read-only") log("Read-only tier: scanned only. No repo code ran, so the report gives no level; a local-exec audit can prove one.");
   else await cmdReplay(a);
   if (opt(a, "outcomes-input") || (opt(a, "tier") === "external-systems" && !a.flags["no-outcomes"])) {
-    cmdOutcomes({ positional: a.positional, flags: { ...a.flags, ...(opt(a, "outcomes-input") ? { input: str(a, "outcomes-input") } : {}) } });
+    // GitHub failing after the replay shouldn't throw away the replay or leave the draft open.
+    try {
+      await cmdOutcomes({ positional: a.positional, flags: { ...a.flags, ...(opt(a, "outcomes-input") ? { input: str(a, "outcomes-input") } : {}) } });
+    } catch (e) {
+      log(`Agent PR outcomes weren't measured: ${(e as Error).message.split("\n")[0]}. Sealing without them, so the report gives no Level 3 or 4. Run the audit again once GitHub answers.`);
+    }
   }
   if (opt(a, "narration")) cmdNarrate({ positional: a.positional, flags: { ...a.flags, file: str(a, "narration") } });
   cmdSeal(a);
@@ -605,22 +794,29 @@ async function cmdAudit(a: Args): Promise<void> {
 const HELP = `readiness <command> [options]
 
 Audit
-  init --tier <read-only|local-exec|external-systems> [--scenario first_pr,bug_fixes,features,repo_wide] [--registry-env A,B] [--force]
-  scan [--strict] [--budget-scan M]   profile, agent assets, static checks and the verification contract; --strict exits 1 on wrong instructions or blocking safety findings; past M minutes (default ${SCAN_BOUND_MINUTES}) the secret scan and asset history are sampled
+  init --tier <read-only|local-exec|external-systems> [--scenario first_pr,bug_fixes,features,repo_wide] [--registry-env A,B] [--inherit-env] [--force]
+  scan [--strict] [--budget-scan M]   profile, agent assets, static checks and the verification contract; --strict exits 1 on wrong instructions, blocking safety findings or values held for review; past M minutes (default ${SCAN_BOUND_MINUTES}) the secret scan and asset history are sampled
   contract [list|add --kind K --component C --cmd "..." --reason "..." [--cwd D] [--source file:line]]
   scenario [list|add <id> [--components a,b]|remove <id>]   optional breakdowns reported under the components they name
-  replay [--component C] [--no-mutants] [--runtime auto|docker|podman|none] [--image ref] [--budget-component M] [--budget-total M]
+  replay [--component C] [--no-mutants] [--held-out] [--runtime auto|docker|none] [--image ref] [--memory MB] [--budget-component M] [--budget-total M]
   run [--component C] [--id cmd-id] [--instructions] [--cmd "..." --kind K --component C --reason "..."]
   record --check ID --result pass|fail|not_run --summary "..." [--component C] [--strength static|asserted]
   outcomes [--input prs.json] [--window-days 30] [--branch-prefix a,b] [--label L] [--author A] [--co-author T]
-  narrate [--file narration.json] [--headline "..."] [--ask "..."] [--gap id=text] [--title id=text]
+  narrate [--file narration.json] [--lead C] [--cause condition=ev-id] [--works ev-id,ev-id] [--ask item-id|settle]   picks the ids part 1's templates use; status lists them
   status [--json]
   seal
-  audit --tier T [--scenario S] [--outcomes-input f] [--narration f] [--budget-scan M] [--budget-total M]   init, scan, replay, outcomes and seal in one go
+  audit --tier T [--scenario S] [--registry-env A,B] [--inherit-env] [--runtime auto|docker|none] [--image ref] [--no-mutants] [--held-out] [--outcomes-input f] [--narration f] [--budget-scan M] [--budget-total M] [--memory MB] [--force]   init, scan, replay, outcomes and seal in one go; --force abandons an open draft
+
+--held-out (replay, audit) adds the held-out check on recent merged changes, on its own budget of up to
+45 minutes: part 5 reports it, and it decides no level.
+--allow-host (replay, recheck, run, audit) lets repo commands run on the host when no container can,
+in a scrubbed copy that can still read local files. It is not a sandbox: use it only with the user's approval.
+--inherit-env (init, audit) passes this shell's variables to those host commands, except account credentials
+such as cloud, GitHub and SSH ones; a container never inherits them.
 
 After an audit
   verify-seal [audit-id|latest] [--release-repo owner/repo --release-ref tag --tier external-systems] [--allow-eval] [--allow-unkeyed]   with SA_READINESS_SEAL_KEY set, only keyed seals pass unless --allow-unkeyed
-  recheck [--runtime auto|docker|podman|none] [--image ref]
+  recheck [--runtime auto|docker|none] [--image ref] [--memory MB]
   diff [from] [to] [--json]
   history [--json] | history push [--push] [--remote origin]
   roadmap [show|owner "<team>"|targets --merge-rate R --first-pass R --max-changes-requested R [--min-prs N]]   --min-prs defaults to 20 and never goes below 10
@@ -630,24 +826,53 @@ After an audit
   feedback <check-id> --note "..." [--component C]
   version [--upstream owner/repo --tier external-systems]
   validate <file> [--kind audit|report|roadmap]
+  session [start|end|status]          open the audit's session at preflight, before init; the seal ends it
+  allow-host --note "..."             record the user's yes to running repo commands on this machine, for this session
+  disposable --answer yes|no --note "..."  record the user's answer when the audit asks whether this machine is disposable
+  guard [install|uninstall|status]    opt-in shell hook that, during a session, refuses the repo's own commands on this machine until the user says yes
+  cleanup [--images]                  remove abandoned drafts, temp trees and containers earlier audits left; --images also the built environment images
 `;
+
+// When this invocation began. With `at`, its end, a reader can tell which records it wrote while a
+// shell that moved it to the background ran other commands.
+const STARTED_AT = nowIso();
 
 function logInvocation(argv: string[], code: number): void {
   try {
     const repo = resolveRepo(process.cwd());
     const p = paths(repo);
     if (!exists(p.records)) return;
-    appendFileSync(join(p.records, "cli.log"), JSON.stringify({ at: nowIso(), argv: argv.map((x) => redact(x)), code }) + "\n");
+    appendFileSync(join(p.records, "cli.log"), JSON.stringify({ started: STARTED_AT, at: nowIso(), argv: argv.map((x) => redact(x)), code }) + "\n");
   } catch {
     return;
   }
 }
 
+function assertNodeVersion(version = process.versions.node): void {
+  const [major, minor] = version.split(".").map(Number);
+  if (major < MIN_NODE[0] || (major === MIN_NODE[0] && minor < MIN_NODE[1])) fail(`The audit needs Node.js ${MIN_NODE.join(".")} or later for type stripping; this is ${version}. Install a newer Node (for example \`nvm install 22\`) and run it again.`);
+}
+
+// `readiness status | head` closes the pipe early; that's the reader being done, not an error.
+process.stdout.on("error", (e: NodeJS.ErrnoException) => {
+  if (e.code === "EPIPE") process.exit(process.exitCode ?? 0);
+  throw e;
+});
+
 async function main(): Promise<void> {
+  assertNodeVersion();
+  assertPlatformSupported();
   const a = parse(process.argv.slice(2));
+  if (a.flags["allow-host"]) process.env[ALLOW_HOST_ENV] = "1";
+  // The container's memory, for a build or test suite that the default share stops (replay, recheck, audit).
+  const memory = opt(a, "memory");
+  if (memory) {
+    process.env[MEMORY_ENV] = memory;
+    memoryOverride();
+  }
   const cmd = a.positional[0];
   if (!cmd || a.flags.help || cmd === "help") {
-    process.stdout.write(HELP);
+    process.stdout.write(PREVIEW ? `${PREVIEW}\n\n${HELP}` : HELP);
     return;
   }
   const table: Record<string, (a: Args) => void | Promise<void>> = {
@@ -671,6 +896,11 @@ async function main(): Promise<void> {
     "draft-env": cmdDraftEnv,
     assets: cmdAssets,
     feedback: cmdFeedback,
+    guard: cmdGuard,
+    session: cmdSession,
+    cleanup: cmdCleanup,
+    "allow-host": cmdAllowHost,
+    disposable: cmdDisposable,
     version: cmdVersion,
     validate: cmdValidate,
     audit: cmdAudit,

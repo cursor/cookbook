@@ -1,0 +1,18 @@
+{
+  "purpose": "The test script stops before any test runs, saying nothing, when the machine lacks a browser CI's image has. The audit can't tell whose failure that is, so nothing accuses the repo.",
+  "runs": [
+    {
+      "name": "default",
+      "level": 0,
+      "levels": {
+        "test-exits-before-any-test": null
+      },
+      "top": [],
+      "startNow": null,
+      "noBlocker": false,
+      "safety": "pass",
+      "neverAccused": true,
+      "outcome": "proven"
+    }
+  ]
+}

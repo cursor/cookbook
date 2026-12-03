@@ -1,5 +1,6 @@
 import { partialCoverage } from "../skill/agent-readiness/scripts/lib/levels.ts";
-import { buildReport } from "../skill/agent-readiness/scripts/lib/render.ts";
+import type { ModelInput, NarrationChoices } from "../skill/agent-readiness/scripts/lib/model.ts";
+import { buildReport, narrationChoices } from "../skill/agent-readiness/scripts/lib/model.ts";
 import { updateRoadmap } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
 import { latestRubricVersion, loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { compute } from "../skill/agent-readiness/scripts/lib/seal.ts";
@@ -8,13 +9,22 @@ import type { Audit, Component, ContractCommand, Diagnosis, Evidence, HistoryLin
 
 // Mirrors the seal's report build without git or files.
 export function reportFor(audit: Audit, history: HistoryLine[] = [], targets: Targets | null = null, previousReport: ReportJson | null = null): ReportJson {
+  return buildReport(modelInputFor(audit, history, targets, previousReport));
+}
+
+// The narration choices the seal checks slots against, for the same build.
+export function choicesFor(audit: Audit, history: HistoryLine[] = []): NarrationChoices {
+  return narrationChoices(modelInputFor(audit, history, null, null));
+}
+
+function modelInputFor(audit: Audit, history: HistoryLine[], targets: Targets | null, previousReport: ReportJson | null): ModelInput {
   const rubric = loadRubric(audit.rubric);
   const c = compute(audit, rubric, history, targets);
   const comps = audit.profile!.components;
   const noResults = noRealResults(audit, c.states);
   const rm = updateRoadmap(targets ? { schema: "agent-readiness/roadmap@1", owner: null, targets, items: [], updatedBy: "x", updatedAt: "2026-10-27T15:00:00.000Z" } : null, { audit, rubric, components: comps, states: c.states, active: c.active, outcomes: audit.outcomes, decisionsOnly: Boolean(noResults) });
   const line: HistoryLine = { id: audit.id, kind: "audit", date: "2026-10-27", commit: "abc", rubric: audit.rubric, scriptsDigest: "x", result: "sealed", levels: Object.fromEntries([...c.levels.entries()].map(([id, l]) => [id, l.level])), repoLevel: c.repo.level, scenarioLevels: {}, shares: {}, active: [...c.active], seedPinned: false };
-  return buildReport({ audit, rubric, components: comps, states: c.states, levels: c.levels, scenarioLevels: c.scenarioLevels, rollup: c.repo, active: c.active, roadmap: rm.roadmap, top: rm.top, startNow: rm.startNow, history, currentLine: line, previousOutcomes: null, weakening: null, sealStatus: "Seal verified against release agent-readiness-v0.1.0", staleCopy: null, storedAt: ".agent-readiness/history/audits/x", partial: partialCoverage(rubric, comps), noResults, previousReport });
+  return { audit, rubric, components: comps, states: c.states, levels: c.levels, scenarioLevels: c.scenarioLevels, rollup: c.repo, active: c.active, roadmap: rm.roadmap, top: rm.top, startNow: rm.startNow, history, currentLine: line, previousOutcomes: null, weakening: null, sealStatus: "Seal verified against release agent-readiness-v0.1.0", staleCopy: null, storedAt: ".agent-readiness/history/audits/x", partial: partialCoverage(rubric, comps), noResults, previousReport };
 }
 
 type R = "pass" | "fail";
@@ -29,6 +39,8 @@ export interface CompSpec {
   where?: Where;
   diagnosis?: Diagnosis;
   reason?: string;
+  // The test files the scan counted; unset is uncounted, so a missing test command is undetermined.
+  testFiles?: number;
 }
 
 export interface AuditSpec {
@@ -52,7 +64,8 @@ export function makeAudit(spec: AuditSpec): Audit {
   const at = spec.createdAt ?? "2026-10-27T15:00:00.000Z";
   const add = (e: Omit<Evidence, "id" | "at">) => evidence.push({ id: `ev-${String(evidence.length + 1).padStart(3, "0")}`, at, ...e });
   contract.push({ id: "cmd-repo-install", kind: "install", component: "*", cwd: ".", command: "npm ci", source: "readiness", reason: "frozen install", timeoutSec: 600 });
-  add({ checkId: "bootstrap.cold_replay", condition: "clean.install", component: "*", kind: "install", contractId: "cmd-repo-install", strength: "clean_replay", where: "container", result: spec.install ?? "pass", command: "npm ci", summary: `install ${spec.install ?? "pass"}` });
+  // A failed install here is the repo's, as a lockfile out of step with the manifest is.
+  add({ checkId: "bootstrap.cold_replay", condition: "clean.install", component: "*", kind: "install", contractId: "cmd-repo-install", strength: "clean_replay", where: "container", result: spec.install ?? "pass", command: "npm ci", summary: `install ${spec.install ?? "pass"}`, ...(spec.install === "fail" ? { attribution: { verdict: "repo" as const, basis: "canary" as const, detail: "install fail" } } : {}) });
   for (const c of spec.components) {
     const where = c.where ?? "container";
     const strength = where === "container" ? "clean_replay" : "executed";
@@ -67,7 +80,7 @@ export function makeAudit(spec: AuditSpec): Audit {
     if (c.faults) add({ checkId: "verify.behavioral_oracle", condition: "faults", component: c.id, strength, where, result: c.faults, summary: c.faults === "pass" ? "caught 5 of 5 planted faults" : c.faults === "fail" ? "caught 0 of 5 planted faults" : "tests must pass before faults can be planted" });
   }
   if (spec.lockfile) add({ checkId: "bootstrap.cold_replay", condition: "lockfile", component: "*", strength: "clean_replay", where: "container", result: spec.lockfile, summary: `lockfile ${spec.lockfile}` });
-  const components: Component[] = spec.components.map((c) => ({ id: c.id, path: c.id, language: "js", manifest: `${c.id}/package.json`, scripts: {}, changes: Math.round(c.share * 100), changeShare: c.share, assessed: c.assessed ?? true, notAssessedReason: c.assessed === false ? "Terraform isn't supported yet" : undefined }));
+  const components: Component[] = spec.components.map((c) => ({ id: c.id, path: c.id, language: "js", manifest: `${c.id}/package.json`, scripts: {}, changes: Math.round(c.share * 100), changeShare: c.share, assessed: c.assessed ?? true, notAssessedReason: c.assessed === false ? "Terraform isn't supported yet" : undefined, ...(c.testFiles !== undefined ? { testFiles: c.testFiles } : {}) }));
   return {
     schema: "agent-readiness/audit@1",
     id: spec.id ?? "aud-2026-10-27-abc1234-0001",

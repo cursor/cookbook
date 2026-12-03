@@ -1,37 +1,39 @@
 {
-  "purpose": "No root package: a pnpm TypeScript app under apps/, a .NET solution whose test project belongs to it, a second .NET service, and a load-test package under bench/. The app must be found with its own pnpm install and its nested lint, type-check, build and test scripts; each .NET part listed as not assessed with its share of changes; and the bench package listed as a satellite, not a component.",
+  "purpose": "No root package: a pnpm TypeScript app under apps/, a .NET solution whose test project belongs to it, a second .NET service, and a load-test package under bench/. The app is found with its own pnpm install and its nested lint, type-check, build and test scripts, and the bench package is listed as a satellite, not a component. Its type-check script only loads the code with Node's type stripping, which checks no types, so under rubric 2026-12-beta it passes with the type error the audit plants in src/cart.ts: checkout-web is at Level 1 (it was Level 2 under 2026-11-beta), and making its type-check cover src/cart.ts is the top step, since it would take 56% of recent changes to Level 2. Both .NET parts are now assessed: global.json pins SDK 10.0.100 under the default patch policy, which the image's 10.0.404 doesn't satisfy, so the audit adds 10.0.100 before the restore. commerce-core builds, but its test project references no test SDK or framework, so the audit finds no command that runs its test file: under rubric 2026-12-beta that is undetermined, not \"no tests\" (it was Level 0 before), and the report says adding the test command settles it. identity-dev uses WebApplication without implicit usings and doesn't build, and has no test files, so it is at Level 0 and sets the repo level (the bench satellite's own changes count toward the shares). With no test command for either service, the targeted-tests signal is now false.",
   "runs": [
     {
       "name": "default",
-      "level": 2,
+      "level": 0,
       "levels": {
-        "checkout-web": 2
+        "checkout-web": 1,
+        "commerce-core": null,
+        "identity-dev": 0
       },
       "top": [
-        "targets"
+        "commands:canary:checkout-web",
+        "clean.build:identity-dev",
+        "clean.test:identity-dev"
       ],
-      "startNow": "delegate:checkout-web",
-      "noBlocker": true,
+      "startNow": null,
+      "noBlocker": false,
       "safety": "pass",
       "outcome": "proven",
-      "notAssessed": [
-        "commerce-core",
-        "identity-dev"
-      ],
+      "notAssessed": [],
       "shares": {
-        "checkout-web": 0.556,
-        "commerce-core": 0.333,
-        "identity-dev": 0.111
+        "checkout-web": 0.5,
+        "commerce-core": 0.3,
+        "identity-dev": 0.1
       },
       "satellites": [
         "bench/checkout-load"
       ],
       "signals": {
         "ci": false,
-        "targeted_tests": true,
+        "targeted_tests": false,
         "env_sample": null,
         "isolation": true,
-        "agents_md_length": null
+        "agents_md_length": null,
+        "drive_app": null
       }
     }
   ]

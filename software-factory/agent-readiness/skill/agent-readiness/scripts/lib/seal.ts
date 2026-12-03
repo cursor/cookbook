@@ -1,16 +1,19 @@
 import { createHmac } from "node:crypto";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { refreshAssetStatus } from "./assets.ts";
-import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { weakening, weakeningText } from "./diff.ts";
+import { assessedLanguages, weakening, weakeningText } from "./diff.ts";
 import { ghJson } from "./gh.ts";
-import { HISTORY_BRANCH, appendHistory, loadSealedAudit, readHistory, readRoadmap, readSealedFile, storeAudit, storeRecheck, writeLatest, writeRoadmap } from "./history.ts";
-import type { LevelResult } from "./levels.ts";
+import { HISTORY_BRANCH, appendHistory, loadSealedAudit, maskSecrets, readHistory, readRoadmap, readSealedFile, storeAudit, storeRecheck, writeLatest, writeRoadmap } from "./history.ts";
+import type { NamedValue } from "./history.ts";
+import type { LevelResult, OutcomeReason } from "./levels.ts";
 import { activeComponents, capAt, componentLevel, level3Run, outcomeLevel, partialCoverage, previousAtLevel3, recheckStates, repoLevel, scenariosFor, statesOf } from "./levels.ts";
 import { emptyStats } from "./outcomes.ts";
-import { makeExecutor, newBudget, registryValuesOf, revealMutants, runContract } from "./replay.ts";
-import { allowedNumbers, buildReport, danglingEvidence, renderMarkdown, validatePart1 } from "./render.ts";
+import { budgetFloors, checkExecutors, groundContext, makeExecutors, newBudget, phaseRow, reapOrphans, registryValuesOf, revealMutants, runContracts, workspacePackages } from "./replay.ts";
+import type { Executors, PhaseResult } from "./replay.ts";
+import type { ModelInput, NarrationChoices } from "./model.ts";
+import { buildReport, narrationChoices, slotErrors } from "./model.ts";
+import { renderMarkdown } from "./render.ts";
 import { renderHtml } from "./render-html.ts";
 import { updateRoadmap } from "./roadmap.ts";
 import type { Rubric } from "./rubric.ts";
@@ -18,8 +21,13 @@ import { loadRubric } from "./rubric.ts";
 import { validateAgainst } from "./schema.ts";
 import type { CompStates } from "./score.ts";
 import { componentStates, noRealResults } from "./score.ts";
-import type { Audit, CondId, CondState, HistoryLine, Level, OutcomeStats, ReportJson, Roadmap, ScenarioId, Targets } from "./types.ts";
+import type { Judgement } from "./verdict.ts";
+import { RECORD_WORD, VERDICT_WORD, judge } from "./verdict.ts";
+import type { Audit, CondId, CondState, Evidence, HistoryLine, Level, OutcomeStats, ReportJson, Roadmap, ScenarioId, Targets } from "./types.ts";
 import { SUPPORTED_DOC } from "./support.ts";
+import { tempDir, tryRemoveTree } from "./teardown.ts";
+import { WAIVER_FILE, applyWaivers, loadWaivers } from "./waivers.ts";
+import { explanationGaps } from "./explain.ts";
 import { SKILL_ROOT, exists, fail, fmtShortDate, gitOrThrow, nowIso, randomHex, readText, sha256, stableStringify, today } from "./util.ts";
 import type { LocalInfo, Paths } from "./workspace.ts";
 import { clearCurrent, exportTree, realSeed, releaseManifest, skillDigest } from "./workspace.ts";
@@ -42,14 +50,16 @@ export function sealStatusFor(scriptsDigest: string, keyed = Boolean(sealKey()))
   const m = releaseManifest();
   const seal = keyed ? "the seal is keyed" : "the seal is an unkeyed digest, which shows edits but not who sealed it";
   if (!m) return `Seal not verified: no release manifest ships with this copy; ${seal}`;
-  if (m.scriptsDigest === scriptsDigest) return `Scripts match the ${m.tag} manifest bundled with this copy; the published release isn't checked here, and ${seal}`;
-  return `Seal not verified: the scripts differ from release ${m.tag}; ${seal}`;
+  if (m.scriptsDigest === scriptsDigest) return m.candidate ? `Scripts match the ${m.tag} release candidate manifest bundled with this copy; that release isn't tagged yet, and ${seal}` : `Scripts match the ${m.tag} manifest bundled with this copy; the published release isn't checked here, and ${seal}`;
+  return `Seal not verified: the scripts differ from ${m.candidate ? "release candidate" : "release"} ${m.tag}; ${seal}`;
 }
 
 export interface ComponentResult {
   level: Level;
   couldBe: Level | null;
-  outcomeReasons: string[];
+  outcomeReasons: OutcomeReason[];
+  unproven?: boolean;
+  undetermined?: boolean;
 }
 
 export interface Computed {
@@ -59,30 +69,30 @@ export interface Computed {
   // Tier 3: only the scenarios a user added, under the components they apply to.
   scenarioLevels: Map<string, Map<ScenarioId, LevelResult>>;
   // Tier 1: the repo rollup over the active components.
-  repo: { level: Level; couldBe: Level | null; setBy: string[]; outcomeReasons: string[] };
+  repo: { level: Level; couldBe: Level | null; setBy: string[]; outcomeReasons: OutcomeReason[]; unproven?: boolean; undetermined?: boolean };
   active: Set<string>;
 }
 
-export function compute(audit: Audit, rubric: Rubric, history: HistoryLine[], targets: Targets | null = null): Computed {
+export function compute(audit: Audit, rubric: Rubric, history: HistoryLine[], targets: Targets | null = null, owner: string | null = null): Computed {
   const comps = audit.profile!.components.filter((c) => c.assessed);
   const states = new Map<string, CompStates>();
   for (const c of comps) states.set(c.id, componentStates(audit, rubric, c.id));
   const levels = new Map<string, ComponentResult>();
   const scenarioLevels = new Map<string, Map<ScenarioId, LevelResult>>();
   const o = audit.outcomes;
-  const run = { production: !audit.seed.pinned && o?.source !== "file", from: o?.window.from, minOpened: rubric.level3.absoluteMinAgentPRs };
+  const run = { production: !audit.seed.pinned && !audit.clockPinned && o?.source !== "file", from: o?.window.from, minOpened: rubric.level3.absoluteMinAgentPRs };
   for (const c of comps) {
     const s = statesOf(states.get(c.id)!);
     const proven = componentLevel(rubric, s);
-    const measured = outcomeLevel(rubric, { level2: proven.level === 2, targets, outcomes: o ? { agent: o.byComponent[c.id] ?? emptyStats(), control: o.control, truncated: o.truncated, windowDays: o.window.days } : null, previousAtLevel3: previousAtLevel3(history, c.id), level3Run: level3Run(history, c.id, run) });
-    levels.set(c.id, { level: measured.level ?? proven.level, couldBe: measured.level ? null : proven.couldBe, outcomeReasons: measured.reasons });
+    const measured = outcomeLevel(rubric, { level2: proven.level === 2, targets, outcomes: o ? { agent: o.byComponent[c.id] ?? emptyStats(), control: o.control, truncated: o.truncated, windowDays: o.window.days } : null, previousAtLevel3: previousAtLevel3(history, c.id), level3Run: level3Run(history, c.id, run), owner });
+    levels.set(c.id, { level: measured.level ?? proven.level, couldBe: measured.level ? null : proven.couldBe, outcomeReasons: measured.reasons, ...(!measured.level && proven.unproven ? { unproven: true } : {}), ...(!measured.level && proven.undetermined ? { undetermined: true } : {}) });
     const m = new Map<ScenarioId, LevelResult>();
     for (const id of scenariosFor(rubric, audit.scenarios ?? [], c.id)) m.set(id, componentLevel(rubric, s, id));
     scenarioLevels.set(c.id, m);
   }
   const active = activeComponents(rubric, audit.profile!.components, history);
-  const r = repoLevel(new Map([...levels.entries()].map(([id, l]) => [id, { level: l.level, couldBe: l.couldBe, missing: [], unknown: [] }])), active);
-  const outcomeReasons = [...new Set(r.setBy.flatMap((id) => levels.get(id)?.outcomeReasons ?? []))];
+  const r = repoLevel(new Map([...levels.entries()].map(([id, l]) => [id, { level: l.level, couldBe: l.couldBe, missing: [], unknown: [], ...(l.unproven ? { unproven: true } : {}), ...(l.undetermined ? { undetermined: true } : {}) }])), active);
+  const outcomeReasons = [...new Map(r.setBy.flatMap((id) => levels.get(id)?.outcomeReasons ?? []).map((x) => [x.text, x])).values()];
   return { states, levels, scenarioLevels, repo: { ...r, outcomeReasons }, active };
 }
 
@@ -96,6 +106,7 @@ export interface SealedReport {
   report: ReportJson;
   roadmap: Roadmap;
   line: HistoryLine;
+  choices: NarrationChoices;
 }
 
 // references/supported.md relative to the repo root, or null when the skill runs from elsewhere.
@@ -107,20 +118,22 @@ export function supportDocIn(repo: string): string | null {
 export function buildSealedReport(audit: Audit, rubric: Rubric, history: HistoryLine[], prevRoadmap: Roadmap | null, repo: string, storedAt: string, previousReport: ReportJson | null = null): SealedReport {
   if (!audit.profile) fail("Run `readiness scan` before sealing.");
   refreshAssetStatus(audit.assets, audit.instructions);
-  const c = compute(audit, rubric, history, prevRoadmap?.targets ?? null);
+  const c = compute(audit, rubric, history, prevRoadmap?.targets ?? null, prevRoadmap?.owner ?? null);
   const noResults = noRealResults(audit, c.states);
   // With no real results there is nothing to plan fixes from; only the decisions stay open.
   const rm = updateRoadmap(prevRoadmap, { audit, rubric, components: audit.profile.components, states: c.states, active: c.active, outcomes: audit.outcomes, decisionsOnly: Boolean(noResults) });
   const prevAuditLine = [...history].reverse().find((h) => h.kind === "audit");
   let weak: string | null = null;
   let previousOutcomes: { window: string; agent: OutcomeStats } | null = null;
-  if (prevAuditLine) weak = weakeningText(weakening(repo, prevAuditLine.commit, audit.repo.commit));
+  if (prevAuditLine) weak = weakeningText(weakening(repo, prevAuditLine.commit, audit.repo.commit, assessedLanguages(audit)));
   const prevWithOutcomes = [...history].reverse().find((h) => h.kind === "audit" && h.outcomes);
   if (prevWithOutcomes?.outcomes && audit.outcomes) {
     const [from, to] = prevWithOutcomes.outcomes.window.split(" to ");
     previousOutcomes = { window: `${fmtShortDate(from)} to ${fmtShortDate(to)}, ${to.slice(0, 4)}`, agent: prevWithOutcomes.outcomes.agent };
   }
   const o = audit.outcomes;
+  // The report gives an undetermined component no level, so the history records none for it either.
+  const undetermined = [...c.levels.entries()].filter(([, l]) => l.undetermined).map(([id]) => id);
   const line: HistoryLine = {
     id: audit.id,
     kind: "audit",
@@ -130,16 +143,20 @@ export function buildSealedReport(audit: Audit, rubric: Rubric, history: History
     scriptsDigest: audit.skill.scriptsDigest,
     result: "sealed",
     note: noResults ? `no level: ${noResults}` : undefined,
-    levels: Object.fromEntries([...c.levels.entries()].map(([id, l]) => [id, l.level])),
+    levels: Object.fromEntries([...c.levels.entries()].filter(([, l]) => !l.undetermined).map(([id, l]) => [id, l.level])),
+    ...(undetermined.length ? { undeterminedComponents: undetermined } : {}),
     repoLevel: c.repo.level,
     scenarioLevels: Object.fromEntries([...c.scenarioLevels.entries()].filter(([, m]) => m.size).map(([id, m]) => [id, Object.fromEntries([...m.entries()].map(([k, v]) => [k, v.level]))])),
     ...(noResults ? { noLevel: true } : {}),
+    ...(c.repo.unproven ? { noLevel: true, unproven: true } : {}),
+    ...(c.repo.undetermined ? { noLevel: true, undetermined: true } : {}),
     shares: Object.fromEntries(audit.profile.components.map((x) => [x.id, x.changeShare])),
     active: [...c.active],
     outcomes: o ? { window: `${o.window.from} to ${o.window.to}`, agent: o.agent, control: o.control, byComponent: o.byComponent, source: o.source } : null,
     seedPinned: audit.seed.pinned,
+    ...(audit.clockPinned ? { clockPinned: true } : {}),
   };
-  const report = buildReport({
+  const input: ModelInput = {
     audit,
     rubric,
     components: audit.profile.components,
@@ -158,17 +175,17 @@ export function buildSealedReport(audit: Audit, rubric: Rubric, history: History
     sealStatus: sealStatusFor(audit.skill.scriptsDigest),
     staleCopy: null,
     storedAt,
-    partial: partialCoverage(rubric, audit.profile.components),
+    partial: partialCoverage(rubric, audit.profile.components, audit.profile.ownership),
     noResults,
     supportDoc: supportDocIn(repo),
     previousReport,
-  });
-  return { report, roadmap: rm.roadmap, line };
+  };
+  return { report: buildReport(input), roadmap: rm.roadmap, line, choices: narrationChoices(input) };
 }
 
-// A last pass before sealing: every contract command, evidence item and narration key must name
+// A last pass before sealing: every contract command, evidence item and narration slot must name
 // something the scan and the report know, so nothing an agent added is silently dropped.
-export function consistencyErrors(audit: Audit, report: ReportJson, roadmap: Roadmap): string[] {
+export function consistencyErrors(audit: Audit, report: ReportJson, roadmap: Roadmap, choices: NarrationChoices | null = null): string[] {
   const comps = audit.profile?.components ?? [];
   const known = new Set(comps.map((c) => c.id));
   const assessed = new Set(comps.filter((c) => c.assessed).map((c) => c.id));
@@ -182,15 +199,32 @@ export function consistencyErrors(audit: Audit, report: ReportJson, roadmap: Roa
   for (const s of audit.scenarios ?? []) {
     for (const id of s.components.filter((x) => x !== "*" && !assessed.has(x))) errors.push(`the ${s.id} scenario names ${id}, which ${known.has(id) ? "isn't assessed" : "the scan didn't find"}; remove it with \`readiness scenario remove ${s.id}\` and add it again`);
   }
-  const gaps = report.executive.gaps.map((g) => g.itemId);
-  const items = roadmap.items.map((i) => i.id);
-  for (const k of Object.keys(audit.narration?.gaps ?? {})) {
-    if (!gaps.includes(k)) errors.push(`the narration rewrites gap ${k}, which isn't in part 1 (part 1 gaps: ${gaps.join(", ") || "none"}); run \`readiness status\` for the ids`);
-  }
-  for (const k of Object.keys(audit.narration?.titles ?? {})) {
-    if (!items.includes(k)) errors.push(`the narration retitles ${k}, which isn't a roadmap item (items: ${items.join(", ") || "none"})`);
-  }
+  if (choices) errors.push(...slotErrors(audit.narration, choices).map((e) => `${e}; run \`readiness status\` for the choices`));
   return errors;
+}
+
+// Every condition the repo fails rests on a ground the record backs: rows that exist, or a place in
+// the audited commit.
+export function groundGaps(report: ReportJson, audit: Audit): string[] {
+  const known = new Set(audit.evidence.map((e) => e.id));
+  const caps = [...report.maturity.capReasons, ...report.components.included.flatMap((c) => c.capReasons)].filter((c) => c.state === "not_met" && c.condition !== "outcomes");
+  const out: string[] = [];
+  for (const c of caps) {
+    const where = `${c.component === "*" ? "the repo" : c.component}'s ${c.label}`;
+    if (!c.grounds?.length) out.push(`${where} is not met with no ground`);
+    for (const g of c.grounds ?? []) {
+      const cited = g.evidence ?? [];
+      if (cited.some((id) => !known.has(id))) out.push(`${where} cites ${cited.filter((id) => !known.has(id)).join(", ")}, which the audit doesn't have`);
+      if (!cited.length && !(g.kind === "static_fact" && g.at)) out.push(`${where} has a ${g.kind} ground that cites no row`);
+    }
+  }
+  return [...new Set(out)];
+}
+
+export function danglingEvidence(report: ReportJson, audit: Audit): string[] {
+  const known = new Set(audit.evidence.map((e) => e.id));
+  const cited = new Set([...JSON.stringify(report).matchAll(/\bev-\d{3,}\b/g)].map((m) => m[0]));
+  return [...cited].filter((id) => !known.has(id)).sort();
 }
 
 // Earlier audit lines feed the active set and the Level 4 run, so only lines that match their
@@ -239,14 +273,41 @@ export function seal(audit: Audit, local: LocalInfo, p: Paths, log: (s: string) 
   const rubric = loadRubric(audit.rubric);
   if (audit.skill.scriptsDigest !== skillDigest()) fail("The skill's scripts changed since this audit started. Start a new audit with `readiness init --force`.");
   revealMutants(audit, local.tree);
+  const workingCopy = join(p.repo, WAIVER_FILE);
+  const waivers = loadWaivers(local.tree, rubric, today(), exists(workingCopy) ? readText(workingCopy) : null);
+  if (waivers) {
+    audit.waivers = waivers;
+    applyWaivers(audit);
+  }
   audit.seed.value = realSeed(audit, local);
+  if (process.env.SA_READINESS_NOW) audit.clockPinned = true;
   const storedAt = join(p.history, "audits", audit.id).replace(p.repo + "/", "");
   const history = trustedHistory(p, readHistory(p), log);
-  const { report, roadmap, line } = buildSealedReport(audit, rubric, history, readRoadmap(p), p.repo, storedAt, previousSealedReport(p, history));
+  const named = namedValues(audit);
+  // The repo's own text, such as a token in an example command, is masked rather than refused, so
+  // the report, the seal and the stored audit all read the masked copy.
+  const own = maskSecrets(`audit ${audit.id}`, audit, named);
+  if (own.masked.length) {
+    Object.assign(audit, own.value);
+    audit.masked = own.masked;
+  }
+  let built = buildSealedReport(audit, rubric, history, readRoadmap(p), p.repo, storedAt, previousSealedReport(p, history));
+  // Text the report adds beyond the audit's own, masked the same way, and listed with the rest.
+  const extra = maskSecrets("the report", built.report, named).masked;
+  if (extra.length) {
+    audit.masked = [...(audit.masked ?? []), ...extra];
+    built = buildSealedReport(audit, rubric, history, readRoadmap(p), p.repo, storedAt, previousSealedReport(p, history));
+  }
+  const report = maskSecrets("the report", built.report, named).value;
+  const roadmap = maskSecrets("roadmap.json", built.roadmap, named).value;
+  const line = maskSecrets("history.jsonl", built.line, named).value;
+  const choices = built.choices;
+  if (audit.masked?.length) log(`Masked ${audit.masked.length} secret-shaped ${audit.masked.length === 1 ? "value" : "values"} the repo's own text carried into the records; "About this report" says where.`);
   const errors = [
-    ...consistencyErrors(audit, report, roadmap),
+    ...consistencyErrors(audit, report, roadmap, choices),
     ...danglingEvidence(report, audit).map((id) => `the report cites ${id}, which isn't in the audit`),
-    ...validatePart1(report, rubric, audit.narration ? allowedNumbers(report) : null),
+    ...explanationGaps(report, audit),
+    ...groundGaps(report, audit),
     ...validateAgainst("report", report).map((e) => `report.json ${e}`),
     ...validateAgainst("roadmap", roadmap).map((e) => `roadmap.json ${e}`),
   ];
@@ -262,12 +323,19 @@ export function seal(audit: Audit, local: LocalInfo, p: Paths, log: (s: string) 
   const dir = storeAudit(p, audit, report, md, html);
   writeLatest(p, report, md, html);
   writeRoadmap(p, roadmap);
-  appendHistory(p, line);
+  appendHistory(p, line, named);
+  // Ending the session also drops the user's yes to host mode, which is for one audit (SKILL.md
+  // rule 2): the next one asks again.
   clearCurrent(p);
-  rmSync(join(p.work, audit.id), { recursive: true, force: true });
-  rmSync(join(local.tree, ".."), { recursive: true, force: true });
+  tryRemoveTree(join(p.work, audit.id));
+  tryRemoveTree(join(local.tree, ".."));
   log(`Sealed ${audit.id}: ${report.executive.heading}.`);
   return { report, markdown: md, dir };
+}
+
+// The values --registry-env passed, by name: finding one in a record refuses the seal.
+export function namedValues(audit: Pick<Audit, "environment">): NamedValue[] {
+  return audit.environment.registryEnv.map((name) => ({ name, value: process.env[name] ?? "" })).filter((n) => n.value);
 }
 
 export interface VerifyResult {
@@ -349,32 +417,44 @@ export function verifySeal(p: Paths, ref: string, opts: { releaseRepo?: string; 
   lines.push(local === audit.skill.scriptsDigest ? "OK: the local skill scripts match the ones that ran the audit." : "WARN: the local skill scripts differ from the ones that ran the audit.");
   const m = releaseManifest();
   if (opts.releaseRepo && opts.tierExternal) {
-    const refName = opts.releaseRef ?? m?.tag ?? "main";
-    try {
-      const remote = ghJson<{ content: string }>(["api", `repos/${opts.releaseRepo}/contents/software-factory/agent-readiness/skill/agent-readiness/RELEASE.json?ref=${refName}`]);
-      const manifest = JSON.parse(Buffer.from(remote.content, "base64").toString("utf8")) as { scriptsDigest: string; tag: string };
-      if (manifest.scriptsDigest === audit.skill.scriptsDigest) lines.push(`OK: scripts match the published release ${manifest.tag} in ${opts.releaseRepo}.`);
-      else {
-        ok = false;
-        lines.push(`FAIL: scripts don't match the published release ${manifest.tag} in ${opts.releaseRepo}.`);
-      }
-    } catch (e) {
+    // The ref is the one the skill was installed from. Without --release-ref it is the bundled tag,
+    // which may not be published yet, and never a moving branch such as main.
+    const refName = opts.releaseRef ?? m?.tag ?? null;
+    if (!refName) {
       ok = false;
-      lines.push(`FAIL: couldn't read the release manifest from ${opts.releaseRepo}: ${(e as Error).message}`);
+      lines.push(`FAIL: no release ref to check against: this copy ships no release manifest. Pass --release-ref with the tag or commit of ${opts.releaseRepo} you installed the skill from.`);
+    } else {
+      try {
+        const remote = ghJson<{ content: string }>(["api", `repos/${opts.releaseRepo}/contents/software-factory/agent-readiness/skill/agent-readiness/RELEASE.json?ref=${encodeURIComponent(refName)}`]);
+        const manifest = JSON.parse(Buffer.from(remote.content, "base64").toString("utf8")) as { scriptsDigest: string; tag: string };
+        if (manifest.scriptsDigest === audit.skill.scriptsDigest) lines.push(`OK: scripts match the release manifest ${manifest.tag} at ${refName} in ${opts.releaseRepo}.`);
+        else {
+          ok = false;
+          lines.push(`FAIL: scripts don't match the release manifest ${manifest.tag} at ${refName} in ${opts.releaseRepo}.`);
+        }
+      } catch (e) {
+        ok = false;
+        const message = (e as Error).message;
+        if (/\b404\b|Not Found|No commit found/i.test(message)) lines.push(opts.releaseRef ? `FAIL: ${opts.releaseRepo} has no skill release manifest at ${refName}. Check the --release-ref tag or commit.` : `FAIL: ${opts.releaseRepo} has no ${refName} tag yet, so the published release can't be checked. Pass --release-ref with the tag or commit you installed the skill from.`);
+        else lines.push(`FAIL: couldn't read the release manifest at ${refName} from ${opts.releaseRepo}: ${message}`);
+      }
     }
   } else if (m) {
-    if (m.scriptsDigest === audit.skill.scriptsDigest) lines.push(`OK: scripts match the bundled release manifest ${m.tag} (pass --release-repo in the external-systems tier to check the published one).`);
+    if (m.scriptsDigest === audit.skill.scriptsDigest) lines.push(m.candidate ? `OK: scripts match the bundled manifest of release candidate ${m.tag}, which isn't tagged yet.` : `OK: scripts match the bundled release manifest ${m.tag} (pass --release-repo and --release-ref in the external-systems tier to check the published one).`);
     else {
       ok = false;
       lines.push(`FAIL: the scripts that ran this audit don't match the release manifest ${m.tag}; they were edited.`);
     }
   }
   if (audit.seed.pinned) lines.push("NOTE: this audit pinned its planted-fault seed (eval run), so it isn't a production result.");
+  if (audit.clockPinned) lines.push("NOTE: this audit ran with SA_READINESS_NOW setting its clock (eval run), so it isn't a production result.");
   // Anyone can write a PR file, so outcomes read from one never stand as a production level.
   if (audit.outcomes?.source === "file") lines.push("NOTE: this audit's outcomes came from a recorded PR file, not GitHub, so it isn't a production result.");
-  const production = !audit.seed.pinned && audit.outcomes?.source !== "file";
+  const production = !audit.seed.pinned && !audit.clockPinned && audit.outcomes?.source !== "file";
   return { ok, production, lines };
 }
+
+export const MASKED_COMMAND = "not rerun: the seal masked a secret-shaped value in this command, so it can't run as written";
 
 export interface RecheckOptions {
   runtime: string;
@@ -387,30 +467,64 @@ export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: H
   const rubric = loadRubric(audit.rubric);
   const history = readHistory(p);
   const commit = gitOrThrow(["rev-parse", "HEAD"], p.repo).trim();
-  const root = mkdtempSync(join(tmpdir(), "readiness-recheck-"));
-  const copy = join(root, "work");
-  exportTree(p.repo, commit, copy);
-  const work: Audit = JSON.parse(JSON.stringify(audit)) as Audit;
-  const ex = makeExecutor(work, copy, opts.runtime, opts.log, opts.image ?? audit.environment.imageOverride);
+  for (const gone of reapOrphans(opts.runtime)) opts.log(`Removed ${gone}, left by an audit that was stopped before it could clean up.`);
   const comps = new Set(audit.profile!.components.filter((c) => c.assessed).map((c) => c.id));
-  let results;
+  // A command the seal masked a value in can't be run as written; it is blocked, never failed.
+  const masked = audit.contract.filter((c) => [c.command, ...Object.values(c.env ?? {})].some((t) => t.includes("[redacted:")));
+  const root = tempDir("readiness-recheck-");
+  const work: Audit = JSON.parse(JSON.stringify(audit)) as Audit;
+  let exs: Executors | null = null;
+  let judged: { r: PhaseResult; row: Evidence; j: Judgement }[];
   try {
-    results = await runContract(ex, audit.contract, { components: comps, budget: newBudget(rubric.budgets.componentMinutes, rubric.budgets.totalMinutes), registryValues: registryValuesOf(audit), onResult: (r) => opts.log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${r.blocked ? "blocked" : r.status}`) });
+    const copy = join(root.path, "work");
+    const tree = join(root.path, "tree");
+    exportTree(p.repo, commit, copy);
+    exportTree(p.repo, commit, tree);
+    exs = await checkExecutors(work, makeExecutors(work, copy, opts.runtime, opts.log, opts.image ?? audit.environment.imageOverride, undefined, audit.contract.some((c) => c.component === "*")), audit.profile!, opts.log);
+    const run = exs;
+    // The audit's own gate: its experiments, the tree its checks must leave alone, and the workspace
+    // packages it recognises, so a recheck at the same commit can't read worse than the audit did.
+    const results = await runContracts(run, audit.contract.filter((c) => !masked.includes(c)), {
+      components: comps,
+      reruns: rubric.attribution?.reruns ?? [],
+      ground: (rex, r) => groundContext(work, rex, r, null),
+      tree,
+      workspacePackages: workspacePackages(copy, audit.profile!),
+      budget: newBudget(rubric.budgets.componentMinutes, rubric.budgets.totalMinutes, budgetFloors(audit.profile!)),
+      registryValues: registryValuesOf(audit),
+      profile: audit.profile,
+    });
+    results.push(...masked.map((cmd): PhaseResult => ({ cmd, status: "not_run", outcome: null, diagnosis: null, note: MASKED_COMMAND, blocked: MASKED_COMMAND })));
+    // A rerun's result is the command's: the last result for each command stands.
+    const latest = [...new Map(results.map((r) => [r.cmd.id, r])).values()];
+    judged = latest.map((r) => {
+      const rex = r.executor ?? run.repo;
+      const doctor = latest.find((d) => d.cmd.kind === "doctor" && (d.executor ?? run.repo) === rex);
+      const row = phaseRow(rex, r, groundContext(work, rex, r, doctor ? { status: doctor.status, command: doctor.cmd.command } : null));
+      return { r, row, j: judge(row, rubric) };
+    });
+    for (const { r, j } of judged) opts.log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${VERDICT_WORD[j.verdict]}`);
   } finally {
-    ex.close();
-    rmSync(root, { recursive: true, force: true });
+    try {
+      exs?.close();
+    } catch {
+      // Teardown errors must not mask recheck results or skip root disposal.
+    }
+    root.dispose();
   }
-  // A limit of this machine is never a regression, and a rerun outside a clean container can't
-  // carry the last audit's levels onto a new commit.
-  // Only a command that ran and failed lowers a level; one cut off or skipped proves nothing. On the
-  // host nothing is recorded as a level at all, whatever passed.
-  const failed = results.filter((r) => r.status === "fail" && !r.blocked);
-  const onHost = ex.where !== "container";
-  const cutOff = results.find((r) => r.status === "not_run" && !r.blocked);
-  const blockedBy = onHost ? "no container runtime on this machine" : (results.find((r) => r.blocked)?.blocked ?? (cutOff ? `${cutOff.cmd.command} ${cutOff.note || "didn't run"}` : undefined));
+  // Only the repo's fault lowers a level: a limit of this machine, a failure the audit can't pin on
+  // the repo, and a command cut off or skipped prove nothing, and a rerun outside a clean container
+  // can't carry the last audit's levels onto a new commit. On the host nothing is recorded as a
+  // level at all, whatever passed.
+  const failed = judged.filter((x) => x.j.verdict === "repo_fault").map((x) => x.r);
+  const onHost = exs.groups.some((g) => g.ex.where !== "container" && !(g.ex.where === "disposable_vm" && g.ex.strength === "clean_replay"));
+  const cutOff = judged.find((x) => x.j.verdict === "not_run" && !x.r.blocked)?.r;
+  const held = judged.find((x) => x.j.verdict === "blocked" || x.j.verdict === "undetermined");
+  const blockedBy = onHost ? "no container runtime on this machine" : held ? (held.r.blocked ?? held.j.reason) : cutOff ? `${cutOff.cmd.command} ${cutOff.note || "didn't run"}` : undefined;
   const unproven = onHost || (failed.length === 0 && Boolean(blockedBy));
   const lastLine = [...history].reverse().find((h) => h.id === audit.id);
   const levels: HistoryLine["levels"] = {};
+  const undetermined: string[] = [];
   const scenarioLevels: HistoryLine["scenarioLevels"] = {};
   const base = compute(audit, rubric, history.filter((h) => h.id !== audit.id));
   // A recheck can lower a level or restore it, never raise it past the last audit's.
@@ -418,7 +532,9 @@ export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: H
     const kinds = new Set(failed.filter((r) => r.cmd.component === comp || r.cmd.component === "*").map((r) => r.cmd.kind as string));
     const s = recheckStates(statesOf(base.states.get(comp)!) as Partial<Record<CondId, CondState>>, kinds);
     const last = (lastLine?.levels[comp] ?? base.levels.get(comp)?.level ?? 0) as Level;
-    levels[comp] = kinds.size ? capAt(componentLevel(rubric, s).level, last) : last;
+    const wasUndetermined = lastLine ? Boolean(lastLine.undeterminedComponents?.includes(comp)) : Boolean(base.levels.get(comp)?.undetermined);
+    if (!kinds.size && wasUndetermined) undetermined.push(comp);
+    else levels[comp] = kinds.size ? capAt(componentLevel(rubric, s).level, last) : last;
     for (const sid of scenariosFor(rubric, audit.scenarios ?? [], comp)) {
       const lastScenario = (lastLine?.scenarioLevels?.[comp]?.[sid] ?? componentLevel(rubric, s, sid).level) as Level;
       (scenarioLevels[comp] ??= {})[sid] = capAt(componentLevel(rubric, s, sid).level, lastScenario);
@@ -437,8 +553,9 @@ export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: H
     rubric: audit.rubric,
     scriptsDigest: skillDigest(),
     result: failed.length ? "failed" : unproven ? "blocked" : "passed",
-    note: firstFail ? `${firstFail.cmd.command} ${firstFail.status === "not_run" ? "not run" : "failed"}${firstFail.diagnosis ? `: ${firstFail.diagnosis.detail}` : ""}` : unproven ? `no level: the last audit's levels couldn't be proved here (${blockedBy})` : undefined,
+    note: firstFail ? `${firstFail.cmd.command} failed${firstFail.diagnosis ? `: ${firstFail.diagnosis.detail}` : ""}` : unproven ? `no level: the last audit's levels couldn't be proved here (${blockedBy})` : undefined,
     levels,
+    ...(undetermined.length ? { undeterminedComponents: undetermined } : {}),
     repoLevel: repoLevelNow,
     ...(unproven ? { noLevel: true } : {}),
     scenarioLevels,
@@ -446,9 +563,10 @@ export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: H
     active: [...active],
     outcomes: null,
     seedPinned: audit.seed.pinned,
+    ...(audit.clockPinned ? { clockPinned: true } : {}),
   };
-  const record = { schema: "agent-readiness/recheck@1", id, from: audit.id, at: nowIso(), commit, environment: work.environment, results: results.map((r) => ({ id: r.cmd.id, kind: r.cmd.kind, component: r.cmd.component, status: r.status, exitCode: r.outcome?.exitCode ?? null, diagnosis: r.diagnosis, note: r.note })) };
-  storeRecheck(p, id, record);
-  appendHistory(p, line);
+  const record = { schema: "agent-readiness/recheck@1", id, from: audit.id, at: nowIso(), commit, environment: work.environment, results: judged.map(({ r, row, j }) => ({ id: r.cmd.id, kind: r.cmd.kind, component: r.cmd.component, status: RECORD_WORD[j.verdict], exitCode: r.outcome?.exitCode ?? null, diagnosis: r.diagnosis, ...(j.verdict === "blocked" || j.verdict === "undetermined" ? { reason: j.reason } : {}), ...(r.blocked ? { blocked: r.blocked } : {}), ...(row.attribution ? { attribution: row.attribution } : {}), note: r.note })) };
+  storeRecheck(p, id, record, namedValues(audit));
+  appendHistory(p, line, namedValues(audit));
   return { line, record };
 }

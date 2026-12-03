@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import { mergeHistory } from "../skill/agent-readiness/scripts/lib/history.ts";
 import { level3Run, outcomeLevel } from "../skill/agent-readiness/scripts/lib/levels.ts";
 import { fetchPrs } from "../skill/agent-readiness/scripts/lib/outcomes.ts";
-import { allowedNumbers, validatePart1 } from "../skill/agent-readiness/scripts/lib/render.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import type { Audit, HistoryLine, Level } from "../skill/agent-readiness/scripts/lib/types.ts";
@@ -15,11 +14,14 @@ import { exportTree } from "../skill/agent-readiness/scripts/lib/workspace.ts";
 import { commitAll, materialize, readiness } from "../support/tools/fixture.ts";
 import { instruction, makeAudit, reportFor, stats } from "./helpers.ts";
 
+// These replays exercise host mode, which runs only on the user's yes.
+const HOST = { SA_READINESS_ALLOW_HOST: "1" };
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const next = loadRubric("2026-11-alpha");
 const targets = { mergeRate: 0.7, firstPass: 0.6, maxChangesRequested: 0.3, minAgentPrs: 20 };
 const control = stats(40, 35, 30, 5);
-const hostAudit = (repo: string, env: Record<string, string> = {}) => assert.equal(readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--no-mutants"], env).code, 0);
+const hostAudit = (repo: string, env: Record<string, string> = {}) => assert.equal(readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--no-mutants"], { ...HOST, ...env }).code, 0);
 const draftDir = (repo: string) => join(repo, ".agent-readiness/work", readFileSync(join(repo, ".agent-readiness/work/CURRENT"), "utf8").trim());
 
 function line(id: string, level: Level, web: ReturnType<typeof stats> | null, extra: Partial<HistoryLine> = {}, window = "2026-09-01 to 2026-10-01"): HistoryLine {
@@ -47,7 +49,7 @@ describe("fixes from the second independent review", () => {
   test("with a seal key set, seal leaves out unkeyed history lines, which anyone could have written", () => {
     const repo = materialize("healthy-node");
     hostAudit(repo, { SA_READINESS_SEAL_KEY: "" });
-    const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--no-mutants"], { SA_READINESS_SEAL_KEY: "ci-key" });
+    const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--no-mutants"], { ...HOST, SA_READINESS_SEAL_KEY: "ci-key" });
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /Left out 1 history line that don't match a sealed audit/);
   });
@@ -102,17 +104,6 @@ describe("fixes from the second independent review", () => {
     assert.equal(componentStates(noOwn, rubric, "app")["clean.test"].state, "not_met", "a component with no test of its own gets the repo's");
   });
 
-  test("the seal refuses a narrated headline that calls a component below Level 2 ready", () => {
-    const audit = makeAudit({ components: [{ id: "api", share: 0.6, test: "fail" }, { id: "shared", share: 0.4, faults: "fail" }] });
-    audit.rubric = "2026-11-alpha";
-    audit.narration = { headline: "api sets the level: its tests need Postgres. shared is ready for agents." };
-    const r = reportFor(audit);
-    assert.match(validatePart1(r, next, allowedNumbers(r)).join("; "), /the headline calls shared ready, but shared is at Level 1/);
-    audit.narration = { headline: "api sets the level: its tests need Postgres. shared installs and its tests run, but they miss planted bugs, so it isn't ready yet." };
-    const fine = reportFor(audit);
-    assert.deepEqual(validatePart1(fine, next, allowedNumbers(fine)).filter((e) => /calls .* ready/.test(e)), []);
-  });
-
   test("SKILL.md says to seal without a registry token instead of stopping to ask", () => {
     assert.match(readFileSync(join(__dirname, "../skill/agent-readiness/SKILL.md"), "utf8"), /If the variable isn't set in this shell, don't stop to ask for it: narrate and seal the audit as it stands/);
   });
@@ -121,12 +112,11 @@ describe("fixes from the second independent review", () => {
     assert.match(readFileSync(join(__dirname, "../skill/agent-readiness/SKILL.md"), "utf8"), /\*\*Seal one audit per request\.\*\* .*Once an audit is sealed, its narration is final: don't run another audit to reword it/);
   });
 
-  test("SKILL.md says to narrate only what the audit recorded", () => {
+  test("SKILL.md says narration is ids and the agent's own words go in its reply", () => {
     const skill = readFileSync(join(__dirname, "../skill/agent-readiness/SKILL.md"), "utf8");
-    assert.match(skill, /\*\*Only what the audit recorded\.\*\* .*What you learned only by reading the repo isn't in those records, so leave it out even when it's true/);
-    assert.match(skill, /A refused connection on port 5432 is "a service on port 5432 the setup doesn't start" unless a line names the service/);
-    assert.match(skill, /Describe only this audit\. Leave out "now", "new", "again"/);
-    assert.match(skill, /say so and where a rerun can prove it/);
+    assert.match(skill, /Narrate by choosing ids; the report writes the words from the audit's own records/);
+    assert.match(skill, /It takes no text: what you want to say in your own words goes in your reply/);
+    assert.doesNotMatch(skill, /\*\*Only what the audit recorded\.\*\*/);
   });
 
   test("verify-seal fails when the latest audit's roadmap.json is gone", () => {
@@ -149,16 +139,37 @@ describe("fixes from the second independent review", () => {
     assert.match(r.out, /audit\.json was edited outside the scripts/);
   });
 
-  test("the draft holds only a digest of the seed; the sealed audit records the seed itself", () => {
+  test("with the audit's temp folder gone, an edited draft is refused at the seal instead of sealing", () => {
     const repo = materialize("healthy-node");
     assert.equal(readiness(repo, ["init", "--tier", "local-exec"]).code, 0);
+    assert.equal(readiness(repo, ["scan"]).code, 0);
+    const tree = JSON.parse(readFileSync(join(draftDir(repo), "local.json"), "utf8")).tree as string;
+    rmSync(dirname(tree), { recursive: true, force: true });
+    const f = join(draftDir(repo), "audit.json");
+    const draft = JSON.parse(readFileSync(f, "utf8")) as Audit;
+    draft.evidence.push({ id: "ev-forged", at: draft.createdAt, checkId: "verify.behavioral_oracle", condition: "faults", component: "healthy-node", strength: "clean_replay", where: "container", result: "pass", summary: "caught 5 of 5 planted faults" });
+    writeFileSync(f, JSON.stringify(draft, null, 2));
+    for (const step of [["seal"], ["status"], ["scan"]]) {
+      const r = readiness(repo, step);
+      assert.notEqual(r.code, 0, `${step[0]}: ${r.out}`);
+      assert.match(r.out, /temp folder .* is gone, so edits to audit\.json can't be ruled out/);
+    }
+    assert.equal(readiness(repo, ["init", "--tier", "local-exec", "--force"]).code, 0, "init --force still starts over");
+  });
+
+  test("the draft holds only a digest of the seed; the sealed audit records the seed itself", () => {
+    const repo = materialize("healthy-node");
+    // Keyed, since an unkeyed code seed is "" and there would be nothing to hide.
+    const env = { ...HOST, SA_READINESS_SEAL_KEY: "review-key" };
+    assert.equal(readiness(repo, ["init", "--tier", "local-exec"], env).code, 0);
     const dir = draftDir(repo);
     const draft = JSON.parse(readFileSync(join(dir, "audit.json"), "utf8")) as Audit;
     const tree = JSON.parse(readFileSync(join(dir, "local.json"), "utf8")).tree as string;
     const seed = readFileSync(join(tree, "..", "seed.txt"), "utf8").trim();
+    assert.notEqual(seed, "");
     assert.notEqual(draft.seed.value, seed);
     assert.ok(!readFileSync(join(dir, "audit.json"), "utf8").includes(seed));
-    for (const args of [["scan"], ["replay", "--runtime", "none", "--no-mutants"], ["seal"]]) assert.equal(readiness(repo, args).code, 0, args.join(" "));
+    for (const args of [["scan"], ["replay", "--runtime", "none", "--no-mutants"], ["seal"]]) assert.equal(readiness(repo, args, env).code, 0, args.join(" "));
     const sealed = JSON.parse(readFileSync(join(repo, ".agent-readiness/history/audits", draft.id, "audit.json"), "utf8")) as Audit;
     assert.equal(sealed.seed.value, seed);
   });
@@ -171,7 +182,7 @@ describe("fixes from the second independent review", () => {
     const repo = materialize("healthy-node");
     const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "/usr/bin/true"]);
     assert.notEqual(r.code, 0);
-    assert.match(r.out, /--runtime takes auto, docker, podman, none; got \/usr\/bin\/true/);
+    assert.match(r.out, /--runtime takes auto, docker, none; got \/usr\/bin\/true/);
     const s = readiness(repo, ["init", "--force", "--tier", "local-exec", "--registry-env", "SA_READINESS_SEAL_KEY"]);
     assert.notEqual(s.code, 0);
     assert.match(s.out, /--registry-env can't pass SA_READINESS_SEAL_KEY/);
@@ -205,11 +216,11 @@ describe("fixes from the second independent review", () => {
     const base = { level2: true, targets, previousAtLevel3: null, level3Run: [] };
     const longWindow = outcomeLevel(next, { ...base, outcomes: { agent: stats(25, 22, 20, 2), control, windowDays: 365 } });
     assert.equal(longWindow.level, null);
-    assert.match(longWindow.reasons[0], /measured over a 30-day window; this one was 365 days/);
+    assert.match(longWindow.reasons[0].text, /measured over a 30-day window; this one was 365 days/);
     const fewCi = { ...stats(25, 22, 1, 2), firstTimeCiKnown: 1 };
     const r = outcomeLevel(next, { ...base, outcomes: { agent: fewCi, control, windowDays: 30 } });
     assert.equal(r.level, null);
-    assert.match(r.reasons.join("; "), /only 1 agent PRs have a finished first CI run/);
+    assert.match(r.reasons.map((x) => x.text).join("; "), /only 1 agent PRs have a finished first CI run/);
   });
 
   test("seal leaves out history lines that don't match a sealed audit", () => {
@@ -218,7 +229,7 @@ describe("fixes from the second independent review", () => {
     const hist = join(repo, ".agent-readiness/history/history.jsonl");
     const forged = { ...JSON.parse(readFileSync(hist, "utf8").trim()), id: "aud-forged", levels: { "healthy-node": 3 } };
     writeFileSync(hist, readFileSync(hist, "utf8") + JSON.stringify(forged) + "\n");
-    const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--no-mutants"]);
+    const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--no-mutants"], HOST);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /Left out 1 history line that don't match a sealed audit: aud-forged/);
   });
@@ -243,10 +254,9 @@ describe("fixes from the second independent review", () => {
     for (const field of [r.executive.headline, r.executive.ask]) assert.doesNotMatch(field, /replay/i, field);
   });
 
-  test("narration may use the share of changes the default headline gives for the components that set the level", () => {
+  test("the default headline gives the share of changes for the components that set the level", () => {
     const r = reportFor(makeAudit({ components: [{ id: "api", share: 0.35, test: "fail" }, { id: "worker", share: 0.25, test: "fail" }, { id: "web", share: 0.4, faults: "fail" }] }));
     assert.match(r.executive.headline, /60% of recent changes/);
-    assert.ok(allowedNumbers(r).has("60%"));
   });
 
   test("the coverage line names the fallback only when no component reaches 10%", () => {
@@ -265,14 +275,14 @@ describe("fixes from the second independent review", () => {
     assert.ok(r.actions.some((a) => /^Takes app to Level 2 together with/.test(a.movesTheNeedle)), JSON.stringify(r.actions.map((a) => a.movesTheNeedle)));
   });
 
-  test("a recheck on the host records no level even when a command failed there", () => {
+  test("a recheck on the host records no level, and a test failing there doesn't fail it", () => {
     const repo = materialize("healthy-node");
     hostAudit(repo);
     writeFileSync(join(repo, "test/pricing.test.js"), 'import test from "node:test";\nimport assert from "node:assert";\ntest("broken", () => assert.fail("x"));\n');
     commitAll(repo, "Break a test");
-    readiness(repo, ["recheck", "--runtime", "none"]);
+    readiness(repo, ["recheck", "--runtime", "none"], HOST);
     const last = JSON.parse(readFileSync(join(repo, ".agent-readiness/history/history.jsonl"), "utf8").trim().split("\n").pop()!) as HistoryLine;
-    assert.equal(last.result, "failed");
+    assert.equal(last.result, "blocked", "a pass on the host proves no Level 1 check, so a failure there doesn't fail one");
     assert.equal(last.noLevel, true);
   });
 
@@ -282,18 +292,18 @@ describe("fixes from the second independent review", () => {
     assert.equal(mergeHistory(`${a}\n`, `${b}\n${a}\n`), `${b}\n${a}\n`);
   });
 
-  test("first-time CI is unknown when check runs sit past the first page", () => {
+  test("first-time CI reads every page of check runs, and is unknown while any is still running", async () => {
     const bin = mkdtempSync(join(tmpdir(), "gh-"));
     writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
-if [ "$1" = "pr" ]; then echo '[{"number":7,"headRefName":"cursor/fix","author":{"login":"a"},"labels":[],"createdAt":"2026-10-20T00:00:00Z","mergedAt":null,"state":"OPEN","files":[],"reviews":[],"commits":[{"oid":"abc"}]}]'; exit 0; fi
-if [ "$1" = "api" ]; then echo '{"total_count":150,"check_runs":[{"conclusion":"success","status":"completed"}]}'; exit 0; fi
+if [ "$2" = "graphql" ]; then echo '{"data":{"search":{"issueCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"number":7,"headRefName":"cursor/fix","createdAt":"2026-10-20T00:00:00Z","mergedAt":null,"state":"OPEN","author":null,"labels":{"nodes":[]},"changesRequested":{"totalCount":0},"files":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},"commits":{"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"commit":{"oid":"abc","message":"x"}}]}}]}}}'; exit 0; fi
+if [ "$2" = "--paginate" ]; then for i in $(seq 1 120); do echo 'completed success'; done; echo 'in_progress '; exit 0; fi
 exit 1
 `);
     chmodSync(join(bin, "gh"), 0o755);
     const old = process.env.PATH;
     process.env.PATH = `${bin}:${old}`;
     try {
-      assert.equal(fetchPrs("example-org/example", 30).prs[0].firstCheck, null);
+      assert.equal((await fetchPrs("example-org/example", 30)).prs[0].firstCheck, null);
     } finally {
       process.env.PATH = old;
     }

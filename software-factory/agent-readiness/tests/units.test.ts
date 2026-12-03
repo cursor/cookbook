@@ -15,7 +15,8 @@ import { appendHistory, pushHistory, readHistory, storeAudit } from "../skill/ag
 import { allSites, applySite, chooseSites, cosmetic, isTestFile, resolveJs, sitesForLine, targetFiles } from "../skill/agent-readiness/scripts/lib/mutate.ts";
 import { computeOutcomes, fetchPrs, isAgentPr } from "../skill/agent-readiness/scripts/lib/outcomes.ts";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
-import { redact, scanText } from "../skill/agent-readiness/scripts/lib/redact.ts";
+import { redact } from "../skill/agent-readiness/scripts/lib/redact.ts";
+import { scanText } from "../skill/agent-readiness/scripts/lib/secrets.ts";
 import { INSTALL_BLOCKED, SUDO_REFUSED, hostExecutor, newBudget, runContract } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { componentLevel, statesOf } from "../skill/agent-readiness/scripts/lib/levels.ts";
 import { runCommand, scrubbedEnv } from "../skill/agent-readiness/scripts/lib/run.ts";
@@ -93,9 +94,10 @@ describe("scrubbed environment", () => {
     assert.equal(r.exitCode, null);
   });
 
-  test("container runs pass registry variable names, never values", () => {
+  test("container runs pass registry variable names, never values, and only to the setup steps", () => {
     process.env.NPM_TOKEN = "registry-value";
-    const args = startArgs("c1", "node:22", "/tmp/x", ["NPM_TOKEN"]);
+    assert.ok(!startArgs("c1", "node:22", "/tmp/x").includes("NPM_TOKEN"), "the container itself doesn't get them");
+    const args = execArgs("c1", "npm ci", ".", null, ["NPM_TOKEN"]);
     assert.ok(args.includes("NPM_TOKEN"));
     assert.ok(!args.join(" ").includes("registry-value"));
     assert.deepEqual(execArgs("c1", "npm test", "packages/api").slice(0, 3), ["exec", "-w", "/work/packages/api"]);
@@ -108,7 +110,7 @@ describe("scrubbed environment", () => {
     const node = materialize("healthy-node");
     assert.equal(containerImage(buildProfile(node, node, rubric), node), "node:22-bookworm");
     const py = gitRepo({ "pyproject.toml": "[project]\nname = \"lib\"\n\n[dependency-groups]\ndev = [\"pytest\"]\n", "uv.lock": "version = 1\n", ".python-version": "3.13\n", "tests/test_a.py": "def test_a():\n    assert True\n" });
-    assert.equal(containerImage(buildProfile(py, py, rubric), py), "ghcr.io/astral-sh/uv:python3.13-bookworm-slim", "uv projects get an image that has uv");
+    assert.equal(containerImage(buildProfile(py, py, rubric), py), "ghcr.io/astral-sh/uv:python3.13-trixie-slim", "uv projects get an image that has uv");
     assert.match(discoverContract(buildProfile(py, py, rubric), py, rubric, []).find((c) => c.kind === "test")!.command, /^\.venv\/bin\/python -m pytest -q$/, "uv sync installs into .venv");
   });
 });
@@ -159,7 +161,7 @@ describe("diagnosis", () => {
     const dir = tmp();
     mkdirSync(join(dir, ".cursor"), { recursive: true });
     writeFileSync(join(dir, ".cursor", "Dockerfile"), "FROM node:22\nRUN apt-get install -y readiness-test-missing-toolchain\n");
-    const ex = hostExecutor(dir, [], false, "fresh_copy");
+    const ex = hostExecutor(dir, [], false, "fresh_copy", true);
     const cmd = (id: string, kind: "install" | "build" | "test", command: string) => ({ id, kind, component: "app", cwd: ".", command, source: "readiness", reason: "", timeoutSec: 30 });
     const results = await runContract(ex, [cmd("i", "install", "readiness-test-missing-toolchain restore"), cmd("b", "build", "true"), cmd("t", "test", "true")], { components: new Set(["app"]), budget: newBudget(10, 10), registryValues: [] });
     assert.deepEqual(results.map((r) => r.status), ["fail", "not_run", "not_run"]);
@@ -187,7 +189,7 @@ describe("sudo", () => {
   test("a host fallback never runs a sudo command", async () => {
     const dir = tmp();
     const marker = join(dir, "ran-with-sudo");
-    const ex = hostExecutor(dir, [], false);
+    const ex = hostExecutor(dir, [], false, "fresh_copy", true);
     const direct = await ex.exec(`sudo touch ${marker}`, ".", 10);
     assert.notEqual(direct.exitCode, 0);
     assert.match(direct.output, /uses sudo/);
@@ -223,7 +225,7 @@ describe("informational signals", () => {
     });
     const profile = buildProfile(repo, repo, rubric);
     const signals = Object.fromEntries(staticSignals(repo, profile, discoverContract(profile, repo, rubric, [])).map((s) => [s.id, s]));
-    assert.deepEqual(Object.fromEntries(Object.entries(signals).map(([k, s]) => [k, s.found])), { ci: true, targeted_tests: true, env_sample: false, isolation: false, agents_md_length: false });
+    assert.deepEqual(Object.fromEntries(Object.entries(signals).map(([k, s]) => [k, s.found])), { ci: true, targeted_tests: true, env_sample: false, isolation: false, agents_md_length: false, drive_app: false });
     assert.match(signals.ci.detail, /\.github\/workflows\/ci\.yml, and it runs tests/);
     assert.match(signals.targeted_tests.detail, /vitest takes a file or a name filter/);
     assert.match(signals.env_sample.detail, /none, though the code reads 2 environment variables \(DATABASE_URL, STRIPE_KEY\)/);
@@ -419,8 +421,8 @@ describe("profile", () => {
     const repo = materialize("standalone-nested-mixed");
     const profile = buildProfile(repo, repo, rubric);
     assert.equal(discoverContract(profile, repo, rubric, []).find((c) => c.kind === "doctor")!.command, "node --version && corepack pnpm --version");
-    const go = materialize("unsupported-go-service");
-    assert.deepEqual(discoverContract(buildProfile(go, go, rubric), go, rubric, []), []);
+    const swift = materialize("swift-package");
+    assert.deepEqual(discoverContract(buildProfile(swift, swift, rubric), swift, rubric, []), []);
   });
 
   test("workspace members under tooling/ are satellites, and the doctor checks the workspace's package manager", () => {
@@ -650,18 +652,18 @@ describe("outcomes", () => {
     assert.equal(o.multiComponentPrs, 1);
   });
 
-  test("gh results become PR records with first-push CI and change requests", () => {
+  test("gh results become PR records with first-push CI and change requests", async () => {
     const bin = tmp();
     writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
-if [ "$1" = "pr" ]; then echo '[{"number":7,"headRefName":"cursor/fix","author":{"login":"a"},"labels":[{"name":"bug"}],"createdAt":"2026-10-20T00:00:00Z","mergedAt":null,"state":"OPEN","files":[{"path":"api/x.js"}],"reviews":[{"state":"CHANGES_REQUESTED"}],"commits":[{"oid":"abc","messageBody":"Co-authored-by: Cursor Agent <a@example.com>"}]}]'; exit 0; fi
-if [ "$1" = "api" ]; then echo '{"check_runs":[{"conclusion":"failure","status":"completed"}]}'; exit 0; fi
+if [ "$2" = "graphql" ]; then echo '{"data":{"search":{"issueCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"number":7,"headRefName":"cursor/fix","createdAt":"2026-10-20T00:00:00Z","mergedAt":null,"state":"OPEN","author":{"__typename":"User","login":"a"},"labels":{"nodes":[{"name":"bug"}]},"changesRequested":{"totalCount":1},"files":{"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"path":"api/x.js"}]},"commits":{"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"commit":{"oid":"abc","message":"Fix\\n\\nCo-authored-by: Cursor Agent <a@example.com>"}}]}}]}}}'; exit 0; fi
+if [ "$2" = "--paginate" ]; then echo 'completed failure'; exit 0; fi
 exit 1
 `);
     chmodSync(join(bin, "gh"), 0o755);
     const old = process.env.PATH;
     process.env.PATH = `${bin}:${old}`;
     try {
-      const { prs, truncated } = fetchPrs("example-org/example", 30);
+      const { prs, truncated } = await fetchPrs("example-org/example", 30);
       assert.equal(truncated, false);
       assert.equal(prs.length, 1);
       assert.equal(prs[0].firstCheck, "failure");

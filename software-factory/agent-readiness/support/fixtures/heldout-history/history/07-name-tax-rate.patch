@@ -1,0 +1,24 @@
+diff --git a/src/cart.js b/src/cart.js
+index c6e9615..6fe0469 100644
+--- a/src/cart.js
++++ b/src/cart.js
+@@ -39,6 +39,8 @@ export function parsePercent(text) {
+   return n / 100;
+ }
+ 
++const RATE = 0.2;
++
+ export function tax(amount) {
+-  return amount * 0.2;
++  return amount * RATE;
+ }
+diff --git a/test/cart.test.js b/test/cart.test.js
+index fbe668c..312eb53 100644
+--- a/test/cart.test.js
++++ b/test/cart.test.js
+@@ -40,4 +40,5 @@ test("parsePercent divides by 100 and rejects text", () => {
+ 
+ test("tax is a fifth", () => {
+   assert.equal(tax(100), 20);
++  assert.equal(tax(10), 2);
+ });

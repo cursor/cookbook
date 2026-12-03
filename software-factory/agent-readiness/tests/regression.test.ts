@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { activeComponents, componentLevel, partialCoverage, recheckStates, statesOf } from "../skill/agent-readiness/scripts/lib/levels.ts";
-import { allowedNumbers, danglingEvidence, renderMarkdown, validatePart1 } from "../skill/agent-readiness/scripts/lib/render.ts";
+import { danglingEvidence } from "../skill/agent-readiness/scripts/lib/seal.ts";
+import { renderMarkdown } from "../skill/agent-readiness/scripts/lib/render.ts";
+import { validatePart1 } from "../support/evals/lib/part1.ts";
 import { updateRoadmap } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
 import { mutantsFile } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
@@ -12,6 +14,9 @@ import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import type { HistoryLine } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { SKILL, commitAll, materialize, readiness } from "../support/tools/fixture.ts";
 import { makeAudit, outcomes, reportFor, stats } from "./helpers.ts";
+
+// These replays exercise host mode, which runs only on the user's yes.
+const HOST = { SA_READINESS_ALLOW_HOST: "1" };
 
 const rubric = loadRubric("2026-10-alpha");
 const L = (spec: Parameters<typeof makeAudit>[0], comp: string, act: "first_pr" | "bug_fixes" | "features") => componentLevel(rubric, statesOf(componentStates(makeAudit(spec), rubric, comp)), act).level;
@@ -73,11 +78,11 @@ describe("regressions from the four-model review of the mock report", () => {
     assert.deepEqual(danglingEvidence(r, audit), ["ev-404"]);
   });
 
-  test("part 1 enforces the word, gap and banned-term limits", () => {
+  test("the part 1 grader enforces the word, gap and banned-term limits", () => {
     const r = reportFor(makeAudit({ components: [{ id: "a", share: 1, test: "fail" }] }));
     r.executive.headline = "Bootstrap replay failed and the oracle " + "is weak ".repeat(20);
     r.executive.gaps = [1, 2, 3, 4].map((n) => ({ rank: 1, text: `gap ${n}`, blocks: "x", itemId: `i${n}` }));
-    const errors = validatePart1(r, rubric, allowedNumbers(r)).join("\n");
+    const errors = validatePart1(r, rubric).join("\n");
     assert.match(errors, /words; the limit is 40/);
     assert.match(errors, /4 gaps; the limit is 3/);
     assert.match(errors, /banned term "oracle"/);
@@ -91,7 +96,7 @@ describe("regressions from the four-model review of the mock report", () => {
     assert.match(renderMarkdown(r, rubric), /\| Measure \| Agent PRs \| Other PRs \|/);
   });
 
-  test("mutant locations never reach remediate mode, the flake guard holds, and the seed changes each audit", () => {
+  test("mutant locations never reach remediate mode, the flake guard holds, and the seed comes from the code", () => {
     const repo = materialize("healthy-node");
     assert.equal(readiness(repo, ["init"]).code, 0);
     const firstSeed = JSON.parse(readFileSync(join(repo, ".agent-readiness/work", readFileSync(join(repo, ".agent-readiness/work/CURRENT"), "utf8").trim(), "audit.json"), "utf8")).seed;
@@ -99,9 +104,9 @@ describe("regressions from the four-model review of the mock report", () => {
     const id = readFileSync(join(repo, ".agent-readiness/work/CURRENT"), "utf8").trim();
     const secondSeed = JSON.parse(readFileSync(join(repo, ".agent-readiness/work", id, "audit.json"), "utf8")).seed;
     assert.equal(firstSeed.pinned, false);
-    assert.notEqual(firstSeed.value, secondSeed.value, "a fresh seed for each audit");
+    assert.equal(firstSeed.value, secondSeed.value, "under 2026-11-beta the faults come from the code, so two audits of one commit share a seed");
     assert.equal(readiness(repo, ["scan"]).code, 0);
-    assert.equal(readiness(repo, ["replay", "--runtime", "none"]).code, 0);
+    assert.equal(readiness(repo, ["replay", "--runtime", "none"], HOST).code, 0);
     const draftText = readFileSync(join(repo, ".agent-readiness/work", id, "audit.json"), "utf8");
     const draft = JSON.parse(draftText);
     const tree = JSON.parse(readFileSync(join(repo, ".agent-readiness/work", id, "local.json"), "utf8")).tree;
@@ -127,7 +132,7 @@ describe("regressions from the four-model review of the mock report", () => {
     commitAll(flaky, "Add a flaky test");
     readiness(flaky, ["init"]);
     readiness(flaky, ["scan"]);
-    readiness(flaky, ["replay", "--runtime", "none"]);
+    readiness(flaky, ["replay", "--runtime", "none"], HOST);
     const out = readiness(flaky, ["status", "--json"]).out;
     assert.match(out, /passed once and failed on a second run/);
   });
@@ -138,7 +143,7 @@ describe("regressions from the four-model review of the mock report", () => {
     appendFileSync(join(copy, "scripts/lib/util.ts"), "\n// an edit after release\n");
     const repo = materialize("healthy-node");
     const cli = join(copy, "scripts/readiness.ts");
-    const run = (args: string[]) => readiness(repo, args, {}, cli);
+    const run = (args: string[]) => readiness(repo, args, HOST, cli);
     assert.equal(run(["audit", "--runtime", "none", "--no-mutants"]).code, 0);
     const v = run(["verify-seal"]);
     assert.equal(v.code, 2, v.out);
@@ -150,7 +155,7 @@ describe("regressions from the four-model review of the mock report", () => {
   test("registry variable names are recorded and their values never are", () => {
     const repo = materialize("needs-private-registry");
     const value = "registry-value-" + "7d3f9a".repeat(3);
-    const r = readiness(repo, ["audit", "--runtime", "none", "--no-mutants", "--registry-env", "NPM_TOKEN"], { NPM_TOKEN: value });
+    const r = readiness(repo, ["audit", "--runtime", "none", "--no-mutants", "--registry-env", "NPM_TOKEN"], { ...HOST, NPM_TOKEN: value });
     assert.equal(r.code, 0, r.out);
     const dir = join(repo, ".agent-readiness/history/audits");
     const audit = readFileSync(join(dir, readdirSync(dir)[0], "audit.json"), "utf8");

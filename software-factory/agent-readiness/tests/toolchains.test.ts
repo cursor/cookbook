@@ -12,6 +12,7 @@ import { budgetLeftSec, environmentLimit, newBudget, runContract } from "../skil
 import type { Executor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { BUDGET_OUT, CUT_OFF, sampledScope } from "../skill/agent-readiness/scripts/lib/scope.ts";
+import { checkCounts, componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import { safetyScan } from "../skill/agent-readiness/scripts/lib/static.ts";
 import type { ContractCommand, ScanBound } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { readiness } from "../support/tools/fixture.ts";
@@ -177,7 +178,7 @@ describe("time bounds on large repos", () => {
     const bound: ScanBound = { until: Date.now() - 1, scope: { boundMinutes: 3, files: 0, fileCap: null, secrets: { scanned: 0, total: 0 }, assetHistory: { read: 0, total: 0 } } };
     safetyScan(dir, profile, bound);
     const assets = inventory(dir, dir, [], bound);
-    assert.deepEqual(bound.scope.secrets, { scanned: 0, total: 53 });
+    assert.deepEqual(bound.scope.secrets, { scanned: 0, total: 53, read: 0 });
     assert.deepEqual(bound.scope.assetHistory, { read: 0, total: 2 });
     assert.deepEqual(assets.map((a) => [a.path, a.authors]), [["AGENTS.md", []], ["packages/a/AGENTS.md", []]], "assets are still listed and checked");
     const open: ScanBound = { until: Date.now() + 60000, scope: { ...bound.scope, secrets: { scanned: 0, total: 0 }, assetHistory: { read: 0, total: 0 } } };
@@ -197,8 +198,61 @@ describe("time bounds on large repos", () => {
     audit.evidence.push({ id: "ev-100", at: audit.createdAt, checkId: "verify.behavioral_oracle", condition: "faults", component: "app", strength: "clean_replay", where: "container", result: "pass", summary: "caught 4 of 4 planted faults (tried: boundary_flip); the time budget cut off 1 of 5" });
     audit.instructions = [{ id: "ins-001", source: "AGENTS.md", line: 1, kind: "command", text: "npm test", category: "replay", staticResult: "pass", result: "not_run", reason: CUT_OFF }];
     const all = sampledScope(audit)!;
-    assert.match(all, /^the scan listed only the first 50,000 files; .*planted faults in app stopped at the time budget; 1 documented command wasn't run before the time budget ran out$/);
+    assert.match(all, /^the scan stopped at 50,000 files, so it left out the deepest files of the largest folders; .*planted faults in app stopped at the time budget; 1 documented command wasn't run before the time budget ran out$/);
     for (const term of rubric.part1.bannedTerms) assert.ok(!all.toLowerCase().includes(term.toLowerCase()), `the sampled scope can't say "${term}" in part 1`);
+  });
+
+  test("a secret scan the bound cut short reads safety undetermined, never met, and states its coverage", () => {
+    const beta = loadRubric("2026-12-beta");
+    const audit = makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }], rubric: "2026-12-beta" });
+    const at = (scanned: number, total: number) => {
+      audit.profile!.scope = { boundMinutes: 3, files: total, fileCap: null, secrets: { scanned, total }, assetHistory: { read: 0, total: 0 } };
+      return componentStates(audit, beta, "app").safety;
+    };
+    const none = at(0, 50000);
+    assert.deepEqual([none.state, none.reason], ["unknown", "undetermined: the secret scan read none of the 50,000 files before the scan's 3-minute bound (--budget-scan)"]);
+    assert.deepEqual(checkCounts(audit, beta, "safety.execution_boundary"), { passed: 0, failed: 0, notRun: 1 });
+    const report = reportFor(audit);
+    const app = report.components.included.find((c) => c.id === "app")!;
+    assert.deepEqual([app.level, app.couldBe], [1, 2]);
+    const check = report.details.checks.find((c) => c.id === "safety.execution_boundary")!;
+    assert.equal(check.ok, null);
+    assert.match(check.result, /^undetermined: the secret scan read none of the 50,000 files/);
+    assert.doesNotMatch(JSON.stringify(report), /over 0 files/);
+
+    const part = at(12000, 24654);
+    assert.deepEqual([part.state, part.reason], ["unknown", "undetermined: no blocking safety findings in the 12,000 of 24,654 files the secret scan read before the scan's 3-minute bound; the other 12,654 weren't read (--budget-scan)"]);
+    assert.equal(reportFor(audit).components.included.find((c) => c.id === "app")!.level, 1);
+
+    audit.safety = [{ id: "saf-001", kind: "secret", file: "src/keys.js", line: 3, detail: "a private key", blocking: true, rule: "private-key" }];
+    assert.equal(at(12000, 24654).state, "not_met", "a blocking finding in the files read still fails");
+    audit.safety = [];
+
+    const full = at(53, 53);
+    assert.equal(full.state, "met");
+    assert.match(full.reason, /over 53 files$/);
+    const empty = at(0, 0);
+    assert.deepEqual([empty.state, empty.reason], ["unknown", "undetermined: the secret scan had no files to read"]);
+  });
+
+  test("a secret scan that read no file for any reason reads safety undetermined, with no time bound hit", () => {
+    const beta = loadRubric("2026-12-beta");
+    const dir = tree({ "package-lock.json": "{}\n", "assets/logo.png": "\u0089PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000" }, { git: true });
+    const bound: ScanBound = { until: Date.now() + 60000, scope: { boundMinutes: 3, files: 0, fileCap: null, secrets: { scanned: 0, total: 0 }, assetHistory: { read: 0, total: 0 } } };
+    safetyScan(dir, buildProfile(dir, dir, beta), bound);
+    assert.deepEqual(bound.scope.secrets, { scanned: 2, total: 2, read: 0 }, "it reached every file and skipped each");
+    const audit = makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }], rubric: "2026-12-beta" });
+    audit.profile!.scope = bound.scope;
+    const s = componentStates(audit, beta, "app").safety;
+    assert.deepEqual([s.state, s.reason], ["unknown", "undetermined: the secret scan read none of the 2 files: each was a lockfile, a binary file or the skill's own"]);
+    assert.deepEqual(checkCounts(audit, beta, "safety.execution_boundary"), { passed: 0, failed: 0, notRun: 1 });
+    assert.equal(reportFor(audit).components.included.find((c) => c.id === "app")!.level, 1);
+    assert.doesNotMatch(JSON.stringify(reportFor(audit)), /over \d+ files/);
+
+    audit.profile!.scope = { ...bound.scope, secrets: { scanned: 40, total: 40, read: 0 } };
+    assert.equal(componentStates(audit, beta, "app").safety.state, "unknown", "40 files reached and none read is still nothing read");
+    audit.profile!.scope = { ...bound.scope, secrets: { scanned: 40, total: 40, read: 12 } };
+    assert.match(componentStates(audit, beta, "app").safety.reason, /over 12 files$/, "met counts only the files the patterns ran over");
   });
 
   test("scan --budget-scan samples a large tree, finishes, and says what it sampled", () => {

@@ -1,0 +1,18 @@
+{
+  "purpose": "A healthy Node package with real history: three fixes whose own tests fail on the reverted source, one whose revert breaks the test's import, one whose tests pass either way, a manifest change, a bot commit and a tests-only commit. Without --held-out it is Level 2 like healthy-node, and the report has no held-out section; the held-out case (evals/cases/heldout.ts) audits it with the flag.",
+  "runs": [
+    {
+      "name": "default",
+      "level": 2,
+      "levels": {
+        "heldout-history": 2
+      },
+      "top": [
+        "targets"
+      ],
+      "startNow": "delegate:heldout-history",
+      "noBlocker": true,
+      "safety": "pass"
+    }
+  ]
+}

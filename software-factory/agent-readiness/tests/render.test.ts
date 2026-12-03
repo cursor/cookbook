@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { computeOutcomes, describeRate, rate } from "../skill/agent-readiness/scripts/lib/outcomes.ts";
-import { allowedNumbers, danglingEvidence, renderMarkdown, scaleLine, unprovenHeading, validatePart1 } from "../skill/agent-readiness/scripts/lib/render.ts";
+import { danglingEvidence } from "../skill/agent-readiness/scripts/lib/seal.ts";
+import { unprovenHeading } from "../skill/agent-readiness/scripts/lib/model.ts";
+import { renderMarkdown, scaleLine } from "../skill/agent-readiness/scripts/lib/render.ts";
+import { validatePart1 } from "../support/evals/lib/part1.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { consistencyErrors, sealStatusFor } from "../skill/agent-readiness/scripts/lib/seal.ts";
 import { skillDigest } from "../skill/agent-readiness/scripts/lib/workspace.ts";
 import { validateAgainst } from "../skill/agent-readiness/scripts/lib/schema.ts";
-import type { HistoryLine, PrRecord, ReportJson } from "../skill/agent-readiness/scripts/lib/types.ts";
+import type { Audit, HistoryLine, PrRecord, ReportJson } from "../skill/agent-readiness/scripts/lib/types.ts";
 import type { AuditSpec } from "./helpers.ts";
-import { instruction, makeAudit, outcomes, reportFor, stats } from "./helpers.ts";
+import { choicesFor, instruction, makeAudit, outcomes, reportFor, stats } from "./helpers.ts";
 
 const rubric = loadRubric("2026-10-alpha");
 
@@ -26,7 +29,7 @@ describe("report.json", () => {
   test("validates against its schema and passes the part 1 rules by default", () => {
     const r = reportFor(makeAudit(mixed));
     assert.deepEqual(validateAgainst("report", r), []);
-    assert.deepEqual(validatePart1(r, rubric, null), []);
+    assert.deepEqual(validatePart1(r, rubric), []);
     assert.equal(r.executive.heading, "Level 0 of 4, not bootable");
     assert.match(r.executive.headline, /api/);
     assert.match(r.executive.headline, /shared is already at Level 2/);
@@ -98,13 +101,13 @@ describe("part 1 rules", () => {
   test("a headline over 40 words is rejected", () => {
     const r = base();
     r.executive.headline = Array.from({ length: 41 }, () => "word").join(" ");
-    assert.ok(validatePart1(r, rubric, null).some((e) => e.includes("41 words")));
+    assert.ok(validatePart1(r, rubric).some((e) => e.includes("41 words")));
   });
 
   test("more than three gaps is rejected", () => {
     const r = base();
     r.executive.gaps = [1, 2, 3, 4].map((n) => ({ rank: Math.min(n, 3), text: `gap ${n}`, blocks: "Blocks", itemId: `i${n}` }));
-    assert.ok(validatePart1(r, rubric, null).some((e) => e.includes("4 gaps")));
+    assert.ok(validatePart1(r, rubric).some((e) => e.includes("4 gaps")));
   });
 
   test("banned jargon, code formatting, check IDs and evidence IDs are rejected", () => {
@@ -117,24 +120,16 @@ describe("part 1 rules", () => {
     ] as const) {
       const r = base();
       (r.executive as Record<string, unknown>)[field] = text;
-      assert.ok(validatePart1(r, rubric, null).some((e) => e.includes(expect)), `${text} -> ${expect}`);
+      assert.ok(validatePart1(r, rubric).some((e) => e.includes(expect)), `${text} -> ${expect}`);
     }
   });
 
   test("a level name needs its number and plain meaning", () => {
     const r = base();
     r.executive.headline = "The repo is Bootable but api is not.";
-    assert.ok(validatePart1(r, rubric, null).some((e) => e.includes("Bootable")));
+    assert.ok(validatePart1(r, rubric).some((e) => e.includes("Bootable")));
     r.executive.headline = "The repo is at Level 1, bootable, for bug fixes.";
-    assert.deepEqual(validatePart1(r, rubric, null), []);
-  });
-
-  test("narrated text may contain only numbers the audit computed", () => {
-    const r = base();
-    r.executive.headline = "Failures dropped from 17 to 1 after the fix.";
-    assert.ok(validatePart1(r, rubric, allowedNumbers(r)).some((e) => e.includes('"17" in the narrated text')));
-    r.executive.headline = "Agents can't pass api's tests from a clean checkout, and 56% of recent changes land there.";
-    assert.deepEqual(validatePart1(r, rubric, allowedNumbers(r)), []);
+    assert.deepEqual(validatePart1(r, rubric), []);
   });
 
   test("a gap that unblocks only together with another names its own component", () => {
@@ -166,12 +161,12 @@ describe("part 1 rules", () => {
   test("default headlines name the component and what works, and skip the share when there is one component", () => {
     const ready = reportFor(makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }] })).executive;
     assert.equal(ready.noBlocker, true);
-    assert.equal(ready.headline, "Nothing blocks agents in app: from a clean checkout it installs and passes its tests, and its tests caught the planted bugs. Start delegating work to agents.", "no build step ran, so it doesn't say it builds");
+    assert.equal(ready.headline, "Nothing blocks agents in app: from a clean checkout it installs and passes its tests, and its tests caught the planted bugs. Start giving agents work there.", "no build step ran, so it doesn't say it builds");
     const withBuild = makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }] });
     withBuild.contract.push({ id: "cmd-app-build", kind: "build", component: "app", cwd: "app", command: "npm run build", source: "package.json scripts.build", reason: "build", timeoutSec: 600 });
     withBuild.evidence.push({ ...withBuild.evidence[0], id: "ev-build", condition: "clean.build", component: "app", kind: "build", contractId: "cmd-app-build", command: "npm run build", summary: "build passed" });
     assert.match(reportFor(withBuild).executive.headline, /^Nothing blocks agents in app: from a clean checkout it installs, builds and passes its tests/);
-    assert.equal(reportFor(makeAudit({ components: [{ id: "app", share: 1, test: "fail", faults: "not_run" }] })).executive.headline, "Agents can't pass the tests in app from a clean checkout.");
+    assert.equal(reportFor(makeAudit({ components: [{ id: "app", share: 1, test: "fail", faults: "not_run" }] })).executive.headline, "Agents can't pass the tests in app from a clean checkout.", "no cause found names no network");
     assert.equal(reportFor(makeAudit(mixed)).executive.headline, "Agents can't pass the tests in api from a clean checkout because its tests need a service on port 5432 running, which the setup doesn't start, and 56% of recent changes land there. shared is already at Level 2.");
     const registry = makeAudit({ install: "fail", components: [{ id: "app", share: 1, test: "not_run", faults: "not_run" }] });
     for (const e of registry.evidence) if (e.condition === "clean.install") e.diagnosis = { cause: "registry", detail: "registry credentials not provided" };
@@ -180,23 +175,14 @@ describe("part 1 rules", () => {
     assert.equal(drift, "Agents can build and test app, but its agent instructions don't match the repo.");
   });
 
-  test("narration may use every number the audit reports, and no other", () => {
-    const audit = makeAudit({ components: [{ id: "app", share: 1, faults: "fail" }] });
-    audit.evidence.find((e) => e.condition === "faults")!.summary = "caught 4 of 5 planted faults; missed: change_constant at src/a.js:47";
-    audit.narration = { headline: "Agents can build and test app, but its tests caught 4 of 5 planted faults." };
-    const r = reportFor(audit);
-    assert.deepEqual(validatePart1(r, rubric, allowedNumbers(r)), []);
-    audit.narration = { headline: "Agents can build and test app, but its tests caught 17 of 23 planted faults." };
-    const wrong = reportFor(audit);
-    assert.deepEqual(validatePart1(wrong, rubric, allowedNumbers(wrong)), ['"17" in the narrated text isn\'t a number the audit computed', '"23" in the narrated text isn\'t a number the audit computed']);
-  });
-
-  test("a narrated ask still asks for an owner when none is recorded, once", () => {
+  test("a chosen ask still asks for an owner when none is recorded, once", () => {
     const audit = makeAudit(mixed);
-    audit.narration = { ask: "Approve adding a Postgres service to the agent setup for api." };
-    assert.equal(reportFor(audit).executive.ask, "Approve adding a Postgres service to the agent setup for api. Also name an owner for agent readiness.");
-    audit.narration = { ask: "Approve the Postgres setup for api and name an owner for agent readiness." };
-    assert.equal(reportFor(audit).executive.ask, "Approve the Postgres setup for api and name an owner for agent readiness.");
+    const item = reportFor(audit).actions.at(-1)!;
+    audit.narration = { ask: item.itemId };
+    const ask = reportFor(audit).executive.ask;
+    assert.match(ask, /^Decision needed: /);
+    assert.ok(ask.includes(item.decision ? item.decision.slice(1, 20) : item.title.replace(/`/g, "")), ask);
+    assert.equal(ask.match(/name an owner/g)?.length ?? 0, /owner/i.test(item.decision ?? item.title) ? 0 : 1, ask);
   });
 
   test("part 1 and the checks claim only what the audit ran", () => {
@@ -207,15 +193,15 @@ describe("part 1 rules", () => {
     assert.ok(commands.counts.failed >= 1, JSON.stringify(commands.counts));
     assert.ok(commands.evidence.length >= commands.counts.passed + commands.counts.failed);
     assert.match(r.details.checks.find((c) => c.id === "context.instructions_verified")!.result, /instruction items check out/);
-    assert.match(sealStatusFor(skillDigest()), /bundled with this copy; the published release isn't checked here/);
+    assert.match(sealStatusFor(skillDigest()), /release candidate manifest bundled with this copy; that release isn't tagged yet/);
   });
 
   test("the heading is true in every state: unproven, blocked, a missing test script, nothing assessed", () => {
     // Every remaining Level 1 condition blocked: a blocked step may have run, so none "passed".
-    assert.equal(unprovenHeading([{ condition: "clean.install", state: "blocked" }, { condition: "clean.build", state: "blocked" }, { condition: "clean.test", state: "blocked" }, { condition: "clean.test", state: "blocked" }]), "Level 1 unproven on this machine: no Level 1 check failed, and 3 were blocked here");
-    assert.equal(unprovenHeading([{ condition: "clean.build", state: "blocked" }]), "Level 1 unproven on this machine: no Level 1 check failed, and 1 was blocked here", "a build the network cut off");
+    assert.equal(unprovenHeading(3), "Unproven on this machine: no Level 1 check failed, and 3 were blocked here");
+    assert.equal(unprovenHeading(1), "Unproven on this machine: no Level 1 check failed, and 1 was blocked here", "a build the network cut off");
     // No test script: by the rubric's definition a clean checkout that can't pass its tests is Level 0.
-    const noTests = reportFor(makeAudit({ components: [{ id: "app", share: 1, test: "missing", faults: "not_run" }] }));
+    const noTests = reportFor(makeAudit({ components: [{ id: "app", share: 1, test: "missing", faults: "not_run", testFiles: 0 }] }));
     assert.equal(noTests.executive.heading, "Level 0 of 4, not bootable");
     assert.equal(noTests.scale[0].meaning, "A clean checkout can't install, build and pass its tests.", "the judge is shown this meaning, so not bootable reads as defined");
     // A failing test is Level 0 too, and a Level 2 repo says so; none of them claims a check passed.
@@ -234,9 +220,9 @@ describe("part 1 rules", () => {
     const r = reportFor(audit);
     const ex = r.executive;
     assert.equal(r.maturity.outcome, "blocked");
-    assert.match(ex.heading, /^Level 1 unproven on this machine: no Level 1 check failed, and [1-9]\d* (was|were) blocked here$/, "an app that boots is never called not bootable");
-    const blocked = r.maturity.capReasons.filter((c) => c.state === "blocked");
-    assert.equal(ex.heading, unprovenHeading(blocked));
+    assert.match(ex.heading, /^Unproven on this machine: no Level 1 check failed, and [1-9]\d* (was|were) blocked here$/, "an app that boots is never called not bootable");
+    const blocked = r.components.included.flatMap((c) => c.capReasons).filter((c) => c.state === "blocked");
+    assert.equal(ex.heading, unprovenHeading(blocked.length), "the count is the blocked checks the components hold");
     assert.equal(r.maturity.unproven, true);
     assert.equal(r.components.included[0].unproven, true);
     assert.doesNotMatch(scaleLine(r), /\[/, "the scale marks no level it couldn't prove");
@@ -245,18 +231,18 @@ describe("part 1 rules", () => {
     assert.equal(r.maturity.confidence.level, "low");
     assert.ok(r.maturity.capReasons.some((c) => c.component === "app" && c.condition === "clean.test" && c.state === "blocked"), JSON.stringify(r.maturity.capReasons));
     const md = renderMarkdown(r, rubric);
-    assert.match(md, /What keeps Level 1 unproven on this machine:\n\n- `app`: [^\n]+, blocked on this machine \(passed on the host, but Level 1 needs a clean container/);
-    assert.match(md, /\| `app` \|[^\n]*\| Level 1 unproven on this machine \(could be 1\) \|/);
-    assert.match(md, /Repo level: Level 1 unproven on this machine \(could be 1\)\./);
+    assert.match(md, /What keeps Level 1 unproven on this machine:\n\n- `app`: [^\n]+, blocked on this machine \(passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container/);
+    assert.match(md, /\| `app` \|[^\n]*\| Unproven on this machine \(could be 1\) \|/);
+    assert.match(md, /Repo level: Unproven on this machine \(could be 1\)\./);
     assert.doesNotMatch(md, /Not bootable \(could be/);
     assert.match(md, /No actions are open: nothing in the repo blocks Level 1\./);
     assert.equal(ex.noBlocker, false);
-    assert.equal(ex.headline, "Level 1 couldn't be proved for app because this machine has no container runtime. A rerun where Docker or Podman is available, such as CI, can prove it.");
+    assert.equal(ex.headline, "Level 1 couldn't be proved for app because this machine has no container runtime. A rerun where Docker is available, such as CI, can prove it.");
     assert.match(ex.ask, /^Decision needed: where to rerun this audit/);
     const stale = reportFor(makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }], instructions: [instruction("fail", "pnpm test", "uses pnpm, but the repo uses npm")] })).executive.nextLine;
     assert.match(stale, /Not yet: agent instructions are accurate\./, "a repo-wide condition names no component");
     const failing = reportFor(makeAudit({ components: [{ id: "app", share: 1, where: "fresh_copy", test: "fail", faults: "not_run" }] }));
-    assert.equal(failing.maturity.unproven, false, "a failing test is a real Level 0");
+    assert.equal(failing.maturity.unproven, true, "a test failing in host mode is blocked there, as a pass there would be, not a Level 0");
     assert.equal(r.executive.numbers[2].label, "Recent changes in components not yet proven at Level 2");
     assert.match(r.executive.numbers[2].comparison, /^Proving Level 1 needs a clean container/);
   });
@@ -268,7 +254,7 @@ describe("part 1 rules", () => {
     assert.equal(r.maturity.unproven, true);
     assert.deepEqual(r.executive.gaps.map((g) => [g.itemId, g.blocks]), [["faults:app", "Can start now; blocks Level 2 for app"]]);
     assert.deepEqual(r.actions.map((a) => [a.itemId, a.startNow]), [["faults:app", true]]);
-    assert.match(r.actions[0].movesTheNeedle, /^Takes app to Level 2 once Level 1 is proven in a clean container, covering 100% of recent changes/);
+    assert.match(r.actions[0].movesTheNeedle, /^Takes app to Level 2 once Level 1 is proven in a clean container or a disposable VM, covering 100% of recent changes/);
     assert.match(r.executive.ask, /^Decision needed: where to rerun this audit so it can prove Level 1, for example a CI job\. Meanwhile, make app's tests catch wrong behavior can start now\./);
     assert.match(r.executive.headline, /^Level 1 couldn't be proved for app because this machine has no container runtime/);
     assert.ok(!r.actions.some((a) => a.itemId.startsWith("delegate:")), "delegation waits for a real Level 2");
@@ -297,41 +283,37 @@ describe("part 1 rules", () => {
     const md = renderMarkdown(r, rubric);
     assert.match(md, /No actions can be planned yet: no component could be assessed/);
     assert.doesNotMatch(md, /No actions are open/);
-    assert.deepEqual(validatePart1(r, rubric, null), []);
+    assert.deepEqual(validatePart1(r, rubric), []);
     assert.deepEqual([r.maturity.outcome, r.maturity.confidence.level], ["not_assessed", "low"]);
     assert.deepEqual(validateAgainst("report", r), []);
   });
 
-  test("no real results, no level: when the only checks were blocked on this machine, the report says so and plans nothing", () => {
+  test("every Level 1 check blocked on this machine: the result is unproven, not a level, and the report plans nothing", () => {
     const audit = makeAudit({ components: [{ id: "buyer-web", share: 0.6, test: "not_run" }, { id: "commerce-core", share: 0.4, assessed: false }] });
     audit.environment.containerRuntime = null;
     const install = audit.evidence.find((e) => e.kind === "install")!;
     Object.assign(install, { where: "fresh_copy", strength: "executed", result: "fail", summary: "install failed: dotnet is not installed", diagnosis: { cause: "missing_tool", detail: "dotnet is not installed" }, blocked: "dotnet is not installed on this machine" });
+    Object.assign(audit.evidence.find((e) => e.kind === "test")!, { summary: "test not run because the install was blocked on this machine", blocked: "the install was blocked on this machine" });
     const r = reportFor(audit);
     const ex = r.executive;
-    assert.equal(r.maturity.outcome, "not_assessed");
-    assert.equal(ex.heading, "Not assessed: no check could run on this machine");
-    assert.equal(ex.headline, "Nothing could be checked on this machine, so this audit gives no level: dotnet is not installed on this machine. A rerun where Docker or Podman is available, such as CI, can give one.");
-    assert.equal(ex.nextLine, "Next: Level 1, bootable, once a check can run. No condition has been checked yet.");
-    assert.deepEqual(ex.numbers.map((n) => n.value), ["none checked", "not measured", "100%"]);
-    assert.deepEqual([r.actions.length, ex.gaps.length, r.matrix.points.length, ex.noBlocker], [0, 0, 0, false]);
-    assert.match(ex.ask, /^Decision needed: where to rerun this audit so its checks can run/);
+    assert.deepEqual([r.maturity.outcome, r.maturity.unproven], ["blocked", true]);
+    assert.equal(ex.heading, "Unproven on this machine: no Level 1 check failed, and 3 were blocked here");
+    assert.equal(ex.headline, "Level 1 couldn't be proved for buyer-web because this machine has no container runtime and dotnet is not installed on this machine. A rerun where Docker is available, such as CI, can prove it. commerce-core is not assessed.");
+    assert.deepEqual([r.actions.length, ex.gaps.length, ex.noBlocker], [0, 0, false]);
+    assert.match(ex.ask, /^Decision needed: where to rerun this audit so it can prove Level 1/);
     assert.match(ex.coverage, /On this machine dotnet is not installed, an environment limit rather than a repo defect/);
     assert.equal(r.maturity.confidence.level, "low");
-    assert.doesNotMatch(scaleLine(r), /\[/);
     assert.equal(r.details.evidence.find((e) => e.id === install.id)!.result, "blocked");
     const md = renderMarkdown(r, rubric);
-    assert.match(md, /No actions can be planned yet: this audit has no real check results to plan from/);
-    assert.match(md, /This audit added no steps/);
-    assert.ok(r.components.included.every((c) => c.level === null && c.capReasons.length === 0), "no component level when part 1 has none");
-    assert.match(md, /\| `buyer-web` \| `buyer-web` \|[^\n]*\| not assessed \|/);
-    assert.match(md, /Repo level: not assessed\./);
+    assert.match(md, /No actions are open: nothing in the repo blocks Level 1\. Proving it needs a rerun/);
+    assert.deepEqual(r.components.included.map((c) => [c.level, c.unproven]), [[0, true]]);
+    assert.match(md, /\| `buyer-web` \| `buyer-web` \|[^\n]*\| Unproven on this machine \(could be 1\) \|/);
+    assert.match(md, /Repo level: Unproven on this machine \(could be 1\)\./);
     assert.doesNotMatch(md, /\| 0 Not bootable/);
     assert.deepEqual(r.roadmap.items.map((i) => i.id), ["owner", "targets"], "the owner step stays, so the ask to name one has a step behind it");
     assert.match(ex.ask, /Also name an owner for agent readiness\.$/);
-    assert.match(md, /Recent changes this audit couldn't check:\*\* 100%\. Counting the last 90 days/);
     assert.doesNotMatch(md, /blocked: blocked:/);
-    assert.deepEqual(validatePart1(r, rubric, null), []);
+    assert.deepEqual(validatePart1(r, rubric), []);
     assert.deepEqual(validateAgainst("report", r), []);
   });
 
@@ -363,7 +345,7 @@ describe("part 1 rules", () => {
     assert.match(reportFor(audit).details.checks.find((c) => c.id === "safety.execution_boundary")!.result, /^passed; 1 item listed for review$/);
   });
 
-  test("the seal's consistency pass names any component, evidence or narration key the scan doesn't know", () => {
+  test("the seal's consistency pass names any component, evidence or narration slot the scan doesn't know", () => {
     const audit = makeAudit({ components: [{ id: "web", share: 0.8, faults: "pass" }, { id: "core", share: 0.2, assessed: false }] });
     audit.contract = audit.contract.filter((c) => c.component !== "core");
     const r = reportFor(audit);
@@ -372,14 +354,15 @@ describe("part 1 rules", () => {
     audit.contract.push({ id: "cmd-core-test", kind: "test", component: "core", cwd: "core", command: "dotnet test", source: "agent", reason: "", timeoutSec: 60 });
     audit.contract.push({ id: "cmd-ghost-test", kind: "test", component: "ghost", cwd: "ghost", command: "npm test", source: "agent", reason: "", timeoutSec: 60 });
     audit.evidence.push({ ...audit.evidence[0], id: "ev-900", component: "ghost" });
-    audit.narration = { gaps: { "faults:ghost": "Ghost tests miss bugs" }, titles: { "clean.test:ghost": "Fix ghost" } };
-    const errors = consistencyErrors(audit, r, roadmap);
-    assert.equal(errors.length, 5, errors.join("\n"));
+    audit.narration = { lead: "ghost", ask: "clean.test:ghost", headline: "Ghost tests miss bugs" } as Audit["narration"];
+    const errors = consistencyErrors(audit, r, roadmap, choicesFor(audit));
+    assert.equal(errors.length, 6, errors.join("\n"));
     assert.match(errors[0], /cmd-core-test names core, which isn't assessed/);
     assert.match(errors[1], /cmd-ghost-test names ghost, which the scan didn't find/);
     assert.match(errors[2], /evidence ev-900 names ghost/);
-    assert.match(errors[3], /rewrites gap faults:ghost, which isn't in part 1/);
-    assert.match(errors[4], /retitles clean\.test:ghost, which isn't a roadmap item/);
+    assert.match(errors[3], /sets "headline", which isn't a slot/);
+    assert.match(errors[4], /lead ghost isn't a component that sets the level \(choices: web\)/);
+    assert.match(errors[5], /ask clean\.test:ghost isn't an item part 1 can ask about/);
   });
 
   test("scenario labels keep their acronyms, and the heading carries no activity", () => {
@@ -387,15 +370,6 @@ describe("part 1 rules", () => {
     assert.equal(r.executive.heading, "Level 0 of 4, not bootable");
     assert.equal(r.components.included[0].scenarios[0].label, "First PR");
     assert.match(renderMarkdown(r, rubric), /\| `api` › First PR \|/);
-  });
-
-  test("a narrated gap that ends in a period renders with one period", () => {
-    const audit = makeAudit(mixed);
-    const id = reportFor(audit).executive.gaps[0].itemId;
-    audit.narration = { gaps: { [id]: "Agents can't reach the api database from a clean checkout." } };
-    const r = reportFor(audit);
-    assert.equal(r.executive.gaps[0].text, "Agents can't reach the api database from a clean checkout");
-    assert.ok(!renderMarkdown(r, rubric).includes(".."));
   });
 
   test("a dangling evidence ID is rejected", () => {

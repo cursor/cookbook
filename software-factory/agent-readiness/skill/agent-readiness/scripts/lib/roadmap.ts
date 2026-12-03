@@ -1,10 +1,14 @@
+import { foreignLockfileOf } from "./languages/index.ts";
 import { componentLevel } from "./levels.ts";
 import { describeRate, rate, windowLabel } from "./outcomes.ts";
 import type { Rubric, RubricTemplate } from "./rubric.ts";
+import { provingPlace } from "./rubric.ts";
 import type { CompStates } from "./score.ts";
-import { commandsFor } from "./score.ts";
-import type { Audit, CondId, CondState, Component, Effort, Fix, Level, OutcomeStats, OutcomesSnapshot, Roadmap, RoadmapItem, Watch } from "./types.ts";
+import { commandsFor, gatingInstruction, heldForReview } from "./score.ts";
+import { removalAdvice } from "./secrets.ts";
+import type { Audit, CondId, CondState, Component, Effort, Evidence, Fix, Level, OutcomeStats, OutcomesSnapshot, Roadmap, RoadmapItem, SafetyFinding, Watch } from "./types.ts";
 import { fill, nowIso } from "./util.ts";
+import { verdictOf } from "./verdict.ts";
 import { serviceLabel } from "./diagnose.ts";
 
 type StateMap = Partial<Record<CondId, CondState>>;
@@ -32,7 +36,6 @@ interface Candidate {
 }
 
 const EFFORT_ORDER: Record<Effort, number> = { small: 0, medium: 1, large: 2 };
-const LOCK_FOR: Record<string, string> = { npm: "package-lock.json", yarn: "yarn.lock", pnpm: "pnpm-lock.yaml" };
 
 function stateMaps(ctx: RoadmapContext): Map<string, StateMap> {
   const out = new Map<string, StateMap>();
@@ -42,6 +45,27 @@ function stateMaps(ctx: RoadmapContext): Map<string, StateMap> {
     out.set(id, m);
   }
   return out;
+}
+
+// Every condition the item fixes is met in every component it targets; a component the scan no
+// longer finds has nothing left to fix.
+function fixesMet(item: RoadmapItem, real: Map<string, StateMap>): boolean {
+  return item.fixes.every((f) => (f.component === "*" ? [...real.keys()] : [f.component]).every((id) => !real.has(id) || real.get(id)![f.condition] === "met"));
+}
+
+// The safety items all fix the one repo-wide safety condition, so each is also done once the safety
+// check ran and no blocking finding of its own kinds is left, while another kind keeps safety unmet.
+const SAFETY_KINDS: Record<string, SafetyFinding["kind"][]> = { "safety:secret": ["secret"], "safety:hook": ["network_piped"], "safety:credential": ["credential_needed"] };
+
+function ownSafetyFixed(item: RoadmapItem, audit: Audit, real: Map<string, StateMap>): boolean {
+  if (item.template === "safety:review") {
+    const measured = real.size > 0 && [...real.values()].every((m) => m.safety === "met" || m.safety === "not_met");
+    return measured && heldForReview(audit).length === 0;
+  }
+  const kinds = SAFETY_KINDS[item.template];
+  if (!kinds || real.size === 0) return false;
+  const measured = [...real.values()].every((m) => m.safety === "met" || m.safety === "not_met");
+  return measured && !audit.safety.some((s) => s.blocking && kinds.includes(s.kind));
 }
 
 function standardLevels(rubric: Rubric, maps: Map<string, StateMap>): Map<string, Level> {
@@ -56,6 +80,11 @@ function neededConds(rubric: Rubric, level: Level): CondId[] {
   return [];
 }
 
+function evidenceById(audit: Audit, ids: string[]): Audit["evidence"] {
+  const set = new Set(ids);
+  return audit.evidence.filter((e) => set.has(e.id));
+}
+
 function latestEvidence(audit: Audit, pred: (e: Audit["evidence"][number]) => boolean) {
   const hits = audit.evidence.filter(pred);
   return hits[hits.length - 1];
@@ -68,16 +97,19 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
   const goalNeedsFaults = rubric.level2.includes("faults");
   const anyRepo = assessed[0] ? ctx.states.get(assessed[0].id) : undefined;
   const credentialComps: string[] = [];
-  if (assessed.some((c) => ctx.states.get(c.id)?.["clean.install"].state === "not_met")) {
-    const ev = latestEvidence(audit, (e) => e.kind === "install" && e.result === "fail") ?? latestEvidence(audit, (e) => e.kind === "install");
-    out.push({ id: "clean.install:repo", template: "clean.install", kind: "fix", component: "*", fixes: assessed.map((c) => ({ condition: "clean.install" as CondId, component: c.id })), vars: { component: "the repo", diagnosis: ev?.diagnosis?.detail ?? ev?.summary ?? "the install failed" }, evidence: ev ? [ev.id] : [] });
+  const faulted = (e: Evidence | undefined): e is Evidence => e !== undefined && verdictOf(e, rubric) === "repo_fault";
+  // The repo-wide install step is credited only to the components whose own install failed.
+  const failedInstall = assessed.filter((c) => ctx.states.get(c.id)?.["clean.install"].state === "not_met");
+  if (failedInstall.length) {
+    const ev = latestEvidence(audit, (e) => e.kind === "install" && faulted(e)) ?? latestEvidence(audit, (e) => e.kind === "install");
+    out.push({ id: "clean.install:repo", template: "clean.install", kind: "fix", component: "*", fixes: failedInstall.map((c) => ({ condition: "clean.install" as CondId, component: c.id })), vars: { component: failedInstall.length === assessed.length ? "the repo" : failedInstall.map((c) => c.id).join(", "), diagnosis: ev?.diagnosis?.detail ?? ev?.summary ?? "the install failed" }, evidence: ev ? [ev.id] : [] });
   }
   // A component's commands include the repo-wide ones, and a replay result outranks a host run.
-  const replayed = (e: { where: string }) => e.where === "container" || e.where === "fresh_copy";
+  const replayed = (e: { where: string }) => e.where === "container" || e.where === "fresh_copy" || e.where === "disposable_vm";
   const resultOf = (contractId: string) => latestEvidence(audit, (e) => e.contractId === contractId && replayed(e)) ?? latestEvidence(audit, (e) => e.contractId === contractId);
   // A failing repo-wide lint, type-check or build is one fix for the repo, not one per component,
   // for the components it stands in for: those with no command of that kind of their own.
-  const repoWide = audit.contract.filter((k) => k.component === "*" && ["build", "lint", "typecheck"].includes(k.kind) && resultOf(k.id)?.result === "fail");
+  const repoWide = audit.contract.filter((k) => k.component === "*" && ["build", "lint", "typecheck"].includes(k.kind) && faulted(resultOf(k.id)));
   const heldByRepoWide = assessed.filter((c) => ctx.states.get(c.id)?.commands.state === "not_met" && repoWide.some((k) => commandsFor(audit.contract, c.id, k.kind).includes(k)));
   if (repoWide.length && heldByRepoWide.length) {
     const ev = resultOf(repoWide[0].id);
@@ -87,15 +119,15 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
     const s = ctx.states.get(c.id)!;
     const mine = (component: string | undefined) => component === c.id || component === "*";
     if (s["clean.build"].state === "not_met" && s["clean.install"].state !== "not_met") {
-      const ev = latestEvidence(audit, (e) => e.kind === "build" && mine(e.component) && e.result === "fail") ?? latestEvidence(audit, (e) => e.kind === "build" && mine(e.component));
+      const ev = latestEvidence(audit, (e) => e.kind === "build" && mine(e.component) && faulted(e)) ?? latestEvidence(audit, (e) => e.kind === "build" && mine(e.component));
       out.push({ id: `clean.build:${c.id}`, template: "clean.build", kind: "fix", component: c.id, fixes: [{ condition: "clean.build", component: c.id }], vars: { component: c.id, diagnosis: ev?.diagnosis?.detail ?? "the build failed" }, evidence: ev ? [ev.id] : [] });
     }
     const failedKinds = ["build", "lint", "typecheck", "test"]
       .flatMap((kind) => commandsFor(audit.contract, c.id, kind))
-      .filter((k) => resultOf(k.id)?.result === "fail")
+      .filter((k) => faulted(resultOf(k.id)))
       .map((k) => k.kind);
     if (s["clean.test"].state === "not_met" && s["clean.install"].state !== "not_met") {
-      const ev = latestEvidence(audit, (e) => e.kind === "test" && mine(e.component) && e.result === "fail" && replayed(e));
+      const ev = latestEvidence(audit, (e) => e.kind === "test" && mine(e.component) && faulted(e) && replayed(e));
       const d = ev?.diagnosis;
       const missing = commandsFor(audit.contract, c.id, "test").length === 0;
       const template = missing ? "clean.test:missing" : d?.cause === "service" ? "clean.test:service" : d?.cause === "credential" ? "clean.test:credential" : "clean.test";
@@ -108,11 +140,21 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
       out.push({ id: `clean.test:${c.id}`, template, kind: "fix", component: c.id, fixes, vars: { component: c.id, service, diagnosis }, evidence: ev ? [ev.id] : s["clean.test"].evidence });
     }
     // Repo-wide lint, type-check and build failures are the commands:repo item above.
-    const ownFailed = ["build", "lint", "typecheck", "test"].flatMap((kind) => commandsFor(audit.contract, c.id, kind)).filter((k) => (k.component === c.id || k.kind === "test") && resultOf(k.id)?.result === "fail").map((k) => k.kind);
+    const ownFailed = ["build", "lint", "typecheck", "test"].flatMap((kind) => commandsFor(audit.contract, c.id, kind)).filter((k) => (k.component === c.id || k.kind === "test") && faulted(resultOf(k.id))).map((k) => k.kind);
     const otherKinds = ownFailed.filter((k) => k !== "test" || s["clean.test"].state !== "not_met");
     if (s.commands.state === "not_met" && otherKinds.length > 0) {
-      const ev = latestEvidence(audit, (e) => mine(e.component) && e.result === "fail" && e.contractId !== undefined && e.kind !== undefined && otherKinds.includes(e.kind));
+      const ev = latestEvidence(audit, (e) => mine(e.component) && faulted(e) && e.contractId !== undefined && e.kind !== undefined && otherKinds.includes(e.kind));
       out.push({ id: `commands:${c.id}`, template: "commands", kind: "fix", component: c.id, fixes: [{ condition: "commands", component: c.id }], vars: { component: c.id, kinds: otherKinds.join(" and "), diagnosis: ev?.diagnosis?.detail ?? s.commands.reason }, evidence: ev ? [ev.id] : [] });
+    }
+    // A type-check that passed with the planted type error in place.
+    const canary = latestEvidence(audit, (e) => e.canary?.kind === "typecheck" && e.component === c.id);
+    if (rubric.templates["commands:canary"] && s.commands.state === "not_met" && faulted(canary) && canary.canary?.file && s.commands.evidence.includes(canary.id)) {
+      out.push({ id: `commands:canary:${c.id}`, template: "commands:canary", kind: "fix", component: c.id, fixes: [{ condition: "commands", component: c.id }], vars: { component: c.id, file: canary.canary.file, canary: canary.canary.line ?? "", command: canary.command ?? "the type-check", cwd: !canary.cwd || canary.cwd === "." ? "the repo root" : `\`${canary.cwd}\`` }, evidence: [canary.id] });
+    }
+    if (rubric.templates["clean.offline"] && s["clean.offline"].state === "not_met") {
+      const offline = evidenceById(audit, s["clean.offline"].evidence);
+      const first = offline.find((e) => e.network !== "on" && e.result === "fail");
+      out.push({ id: `clean.offline:${c.id}`, template: "clean.offline", kind: "fix", component: c.id, fixes: [{ condition: "clean.offline", component: c.id }], vars: { component: c.id, diagnosis: first?.diagnosis?.detail ?? s["clean.offline"].reason }, evidence: s["clean.offline"].evidence });
     }
     if (goalNeedsFaults && s.faults.state === "not_met") {
       const mine = audit.mutants.filter((m) => m.component === c.id && (m.result === "caught" || m.result === "survived"));
@@ -124,7 +166,7 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
     }
   }
   if (anyRepo?.instructions.state === "not_met") {
-    const failed = audit.instructions.filter((i) => i.result === "fail");
+    const failed = audit.instructions.filter((i) => i.result === "fail" && gatingInstruction(rubric, i));
     const files = [...new Set(failed.map((i) => i.source))];
     const itemList = failed.map((i) => `\`${i.source}:${i.line}\` \`${i.text}\`: ${i.reason ?? i.staticReason ?? "fails"}`).join("; ");
     const diag = failed.slice(0, 2).map((i) => `${i.text} (${i.reason ?? i.staticReason})`).join(", ");
@@ -133,10 +175,15 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
   if (anyRepo?.safety.state === "not_met") {
     const blocking = audit.safety.filter((s) => s.blocking);
     const secrets = blocking.filter((s) => s.kind === "secret");
-    if (secrets.length) out.push({ id: "safety:secret", template: "safety:secret", kind: "fix", component: "*", fixes: [{ condition: "safety", component: "*" }], vars: { count: secrets.length, fileCount: new Set(secrets.map((s) => s.file)).size, types: [...new Set(secrets.map((s) => s.detail))].join(", ") }, evidence: [] });
+    if (secrets.length) out.push({ id: "safety:secret", template: "safety:secret", kind: "fix", component: "*", fixes: [{ condition: "safety", component: "*" }], vars: { count: secrets.length, fileCount: new Set(secrets.map((s) => s.file)).size, types: [...new Set(secrets.map((s) => s.detail))].join(", "), removal: removalAdvice([...new Set(secrets.map((s) => s.file))]) }, evidence: [] });
     const hooks = blocking.filter((s) => s.kind === "network_piped");
     if (hooks.length) out.push({ id: "safety:hook", template: "safety:hook", kind: "fix", component: "*", fixes: [{ condition: "safety", component: "*" }], vars: { detail: hooks.map((h) => `${h.file} ${h.detail}`).join("; ") }, evidence: [] });
     const creds = blocking.filter((s) => s.kind === "credential_needed");
+    const held = heldForReview(audit);
+    if (held.length && rubric.templates["safety:review"]) {
+      const itemList = held.map((h) => `\`${h.file}:${h.line}\`${h.name ? ` \`${h.name}\`` : ""}`).join("; ");
+      out.push({ id: "safety:review", template: "safety:review", kind: "fix", component: "*", fixes: [{ condition: "safety", component: "*" }], vars: { count: held.length, fileCount: new Set(held.map((h) => h.file)).size, itemList }, evidence: [] });
+    }
     if (creds.length) {
       const withTestItem = out.filter((x) => x.template === "clean.test:credential");
       if (withTestItem.length) for (const x of withTestItem) x.fixes.push({ condition: "safety", component: "*" });
@@ -148,10 +195,19 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
     const advice = missing.map((m) => (m.includes("Node") ? "add `.nvmrc` with the Node major version" : m.includes("Python") ? "add `.python-version`" : `add \`packageManager\` to package.json for ${m}`)).join("; ");
     out.push({ id: "toolchain:repo", template: "toolchain", kind: "fix", component: "*", fixes: [{ condition: "toolchain", component: "*" }], vars: { missing: missing.join(" and "), advice }, evidence: [] });
   }
-  if (anyRepo?.lockfile.state === "not_met" && audit.profile) {
-    const pm = audit.profile.packageManager;
-    const advice = pm === "pip" ? "pin exact versions in `requirements.txt`, or move to `uv` with a committed `uv.lock`" : `commit the ${pm ?? "package manager"} lockfile and install with a frozen install`;
-    out.push({ id: "lockfile:repo", template: "lockfile", kind: "fix", component: "*", fixes: [{ condition: "lockfile", component: "*" }], vars: { diagnosis: anyRepo.lockfile.reason, advice }, evidence: anyRepo.lockfile.evidence });
+  const unlocked = assessed.filter((c) => ctx.states.get(c.id)?.lockfile.state === "not_met");
+  if (unlocked.length && audit.profile) {
+    const lockAdvice = (pm: string | null | undefined) => (pm === "pip" ? "pin exact versions in `requirements.txt`, or move to `uv` with a committed `uv.lock`" : `commit the ${pm ?? "package manager"} lockfile and install with a frozen install`);
+    const lock = (c: (typeof assessed)[number]) => ctx.states.get(c.id)!.lockfile;
+    // Every component failing for one reason is one fix for the repo, as before the condition was per component.
+    if (unlocked.length === assessed.length && new Set(unlocked.map((c) => lock(c).reason)).size === 1) {
+      const first = lock(unlocked[0]);
+      out.push({ id: "lockfile:repo", template: "lockfile", kind: "fix", component: "*", fixes: [{ condition: "lockfile", component: "*" }], vars: { diagnosis: first.reason, advice: lockAdvice(audit.profile.packageManager) }, evidence: [...new Set(unlocked.flatMap((c) => lock(c).evidence))] });
+    } else {
+      for (const c of unlocked) {
+        out.push({ id: `lockfile:${c.id}`, template: "lockfile", kind: "fix", component: c.id, fixes: [{ condition: "lockfile", component: c.id }], vars: { diagnosis: lock(c).reason, advice: lockAdvice(c.packageManager ?? audit.profile.packageManager) }, evidence: lock(c).evidence, title: `Make ${c.id}'s install reproducible from a lockfile` });
+      }
+    }
   }
   return out;
 }
@@ -163,10 +219,12 @@ function statsFor(o: OutcomesSnapshot | null, scope: string): OutcomeStats | nul
 
 export function watchFor(metric: string, scope: string, o: OutcomesSnapshot | null, rubric: Rubric, pattern?: string): Watch {
   const s = statsFor(o, scope);
-  if (!o || !s) return { metric, scope, baseline: "not measured (outcomes need the external-systems tier)", n: null, window: null };
+  if (!o || !s) return { metric: pattern ? `${metric}:${pattern}` : metric, scope, baseline: "not measured (outcomes need the external-systems tier)", n: null, window: null };
   const w = windowLabel(o);
   let r;
-  if (metric === "first_time_ci_pass") r = rate(s.firstTimeCiPass, s.firstTimeCiKnown, rubric, w);
+  if (metric === "reverted" && s.revertKnown === undefined) return { metric, scope, baseline: `not measured (${o.reverts?.unavailable ?? "this rubric doesn't look for reverts"})`, n: null, window: null };
+  if (metric === "reverted") r = rate(s.reverted ?? 0, s.revertKnown ?? 0, rubric, w);
+  else if (metric === "first_time_ci_pass") r = rate(s.firstTimeCiPass, s.firstTimeCiKnown, rubric, w);
   else if (metric === "changes_requested") r = rate(s.changesRequested, s.opened, rubric, w);
   else if (metric === "prs_adding_path") r = rate(s.addingPaths[pattern ?? ""] ?? 0, s.opened, rubric, w);
   else r = rate(s.merged, s.opened, rubric, w);
@@ -176,19 +234,22 @@ export function watchFor(metric: string, scope: string, o: OutcomesSnapshot | nu
 function expectedFor(c: Candidate, ctx: RoadmapContext): RoadmapItem["expected"] {
   const { rubric, outcomes, audit } = ctx;
   const scope = c.component === "*" ? "repo" : c.component;
-  if (c.template.startsWith("clean.") || c.template === "commands") {
+  if (c.template === "clean.offline") return { outcome: `${scope === "repo" ? "The repo" : scope}'s tests give agents the same result in a sandbox without internet as in CI, so a red run means a wrong change, not an unreachable host.`, watch: watchFor("first_time_ci_pass", scope, outcomes, rubric) };
+  if (c.template.startsWith("clean.") || c.template.startsWith("commands")) {
     return { outcome: `Agents can run ${scope === "repo" ? "the repo" : scope}'s checks before they push, so fewer agent PRs fail CI the first time.`, watch: watchFor("first_time_ci_pass", scope, outcomes, rubric) };
   }
   if (c.template === "faults") return { outcome: `Changes in ${scope} get a real pass-or-fail signal, so reviewers catch less by hand.`, watch: watchFor("changes_requested", scope, outcomes, rubric) };
   if (c.template === "instructions") {
     const wrongPm = audit.instructions.find((i) => i.result === "fail" && /^uses (npm|pnpm|yarn),/.test(i.reason ?? ""));
     const pm = wrongPm?.reason?.match(/^uses (\w+)/)?.[1];
-    if (pm && LOCK_FOR[pm]) return { outcome: `Agents stop following stale steps, such as running ${pm} in a repo that doesn't use it.`, watch: watchFor("prs_adding_path", "repo", outcomes, rubric, LOCK_FOR[pm]) };
+    const lock = pm ? foreignLockfileOf(pm) : undefined;
+    if (lock) return { outcome: `Agents stop following stale steps, such as running ${pm} in a repo that doesn't use it.`, watch: watchFor("prs_adding_path", "repo", outcomes, rubric, lock) };
     return { outcome: "Agents stop following stale steps.", watch: watchFor("changes_requested", "repo", outcomes, rubric) };
   }
   if (c.template.startsWith("safety")) return { outcome: "Agents can do normal work without production access.", watch: watchFor("first_time_ci_pass", "repo", outcomes, rubric) };
   if (c.template === "toolchain" || c.template === "lockfile") return { outcome: "Agents, CI and laptops build with the same versions.", watch: watchFor("first_time_ci_pass", "repo", outcomes, rubric) };
   if (c.template === "delegate") return { outcome: `The next report has real agent PR numbers for ${scope}, which Level 3 is measured on.`, watch: watchFor("merged", scope, outcomes, rubric) };
+  if (c.template === "drive") return { outcome: `Agents can show a change working in the running ${scope}, not only in its tests, so fewer merged agent PRs need reverting.`, watch: watchFor("reverted", scope, outcomes, rubric) };
   if (c.template === "targets") return { outcome: "Each report shows how far agent PRs are from Level 3.", watch: watchFor("merged", "repo", outcomes, rubric) };
   return { outcome: "Approvals and targets have a named owner.", watch: watchFor("merged", "repo", outcomes, rubric) };
 }
@@ -208,9 +269,9 @@ function sharesOf(ctx: RoadmapContext): Map<string, number> {
   return new Map(ctx.components.map((c) => [c.id, c.changeShare]));
 }
 
-function unlocksText(before: Map<string, Level>, after: Map<string, Level>, unproven: Set<string> = new Set()): string {
+function unlocksText(before: Map<string, Level>, after: Map<string, Level>, unproven: Set<string> = new Set(), place = "a clean container"): string {
   const rose = [...after.entries()].filter(([id, l]) => l > (before.get(id) ?? 0));
-  return rose.map(([id, l]) => `${id} to Level ${l}${unproven.has(id) ? " once Level 1 is proven in a clean container" : ""}`).join(", ");
+  return rose.map(([id, l]) => `${id} to Level ${l}${unproven.has(id) ? ` once Level 1 is proven in ${place}` : ""}`).join(", ");
 }
 
 // A component held at Level 0 only by limits of this machine is planned as if Level 1 held, so
@@ -222,7 +283,9 @@ function planningMaps(rubric: Rubric, maps: Map<string, StateMap>): { maps: Map<
     const unmet = rubric.level1.filter((c) => m[c] !== "met");
     if (unmet.length > 0 && unmet.every((c) => m[c] === "blocked")) {
       unproven.add(id);
-      out.set(id, { ...m, ...Object.fromEntries(unmet.map((c) => [c, "met"])) });
+      // The offline condition reads the clean test run, so a blocked one leaves nothing to plan for it.
+      const follows = unmet.includes("clean.test") && m["clean.offline"] === "blocked" ? ["clean.offline"] : [];
+      out.set(id, { ...m, ...Object.fromEntries([...unmet, ...follows].map((c) => [c, "met"])) });
     } else out.set(id, m);
   }
   return { maps: out, unproven };
@@ -237,6 +300,16 @@ function fromTemplate(t: RubricTemplate, vars: Record<string, string | number>) 
     decision: t.decision ? fill(t.decision, vars) : null,
     steps: t.steps.map((s) => ({ title: fill(s.title, vars), detail: fill(s.detail, vars) })),
   };
+}
+
+// The rubric's templates say a step failed "in a clean container"; when the evidence behind it ran
+// in a fresh copy on the host, the text says where it really ran.
+function placeWording(filled: ReturnType<typeof fromTemplate>, c: Candidate, audit: Audit): ReturnType<typeof fromTemplate> {
+  const evs = audit.evidence.filter((e) => c.evidence.includes(e.id));
+  if (!evs.length || evs.some((e) => e.where === "container") || !evs.some((e) => e.where === "fresh_copy" || e.where === "host" || e.where === "disposable_vm")) return filled;
+  const place = evs.some((e) => e.where === "disposable_vm") ? "on a disposable VM" : "on this machine";
+  const fix = (s: string) => s.replace(/\bin a clean container\b/g, `in a fresh copy ${place}`).replace(/\bIn a clean container\b/g, `In a fresh copy ${place}`);
+  return { ...filled, title: fix(filled.title), why: fix(filled.why), doneWhen: fix(filled.doneWhen), steps: filled.steps.map((s) => ({ title: fix(s.title), detail: fix(s.detail) })) };
 }
 
 export interface RoadmapResult {
@@ -259,9 +332,12 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
   const cands = ctx.decisionsOnly ? [] : candidates(ctx);
   const decisions: Candidate[] = [];
   decisions.push({ id: "owner", template: "owner", kind: "decision", component: "*", fixes: [], vars: {}, evidence: [] });
+  const drive = rubric.templates.drive ? audit.signals?.find((s) => s.id === "drive_app") : undefined;
   if (!ctx.decisionsOnly) {
     for (const c of ctx.components.filter((x) => ctx.active.has(x.id) && provenLevels.get(x.id) === 2)) {
       decisions.push({ id: `delegate:${c.id}`, template: "delegate", kind: "rollout", component: c.id, fixes: [], vars: { component: c.id }, evidence: [] });
+      const undriven = drive?.undriven?.find((u) => u.id === c.id);
+      if (undriven) decisions.push({ id: `drive:${c.id}`, template: "drive", kind: "rollout", component: c.id, fixes: [], vars: { component: c.id, surface: undriven.surface }, evidence: [] });
     }
   }
   decisions.push({ id: "targets", template: "targets", kind: "decision", component: "*", fixes: [], vars: {}, evidence: [] });
@@ -272,12 +348,12 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
   for (const c of [...cands, ...decisions]) {
     currentIds.add(c.id);
     const t = rubric.templates[c.template];
-    const filled = fromTemplate(t, c.vars);
+    const filled = placeWording(fromTemplate(t, c.vars), c, audit);
     const existing = byId.get(c.id);
     const base = {
       kind: c.kind,
       template: c.template,
-      title: audit.narration?.titles?.[c.id] ?? c.title ?? filled.title,
+      title: c.title ?? filled.title,
       fixes: c.fixes,
       effort: t.effort,
       size: filled.size,
@@ -290,7 +366,7 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
     };
     if (existing) {
       Object.assign(existing, base);
-      if (existing.status === "done" && c.kind === "fix") {
+      if (existing.status === "done" && (c.kind === "fix" || c.template === "drive")) {
         existing.status = "later";
         existing.closedAt = null;
         existing.closedBy = null;
@@ -305,12 +381,25 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
   }
   for (const item of roadmap.items) {
     if (currentIds.has(item.id) || ctx.decisionsOnly) continue;
-    if (item.kind === "fix" && item.status !== "done") {
+    // A step is done only when this audit shows every condition it fixes met; a condition left
+    // unknown or blocked, by --no-mutants, a cut-off budget or a machine without Docker, keeps it open.
+    if (item.kind === "fix" && item.status !== "done" && (fixesMet(item, real) || ownSafetyFixed(item, audit, real))) {
       item.status = "done";
       item.closedAt = date;
       item.closedBy = audit.id;
     }
     if (item.template === "delegate" && item.status !== "done") item.status = "later";
+    // Done once the signal finds a way to drive the component; a component that dropped below
+    // Level 2 or out of the audit keeps the step open.
+    if (item.template === "drive" && item.status !== "done") {
+      const comp = item.id.split(":").pop()!;
+      const nowDriven = drive !== undefined && ctx.components.some((c) => c.id === comp && c.assessed) && provenLevels.get(comp) === 2 && !drive.undriven?.some((u) => u.id === comp);
+      if (nowDriven) {
+        item.status = "done";
+        item.closedAt = date;
+        item.closedBy = audit.id;
+      } else item.status = "later";
+    }
   }
   const owner = byId.get("owner")!;
   const targets = byId.get("targets")!;
@@ -330,7 +419,7 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
     const after = standardLevels(rubric, flipFor(item, open, maps));
     const rose = [...after.entries()].filter(([id, l]) => l > (levels.get(id) ?? 0) && ctx.active.has(id));
     item.impact = Math.min(1, Math.round(rose.reduce((s, [id]) => s + (shares.get(id) ?? 0), 0) * 1000) / 1000);
-    const text = unlocksText(levels, after, unproven);
+    const text = unlocksText(levels, after, unproven, provingPlace(rubric));
     const prerequisites = new Set<string>();
     const coRequired = new Set<string>();
     const goalConds = new Set<CondId>([...rubric.level1, ...rubric.level2]);
@@ -357,7 +446,7 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
       const together = [item, ...[...coRequired].map((d) => byId.get(d)!)];
       let joint = maps;
       for (const t of together) joint = flipFor(t, open.filter((o) => !together.includes(o) || o === t), joint);
-      const jointText = unlocksText(levels, standardLevels(rubric, joint), unproven);
+      const jointText = unlocksText(levels, standardLevels(rubric, joint), unproven, provingPlace(rubric));
       item.unlocks = `${jointText || "the next level"} together with ${[...coRequired].map((d) => byId.get(d)?.title ?? d).join(" and ")}`;
     } else item.unlocks = "no level change yet";
   }
@@ -365,10 +454,13 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
     if (item.template === "owner") item.unlocks = "a named owner for approvals, targets and the weekly recheck";
     else if (item.template === "targets") item.unlocks = "a definition of Level 3 for this repo";
     else if (item.template === "delegate") item.unlocks = `measured agent work in ${item.id.split(":").pop()}`;
+    else if (item.template === "drive") item.unlocks = `a way for agents to show a change working in the running ${item.id.split(":").pop()}; it changes no level`;
   }
+  // A drive step follows the step that gives agents work in the same component.
+  const rank = (i: RoadmapItem) => (i.kind === "fix" ? 0 : i.template === "owner" ? -1 : i.template === "drive" ? 2 : 1);
   for (const item of newOnes.sort((a, b) => {
-    const la = a.kind === "fix" ? 0 : a.template === "owner" ? -1 : 1;
-    const lb = b.kind === "fix" ? 0 : b.template === "owner" ? -1 : 1;
+    const la = rank(a);
+    const lb = rank(b);
     return la - lb || b.impact - a.impact || EFFORT_ORDER[a.effort] - EFFORT_ORDER[b.effort] || a.id.localeCompare(b.id);
   })) {
     item.order = ++order;

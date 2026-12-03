@@ -1,12 +1,13 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { readdirSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { showFromBranch } from "./history.ts";
-import { latestRubricVersion, rubricDigest } from "./rubric.ts";
+import { removeTree, tempDir, tryRemoveTree } from "./teardown.ts";
+import { latestRubricVersion, loadRubric, rubricDigest } from "./rubric.ts";
+import { attachAudit, endSession, lease, renewSession } from "./session.ts";
 import type { Audit, ScenarioSpec, Tier } from "./types.ts";
-import { SKILL_ROOT, ensureDir, exists, fail, git, gitOrThrow, nowIso, randomHex, readJson, readText, sha256, stableStringify, today, writeJson, writeText } from "./util.ts";
+import { SKILL_ROOT, assertFreeSpace, ensureDir, ownSkillPath, treeBytes, exists, fail, git, gitOrThrow, isShallow, nowIso, randomHex, readJson, readText, sha256, stableStringify, today, writeJson, writeText } from "./util.ts";
 
 export interface Paths {
   repo: string;
@@ -48,6 +49,8 @@ function skillFiles(): string[] {
     }
   };
   for (const sub of ["scripts", "rubric", "schema", "templates"]) walk(join(SKILL_ROOT, sub));
+  // It sets the scripts' module type, so it decides whether they run at all.
+  out.push(join(SKILL_ROOT, "package.json"));
   return out;
 }
 
@@ -60,6 +63,9 @@ export interface ReleaseManifest {
   version: string;
   tag: string;
   scriptsDigest: string;
+  // True until the release passes its gate and the tag is made; `npm run release-manifest -- --release`
+  // drops it in the commit the tag points to.
+  candidate?: boolean;
 }
 
 export function releaseManifest(): ReleaseManifest | null {
@@ -90,27 +96,127 @@ function repoName(repo: string): string {
   return basename(repo);
 }
 
-// The audit's own records and an uncommitted copy of this skill don't make the tree dirty.
+// The audit's own records and an uncommitted copy of this skill, wherever in the repo it was
+// copied, don't make the tree dirty.
 export function isDirty(repo: string): boolean {
   const r = git(["status", "--porcelain", "--untracked-files=all"], repo);
+  const own = relative(realpathSync(repo), realpathSync(SKILL_ROOT)).split(sep).join("/");
+  const installed = own && !own.startsWith("..") && !isAbsolute(own) ? `${own}/` : null;
   return r.stdout
     .split("\n")
     .filter((l) => l.trim())
-    .some((l) => !/^(\.agent-readiness\/|\.cursor\/skills\/agent-readiness\/)/.test(l.slice(3).replace(/^"/, "")));
+    .map((l) => l.slice(3).replace(/^"/, ""))
+    .some((f) => !f.startsWith(".agent-readiness/") && !ownSkillPath(f) && !(installed && (f.startsWith(installed) || installed.startsWith(f))));
+}
+
+export interface TreeInfo {
+  // The tree is a one-commit clone with its own .git, as a CI checkout is; false when it fell back to git archive.
+  git: boolean;
+  // Submodules the host checkout didn't have at the recorded commit, so the tree lacks them.
+  submodulesMissing: string[];
+  // Git LFS files still holding pointers, because git-lfs or the objects weren't on this machine.
+  lfsPointers: string[];
+}
+
+const LFS_POINTER = "version https://git-lfs.github.com/spec/v1";
+
+// The repo's and the user's git settings never run code here: no hooks, no fsmonitor, no LFS
+// download, and nothing inherited from a calling git process.
+function treeGit(args: string[], cwd: string, hooks: string): { ok: boolean; stdout: string; stderr: string } {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_LFS_SKIP_SMUDGE: "1", GIT_TERMINAL_PROMPT: "0" };
+  for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR"]) delete env[k];
+  const r = spawnSync("git", ["-c", `core.hooksPath=${hooks}`, "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "advice.detachedHead=false", ...args], { cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  return { ok: r.status === 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}
+
+function cloneCommit(repo: string, commit: string, dest: string, hooks: string): boolean {
+  if (!treeGit(["init", "-q", dest], repo, hooks).ok) return false;
+  if (treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, commit], dest, hooks).ok && treeGit(["checkout", "-q", "-f", "--detach", commit], dest, hooks).ok) return true;
+  removeTree(dest);
+  ensureDir(dest);
+  return false;
+}
+
+// Streamed through a file on disk, so a large repo never sits in memory.
+function archiveCommit(repo: string, commit: string, dest: string): void {
+  const dir = tempDir("readiness-archive-");
+  try {
+    const tar = join(dir.path, "tree.tar");
+    execFileSync("git", ["archive", "--format=tar", "-o", tar, commit], { cwd: repo, stdio: ["ignore", "ignore", "pipe"] });
+    execFileSync("tar", ["-x", "-f", tar, "-C", dest], { stdio: ["ignore", "ignore", "pipe"] });
+  } finally {
+    dir.dispose();
+  }
+}
+
+function gitlinks(repo: string, commit: string): { path: string; sha: string }[] {
+  const r = git(["ls-tree", "-r", "-z", "--full-tree", commit], repo);
+  return r.stdout
+    .split("\0")
+    .map((e) => e.match(/^160000 commit ([0-9a-f]{40})\t(.+)$/s))
+    .filter((m): m is RegExpMatchArray => Boolean(m))
+    .map((m) => ({ sha: m[1], path: m[2] }));
+}
+
+// A submodule comes from the host's own checkout of it, never from its remote.
+function copySubmodules(repo: string, commit: string, dest: string, info: TreeInfo, prefix: string): void {
+  for (const { path, sha } of gitlinks(repo, commit)) {
+    const src = join(repo, path);
+    const top = exists(src) ? git(["rev-parse", "--show-toplevel"], src).stdout.trim() : "";
+    const own = top && exists(top) && realpathSync(top) === realpathSync(src);
+    if (!own || !git(["cat-file", "-e", `${sha}^{commit}`], src).ok) {
+      info.submodulesMissing.push(prefix + path);
+      continue;
+    }
+    const target = join(dest, path);
+    removeTree(target);
+    const sub = exportTree(src, sha, target);
+    info.submodulesMissing.push(...sub.submodulesMissing.map((s) => `${prefix}${path}/${s}`));
+    info.lfsPointers.push(...sub.lfsPointers.map((s) => `${prefix}${path}/${s}`));
+  }
+}
+
+// LFS content from the host's own LFS store; files whose objects aren't there stay pointers.
+function fillLfs(repo: string, dest: string, hooks: string, info: TreeInfo): void {
+  const tracked = treeGit(["ls-files", "-z", ":(attr:filter=lfs)"], dest, hooks).stdout.split("\0").filter(Boolean);
+  const pointers = () => tracked.filter((f) => {
+    try {
+      return readText(join(dest, f)).startsWith(LFS_POINTER);
+    } catch {
+      return false;
+    }
+  });
+  if (!pointers().length) return;
+  const common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo).stdout.trim();
+  if (common && treeGit(["lfs", "version"], dest, hooks).ok) treeGit(["-c", `lfs.storage=${join(common, "lfs")}`, "lfs", "checkout"], dest, hooks);
+  info.lfsPointers.push(...pointers());
 }
 
 // The commit comes from the draft, so it must be a full object id and never reaches a shell.
-export function exportTree(repo: string, commit: string, dest: string): void {
+// The tree is a clean checkout of that one commit with its .git, submodules and LFS files, as CI
+// would check it out, so tools and tests that read git see a repository.
+export function exportTree(repo: string, commit: string, dest: string): TreeInfo {
   if (!/^[0-9a-f]{40}$/.test(commit)) fail(`Not a commit id: ${commit}`);
   ensureDir(dest);
-  const archive = execFileSync("git", ["archive", "--format=tar", commit], { cwd: repo, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 2 * 1024 * 1024 * 1024 });
-  execFileSync("tar", ["-x", "-C", dest], { input: archive, stdio: ["pipe", "ignore", "pipe"] });
+  const bytes = treeBytes(repo, commit);
+  assertFreeSpace(dest, bytes === null ? null : 2 * bytes, `a clean checkout of ${commit.slice(0, 7)}, which keeps a one-commit git copy beside the files`);
+  const hooksDir = tempDir("readiness-nohooks-");
+  const hooks = hooksDir.path;
+  try {
+    const info: TreeInfo = { git: cloneCommit(repo, commit, dest, hooks), submodulesMissing: [], lfsPointers: [] };
+    if (!info.git) archiveCommit(repo, commit, dest);
+    copySubmodules(repo, commit, dest, info, "");
+    if (info.git) fillLfs(repo, dest, hooks, info);
+    return info;
+  } finally {
+    hooksDir.dispose();
+  }
 }
 
 // The audit tree's path is printed and anything can write to it, so every step that reads or
 // runs the repo starts again from the recorded commit.
 export function refreshTree(repo: string, commit: string, dest: string): string {
-  rmSync(dest, { recursive: true, force: true });
+  removeTree(dest);
   exportTree(repo, commit, dest);
   return dest;
 }
@@ -124,10 +230,15 @@ export function commitReader(repo: string, commit: string): (path: string) => st
 }
 
 export function scratchTree(repo: string, commit: string): { dir: string; dispose: () => void } {
-  const parent = mkdtempSync(join(tmpdir(), "readiness-scratch-"));
-  const dir = join(parent, "tree");
-  exportTree(repo, commit, dir);
-  return { dir, dispose: () => rmSync(parent, { recursive: true, force: true }) };
+  const parent = tempDir("readiness-scratch-");
+  const dir = join(parent.path, "tree");
+  try {
+    exportTree(repo, commit, dir);
+  } catch (e) {
+    parent.dispose();
+    throw e;
+  }
+  return { dir, dispose: parent.dispose };
 }
 
 export function writeRecordsIgnore(p: Paths): void {
@@ -141,18 +252,51 @@ function priorAudits(p: Paths): number {
   return text.split("\n").filter((l) => l.includes('"kind":"audit"')).length;
 }
 
-export function initAudit(opts: InitOptions): { audit: Audit; local: LocalInfo; paths: Paths } {
+// Removes an abandoned draft: its records under work/ and the temp folder that holds its tree, seed
+// and digest. Only a folder named as the audit's own temp folder is removed.
+export function discardDraft(p: Paths, id: string): void {
+  const f = join(p.work, id, "local.json");
+  if (exists(f)) {
+    const parent = dirname(readJson<LocalInfo>(f).tree);
+    if (basename(parent).startsWith(`readiness-${id}-`)) tryRemoveTree(parent);
+  }
+  tryRemoveTree(join(p.work, id));
+}
+
+// Drafts under work/ other than the open one: left by a crash or an older copy of the skill.
+export function strayDrafts(p: Paths): string[] {
+  if (!exists(p.work)) return [];
+  const open = currentDraftId(p);
+  return readdirSync(p.work).filter((n) => /^aud-/.test(n) && n !== open && statSync(join(p.work, n)).isDirectory());
+}
+
+export function initAudit(opts: InitOptions): { audit: Audit; local: LocalInfo; paths: Paths; abandoned: string | null } {
   const p = paths(opts.repo);
   const current = currentDraftId(p);
-  if (current && !opts.force) fail(`A draft audit is already open: ${current}. Seal it, or pass --force to abandon it.`);
+  const l = lease(opts.repo);
+  // A draft whose session expired was abandoned: the lease let go of it, so a new init may too.
+  const expired = Boolean(current && l.session?.auditId === current && !l.valid);
+  if (current && !opts.force && !expired) fail(`A draft audit is already open: ${current}. Seal it, or pass --force to abandon it.`);
+  if (current) discardDraft(p, current);
+  for (const id of strayDrafts(p)) discardDraft(p, id);
   const commit = gitOrThrow(["rev-parse", "HEAD"], opts.repo).trim();
   const seedEnv = process.env.SA_READINESS_EVAL_SEED;
   const id = `aud-${today()}-${commit.slice(0, 7)}-${seedEnv ? sha256(`${seedEnv}:${commit}:${nowIso()}`).slice(0, 4) : randomHex(2)}`;
-  const tree = join(mkdtempSync(join(tmpdir(), `readiness-${id}-`)), "tree");
-  exportTree(opts.repo, commit, tree);
-  const seed = seedEnv ? sha256(`${seedEnv}:${priorAudits(p)}`).slice(0, 32) : randomHex(16);
-  writeText(join(dirname(tree), "seed.txt"), seed + "\n");
+  // The draft's folder outlives this command, but not an export that fails or is stopped part way.
+  const draftDir = tempDir(`readiness-${id}-`);
+  const tree = join(draftDir.path, "tree");
+  let info: TreeInfo;
+  try {
+    info = exportTree(opts.repo, commit, tree);
+  } catch (e) {
+    draftDir.dispose();
+    throw e;
+  }
   const rubric = latestRubricVersion();
+  const fromCode = seedFromCode(rubric);
+  const seed = fromCode ? codeSeed(opts.repo, commit, seedEnv) : seedEnv ? sha256(`${seedEnv}:${priorAudits(p)}`).slice(0, 32) : randomHex(16);
+  writeText(join(dirname(tree), "seed.txt"), seed + "\n");
+  if (fromCode) writeText(join(dirname(tree), "fault-key.txt"), faultKey(seedEnv) + "\n");
   const manifest = releaseManifest();
   const audit: Audit = {
     schema: "agent-readiness/audit@1",
@@ -160,7 +304,14 @@ export function initAudit(opts: InitOptions): { audit: Audit; local: LocalInfo; 
     kind: "audit",
     createdAt: nowIso(),
     state: "draft",
-    repo: { name: repoName(opts.repo), commit, dirtyTree: isDirty(opts.repo) },
+    repo: {
+      name: repoName(opts.repo),
+      commit,
+      dirtyTree: isDirty(opts.repo),
+      ...(isShallow(opts.repo) ? { shallow: true } : {}),
+      ...(info.submodulesMissing.length ? { submodulesMissing: info.submodulesMissing } : {}),
+      ...(info.lfsPointers.length ? { lfsPointers: info.lfsPointers.length } : {}),
+    },
     scenarios: opts.scenarios,
     tier: opts.tier,
     rubric,
@@ -184,7 +335,33 @@ export function initAudit(opts: InitOptions): { audit: Audit; local: LocalInfo; 
   writeJson(join(p.work, id, "local.json"), local);
   saveDraft(p, audit);
   writeText(join(p.work, "CURRENT"), id + "\n");
-  return { audit, local, paths: p };
+  attachAudit(opts.repo, id);
+  draftDir.keep();
+  return { audit, local, paths: p, abandoned: current };
+}
+
+// Rubrics up to 2026-11-alpha promise fresh faults each audit; a rubric that sets
+// mutation.seedFrom to "code" keeps the faults, and so the level, fixed until the code changes.
+export function seedFromCode(rubricVersion: string): boolean {
+  return loadRubric(rubricVersion).mutation.seedFrom === "code";
+}
+
+// The seed the audit records, keyed by the eval pin or the seal key when there is one, so only the
+// commit's code moves it. Without either it is "".
+export function codeSeed(repo: string, commit: string, seedEnv?: string): string {
+  const key = seedEnv ?? process.env.SA_READINESS_SEAL_KEY;
+  if (!key) return "";
+  const tree = gitOrThrow(["rev-parse", `${commit}^{tree}`], repo).trim();
+  return createHmac("sha256", `readiness-seed:${key}`).update(tree).digest("hex").slice(0, 32);
+}
+
+// What faults are picked with under a code seed. mutate.ts mixes in each component's own code, so
+// this must not depend on the commit, or any commit would move every component's faults. It is
+// never recorded, since the seal reveals the recorded seed. Without a key it is "", and anyone with
+// the code can work the faults out.
+export function faultKey(seedEnv?: string): string {
+  const key = seedEnv ?? process.env.SA_READINESS_SEAL_KEY;
+  return key ? createHmac("sha256", `readiness-faults:${key}`).digest("hex").slice(0, 32) : "";
 }
 
 export function seedDigest(seed: string): string {
@@ -194,8 +371,16 @@ export function seedDigest(seed: string): string {
 // The seed planted faults are chosen from, kept next to the audit tree outside the repository.
 export function realSeed(audit: Audit, local: LocalInfo): string {
   const f = join(dirname(local.tree), "seed.txt");
-  const seed = exists(f) ? readText(f).trim() : "";
-  return seed && seedDigest(seed) === audit.seed.value ? seed : audit.seed.value;
+  if (!exists(f)) return audit.seed.value;
+  const seed = readText(f).trim();
+  return seedDigest(seed) === audit.seed.value ? seed : audit.seed.value;
+}
+
+// The seed chooseSites() picks this audit's faults with.
+export function plantSeed(audit: Audit, local: LocalInfo): string {
+  if (!seedFromCode(audit.rubric)) return realSeed(audit, local);
+  const f = join(dirname(local.tree), "fault-key.txt");
+  return exists(f) ? readText(f).trim() : "";
 }
 
 // Every write the scripts make to the draft leaves its digest outside the repository, keyed when
@@ -208,7 +393,8 @@ function draftDigest(audit: Audit): string {
 
 function checkDraft(p: Paths, id: string, audit: Audit): void {
   const f = digestFile(p, id);
-  if (!f || !exists(dirname(f))) return;
+  if (!f) fail(`${id}'s local.json is missing, so edits to audit.json can't be ruled out. Start again with \`readiness init --force\`.`);
+  if (!exists(dirname(f))) fail(`${id}'s temp folder (${dirname(f)}) is gone, so edits to audit.json can't be ruled out and the planted-fault details kept there are lost. A temp cleaner or a reboot removes it. Start again with \`readiness init --force\`.`);
   if (!exists(f)) fail(`${id}'s draft digest is missing, so edits to audit.json can't be ruled out. Start again with \`readiness init --force\`.`);
   const stored = readText(f).trim();
   const now = draftDigest(audit);
@@ -245,11 +431,16 @@ export function assertDraft(audit: Audit): void {
 
 export function saveDraft(p: Paths, audit: Audit): void {
   assertDraft(audit);
+  if (process.env.SA_READINESS_NOW) audit.clockPinned = true;
   writeJson(join(p.work, audit.id, "audit.json"), audit);
   const f = digestFile(p, audit.id);
-  if (f && exists(dirname(f))) writeText(f, draftDigest(audit) + "\n");
+  if (!f || !exists(dirname(f))) fail(`${audit.id}'s temp folder is gone, so the draft can't be saved with its digest. Start again with \`readiness init --force\`.`);
+  writeText(f, draftDigest(audit) + "\n");
+  renewSession(p.repo);
 }
 
+// The seal closes the draft and ends the session, so nothing of the audit holds the repo after it.
 export function clearCurrent(p: Paths): void {
   writeText(join(p.work, "CURRENT"), "");
+  endSession(p.repo);
 }

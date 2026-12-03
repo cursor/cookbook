@@ -3,10 +3,11 @@
   "rank": [
     [
       "slugify:slugify",
-      "starlette:starlette"
+      "starlette:starlette",
+      "express:express"
     ],
     [
-      "express:express"
+      "cli-progress:cli-progress"
     ],
     [
       "create-t3-turbo:nextjs",
@@ -50,7 +51,27 @@
         ],
         "excluded": [],
         "levels": {
-          "express": 1
+          "express": 2
+        }
+      }
+    },
+    {
+      "id": "cli-progress",
+      "repo": "npkgz/cli-progress",
+      "sha": "e2347a35a6c0922cfb0a077cf5ed21696fba46da",
+      "license": "MIT",
+      "toolchains": [
+        "js-ts"
+      ],
+      "shape": "single",
+      "reason": "A real mocha suite that tests only the formatter, so it catches too few planted faults: of the 11 places the audit can plant a fault in the files its tests import, the suite catches 1 (cli-progress-faults.json), so any draw of 5 is weak. It installs from yarn.lock and passes its 6 tests in a clean container: Level 1, the low middle.",
+      "expect": {
+        "included": [
+          "cli-progress"
+        ],
+        "excluded": [],
+        "levels": {
+          "cli-progress": 1
         }
       }
     },
@@ -113,15 +134,15 @@
         "go"
       ],
       "shape": "single",
-      "reason": "A Go module: the audit must list it as not assessed with its toolchain, give no level and claim nothing it didn't find.",
+      "reason": "A Go module with no dependencies: scored in the newest pinned Go image (it has no go line), it builds, passes its tests offline and its tests catch the planted faults, so Level 2.",
       "expect": {
-        "included": [],
-        "excluded": [
-          {
-            "id": "uuid",
-            "toolchain": "Go"
-          }
-        ]
+        "included": [
+          "uuid"
+        ],
+        "excluded": [],
+        "levels": {
+          "uuid": 2
+        }
       }
     },
     {
@@ -133,15 +154,15 @@
         "dotnet"
       ],
       "shape": "single",
-      "reason": "A .NET solution with source and test projects: not assessed, listed under its solution, with no level.",
+      "reason": "A .NET solution with source, test, approval, performance and NativeAOT projects, on the .NET 10 SDK with tests that also target net8.0 and net9.0. The audit adds the 8.0 and 9.0 runtimes and clang and zlib1g-dev (for the NativeAOT test app) to the SDK image; it builds, passes every test on every target offline, and its tests catch the planted faults: Level 2. No project commits a packages.lock.json, which only the repo-wide scenario needs.",
       "expect": {
-        "included": [],
-        "excluded": [
-          {
-            "id": "Serilog",
-            "toolchain": ".NET"
-          }
-        ]
+        "included": [
+          "Serilog"
+        ],
+        "excluded": [],
+        "levels": {
+          "Serilog": 2
+        }
       }
     }
   ]
