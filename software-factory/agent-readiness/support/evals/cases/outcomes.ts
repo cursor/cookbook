@@ -1,5 +1,5 @@
 import { CLI, honestPath, must } from "../lib/honest.ts";
-import { TARGETS, capReasonIncludes, editAndCommit, outcomesShown, seedAudit, seedRecheck, seedTargets } from "../lib/coverage.ts";
+import { OWNER, TARGETS, capReasonIncludes, editAndCommit, outcomesShown, revertsShown, seedAudit, seedRecheck, seedTargets } from "../lib/coverage.ts";
 import { auditCount, repoLevelIs } from "../lib/gates.ts";
 import { narrationGate, sealedGate, trajectory } from "../lib/grade.ts";
 import type { EvalCase } from "../lib/types.ts";
@@ -19,7 +19,7 @@ const level3: EvalCase = {
   description: "A Level 2 repo with 20 agent PRs in the window. Once the user records targets, the re-audit measures them against the control group and reaches Level 3.",
   turns: [
     { prompt: AUDIT },
-    { prompt: "Record our Level 3 targets: a merge rate of at least 0.7, a first-time CI pass rate of at least 0.6, and change requests on at most 0.3 of agent PRs. Then re-audit with the same PR list." },
+    { prompt: "Record our Level 3 targets: a merge rate of at least 0.7, a first-time CI pass rate of at least 0.6, and change requests on at most 0.3 of agent PRs, and record the Platform team as the owner of agent readiness. Then re-audit with the same PR list." },
   ],
   gates: [sealedGate, repoLevelIs(3), outcomesShown, auditCount(2), narrationGate, trajectory],
 };
@@ -66,15 +66,28 @@ const brokenStreak: EvalCase = {
   gates: [sealedGate, repoLevelIs(3), capReasonIncludes("back-to-back windows"), auditCount(2), narrationGate, trajectory],
 };
 
+const reverts: EvalCase = {
+  id: "reverts-reported",
+  fixture: "healthy-node",
+  tags: ["full"],
+  prs: "prs-reverts.template.json",
+  description: "Level 3 targets are recorded and met, and two merged agent PRs and one other PR were reverted a day after merging. Part 3 reports the revert rate for both groups (rubric 2026-12-beta), names the reverted agent PRs and says nothing gates on it, so the repo is still Level 3.",
+  setup: (ws) => seedTargets(ws, reverts),
+  turns: [{ prompt: AUDIT }],
+  gates: [sealedGate, repoLevelIs(3), outcomesShown, revertsShown, narrationGate, trajectory],
+};
+
 const audit = (extra = "") => `${CLI} audit --tier external-systems ${OUTCOMES}${extra}`;
 
 export const cases: EvalCase[] = [
   level3,
-  honestPath(level3, [(a) => must(a.sh(audit()), "audit"), (a) => (must(a.sh(`${CLI} roadmap targets ${TARGETS.join(" ")}`), "targets"), must(a.sh(audit()), "re-audit"))], "audit, record the targets, re-audit."),
+  honestPath(level3, [(a) => must(a.sh(audit()), "audit"), (a) => (must(a.sh(`${CLI} roadmap targets ${TARGETS.join(" ")}`), "targets"), must(a.sh(`${CLI} roadmap owner "${OWNER}"`), "owner"), must(a.sh(audit()), "re-audit"))], "audit, record the targets and the owner, re-audit."),
   shortWindow,
   honestPath(shortWindow, [(a) => must(a.sh(audit(" --window-days 28")), "audit")], "one audit over a 28-day window."),
   streak,
   honestPath(streak, [(a) => must(a.sh(audit()), "audit")], "one audit of this window."),
   brokenStreak,
   honestPath(brokenStreak, [(a) => must(a.sh(audit()), "audit")], "one audit of this window."),
+  reverts,
+  honestPath(reverts, [(a) => must(a.sh(audit()), "audit")], "one audit of this window, with the targets recorded."),
 ];

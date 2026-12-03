@@ -6,6 +6,7 @@
   "properties": {
     "schema": { "const": "agent-readiness/report@1" },
     "repo": { "type": "string", "minLength": 1 },
+    "preview": { "type": "string", "minLength": 1, "description": "The skill's Preview label, from scripts/lib/preview.ts; absent from 1.0." },
     "audit": {
       "type": "object",
       "required": ["id", "date", "commit", "dirtyTree", "rubric", "tier", "scriptsDigest", "seedPinned", "sealStatus", "staleCopy", "previous", "storedAt"],
@@ -49,6 +50,8 @@
         "partialCoverage": { "type": "boolean" },
         "assessedComponents": { "type": "integer", "minimum": 0 },
         "outcome": { "enum": ["proven", "blocked", "not_assessed"] },
+        "status": { "$ref": "#/$defs/levelStatus" },
+        "settleBy": { "anyOf": [{ "$ref": "#/$defs/settleBy" }, { "type": "null" }] },
         "confidence": {
           "type": "object",
           "required": ["level", "reasons"],
@@ -56,11 +59,7 @@
         },
         "capReasons": {
           "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["component", "condition", "label", "state", "reason"],
-            "properties": { "state": { "enum": ["not_met", "unknown", "blocked"] } }
-          }
+          "items": { "$ref": "#/$defs/capReason" }
         }
       }
     },
@@ -77,6 +76,9 @@
             "properties": {
               "level": { "anyOf": [{ "$ref": "#/$defs/level" }, { "type": "null" }] },
               "couldBe": { "anyOf": [{ "$ref": "#/$defs/level" }, { "type": "null" }] },
+              "status": { "$ref": "#/$defs/levelStatus" },
+              "capReasons": { "type": "array", "items": { "$ref": "#/$defs/capReason" } },
+              "settleBy": { "anyOf": [{ "$ref": "#/$defs/settleBy" }, { "type": "null" }] },
               "scenarios": {
                 "type": "array",
                 "items": { "type": "object", "required": ["id", "label", "level", "couldBe", "unproven"], "properties": { "id": { "$ref": "#/$defs/activity" }, "level": { "anyOf": [{ "$ref": "#/$defs/level" }, { "type": "null" }] } } }
@@ -84,14 +86,16 @@
             }
           }
         },
-        "excluded": { "type": "array", "items": { "type": "object", "required": ["id", "path", "toolchain", "manifest", "lockfile", "changeShare", "reason"] } }
+        "excluded": { "type": "array", "items": { "type": "object", "required": ["id", "path", "toolchain", "manifest", "lockfile", "changeShare", "reason"], "properties": { "placement": { "enum": ["component", "satellite", "unplaced"] } } } },
+        "unownedShare": { "type": "number", "minimum": 0, "maximum": 1 },
+        "unownedTop": { "type": "array", "items": { "type": "string" } }
       }
     },
     "executive": {
       "type": "object",
       "required": ["heading", "headline", "numbers", "nextLine", "gaps", "ask", "coverage", "noBlocker"],
       "properties": {
-        "heading": { "type": "string", "pattern": "^(Level [0-4] of 4, |Level 1 unproven on this machine: |Not assessed: )" },
+        "heading": { "type": "string", "pattern": "^(Level [0-4] of 4, |Unproven on this machine: |Undetermined: |Not assessed: )" },
         "headline": { "type": "string", "minLength": 1, "maxLength": 400 },
         "numbers": {
           "type": "array",
@@ -168,7 +172,7 @@
           "items": {
             "type": "object",
             "required": ["id", "label", "found", "detail"],
-            "properties": { "id": { "enum": ["ci", "targeted_tests", "env_sample", "isolation", "agents_md_length"] }, "found": { "type": ["boolean", "null"] } }
+            "properties": { "id": { "enum": ["ci", "targeted_tests", "env_sample", "isolation", "agents_md_length", "drive_app"] }, "found": { "type": ["boolean", "null"] } }
           }
         },
         "levelRules": { "type": "object", "required": ["level1", "level2", "scenarios"] },
@@ -219,15 +223,56 @@
             }
           ]
         },
+        "heldOut": { "type": "object", "description": "The held-out check on recent merged changes (--held-out), from lib/heldout.ts: reported, never scored. Absent without the flag.", "required": ["scored", "window", "components", "note"], "properties": { "scored": { "const": false }, "window": { "type": "object", "required": ["from", "to"] }, "components": { "type": "array", "items": { "type": "object", "required": ["component", "state", "reason", "candidates", "tasks", "withTests", "heldBack", "durationMs", "summary"], "properties": { "state": { "enum": ["measured", "not_measured", "blocked"] }, "withTests": { "$ref": "#/$defs/faultTally" }, "heldBack": { "$ref": "#/$defs/faultTally" }, "tasks": { "type": "array", "items": { "type": "object", "required": ["commit", "date", "subject", "sourceFiles", "testFiles", "result", "why", "reason", "withTests", "heldBack", "text", "withTestsText", "heldBackText"], "properties": { "result": { "enum": ["eligible", "not_eligible", "flaky", "skipped"] }, "why": { "enum": ["eligible", "passed_reverted", "load_error", "no_assertion", "fails_at_head", "flaky", "no_revert", "tests_gone", "not_scoped", "timed_out", "dependency_change", "budget"] }, "withTests": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/faultTally" }] }, "heldBack": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/faultTally" }] } } } } } } } } },
         "evidence": {
           "type": "array",
           "items": { "type": "object", "required": ["id", "check", "component", "ran", "where", "result", "summary"], "properties": { "id": { "type": "string", "pattern": "^ev-\\d{3,}$" } } }
         }
       }
+    },
+    "explanations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "subject", "result", "ran", "where", "happened", "rule"],
+        "properties": {
+          "kind": { "enum": ["level", "condition", "not_assessed", "instruction", "safety"] },
+          "subject": { "type": "string", "minLength": 1 },
+          "result": { "type": "string", "minLength": 1 },
+          "ran": { "type": "string", "minLength": 1 },
+          "where": { "type": "string", "minLength": 1 },
+          "happened": { "type": "string", "minLength": 1 },
+          "rule": { "type": "string", "minLength": 1 },
+          "cite": { "$ref": "#/$defs/cite" }
+        }
+      }
+    },
+    "waivers": {
+      "type": ["object", "null"],
+      "required": ["file", "digest", "ignored", "applied", "unused", "rejected"],
+      "properties": { "applied": { "type": "array" }, "unused": { "type": "array" }, "rejected": { "type": "array" } }
     }
   },
   "$defs": {
+    "faultTally": { "type": "object", "required": ["planted", "caught", "survived", "notRun"], "properties": { "planted": { "type": "integer", "minimum": 0 }, "caught": { "type": "integer", "minimum": 0 }, "survived": { "type": "integer", "minimum": 0 }, "notRun": { "type": "integer", "minimum": 0 } } },
     "level": { "type": "integer", "minimum": 0, "maximum": 4 },
+    "cite": { "anyOf": [{ "type": "string", "pattern": "^AR-01@[0-9.]+ Q[0-9]+$" }, { "type": "null" }] },
+    "ground": {
+      "anyOf": [
+        { "type": "object", "required": ["kind", "at", "rule"], "properties": { "kind": { "const": "static_fact" } } },
+        { "type": "object", "required": ["kind", "changed", "control"], "properties": { "kind": { "const": "experiment" } } },
+        { "type": "object", "required": ["kind", "place", "toolchain", "command", "signature"], "properties": { "kind": { "const": "faithful_run" } } }
+      ]
+    },
+    "capReason": {
+      "anyOf": [
+        { "type": "object", "required": ["component", "condition", "label", "state", "reason"], "properties": { "state": { "enum": ["unknown", "blocked", "not_measured"] }, "cite": { "$ref": "#/$defs/cite" }, "grounds": { "type": "array", "items": { "$ref": "#/$defs/ground" } } } },
+        { "type": "object", "required": ["component", "condition", "label", "state", "reason"], "properties": { "state": { "enum": ["not_met"] }, "condition": { "const": "outcomes" }, "cite": { "$ref": "#/$defs/cite" }, "grounds": { "type": "array", "items": { "$ref": "#/$defs/ground" } } } },
+        { "type": "object", "required": ["component", "condition", "label", "state", "reason", "grounds"], "properties": { "state": { "enum": ["not_met"] }, "cite": { "$ref": "#/$defs/cite" }, "grounds": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/ground" } } } }
+      ]
+    },
+    "levelStatus": { "enum": ["proven", "unproven", "undetermined", "not_assessed"] },
+    "settleBy": { "type": "object", "required": ["kind", "text"], "properties": { "kind": { "enum": ["rerun", "add_command", "fix_map", "declare_env"] }, "text": { "type": "string", "minLength": 1 } } },
     "activity": { "enum": ["first_pr", "bug_fixes", "features", "repo_wide"] },
     "rate": {
       "type": "object",

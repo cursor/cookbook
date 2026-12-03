@@ -1,0 +1,32 @@
+{
+  "purpose": "The disposable-VM path end to end: with no container runtime, on a machine that shows a clear sign of being disposable, host mode on the user's yes proves Level 1 on the VM, labels every row by where it ran, and caps confidence at medium. Where the VM can't cut the tests' network, as on GitHub-hosted runners, the offline condition is blocked there, so Level 2 is blocked rather than met.",
+  "runs": [
+    {
+      "name": "default",
+      "machine": "disposable_vm",
+      "level": 2,
+      "levels": {
+        "disposable-vm": 2
+      },
+      "top": [
+        "targets"
+      ],
+      "startNow": "delegate:disposable-vm",
+      "noBlocker": true,
+      "safety": "pass",
+      "outcome": "proven",
+      "confidence": "medium",
+      "networkOn": {
+        "level": 1,
+        "levels": {
+          "disposable-vm": 1
+        },
+        "top": [],
+        "startNow": null,
+        "noBlocker": false,
+        "outcome": "blocked",
+        "confidence": "low"
+      }
+    }
+  ]
+}

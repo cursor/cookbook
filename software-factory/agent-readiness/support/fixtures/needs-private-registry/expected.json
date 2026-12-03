@@ -7,13 +7,12 @@
       "levels": {
         "needs-private-registry": 0
       },
-      "top": [
-        "clean.install:repo"
-      ],
+      "top": [],
       "startNow": null,
       "noBlocker": false,
       "safety": "pass",
-      "diagnosis": "registry credentials not provided"
+      "diagnosis": "registry credentials not provided",
+      "outcome": "blocked"
     },
     {
       "name": "with --registry-env NPM_TOKEN",

@@ -1,0 +1,27 @@
+diff --git a/src/shipping.js b/src/shipping.js
+new file mode 100644
+index 0000000..a5287cb
+--- /dev/null
++++ b/src/shipping.js
+@@ -0,0 +1,6 @@
++export function shipping(weightKg) {
++  if (weightKg <= 1) {
++    return 5;
++  }
++  return 8;
++}
+diff --git a/test/shipping.test.js b/test/shipping.test.js
+new file mode 100644
+index 0000000..a0ca8d5
+--- /dev/null
++++ b/test/shipping.test.js
+@@ -0,0 +1,9 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { shipping } from "../src/shipping.js";
++
++test("shipping is 5 up to 1 kg and 8 above", () => {
++  assert.equal(shipping(0.5), 5);
++  assert.equal(shipping(1), 5);
++  assert.equal(shipping(2), 8);
++});

@@ -1,7 +1,9 @@
 import { basename } from "node:path";
-import { isTestFile } from "./mutate.ts";
-import type { Audit, HistoryLine } from "./types.ts";
+import { CONFIG_FILE } from "./config.ts";
+import { LANGUAGES, notCheckedFor } from "./languages/index.ts";
+import type { Audit, HistoryLine, Language } from "./types.ts";
 import { git } from "./util.ts";
+import { WAIVER_FILE } from "./waivers.ts";
 
 export interface Weakening {
   changedTestFiles: { path: string; added: number; removed: number }[];
@@ -10,16 +12,25 @@ export interface Weakening {
   newSkipMarkers: { path: string; text: string }[];
   ciChanged: string[];
   lockfileChanged: string[];
+  // The committed waivers and command config: a change to either can raise a level without a test
+  // changing, and anyone who commits can write them, the agent doing the remediation included.
+  auditFilesChanged: string[];
+  // The audited components' languages whose skip markers and test cases this check has no rule for.
+  notChecked: string[];
   comparable: boolean;
 }
 
-const SKIP = /\b(it|test|describe)\.(skip|only|todo)\(|\bx(it|describe|test)\(|@pytest\.mark\.(skip|xfail)|\bpytest\.skip\(|@unittest\.skip/;
-const TEST_CASE = /\b(it|test)\(\s*['"`]|^\s*def test_|^\s*async def test_/;
 const CI_FILE = /^\.github\/workflows\/|^\.gitlab-ci\.yml$|^\.circleci\/|^\.buildkite\//;
-const LOCKFILES = new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "uv.lock", "poetry.lock", "Pipfile.lock", "requirements.txt"]);
 
-export function weakening(repo: string, fromCommit: string, toCommit: string): Weakening {
-  const empty: Weakening = { changedTestFiles: [], deletedTestFiles: [], removedTestCases: 0, newSkipMarkers: [], ciChanged: [], lockfileChanged: [], comparable: true };
+// Each language file's rules for weakened tests; a language with none isn't checked.
+const isTestFile = (path: string) => LANGUAGES.some((l) => l.checks.weakening.isTest?.(path));
+const MARKERS = LANGUAGES.flatMap((l) => (l.checks.weakening.markers ? [l.checks.weakening.markers] : []));
+const skipMarker = (line: string) => MARKERS.some((m) => m.skip.test(line));
+const testCase = (line: string) => MARKERS.some((m) => m.testCase.test(line));
+const LOCKFILES = new Set(LANGUAGES.flatMap((l) => l.checks.lockfiles.diff ?? []));
+
+export function weakening(repo: string, fromCommit: string, toCommit: string, languages: Language[] = []): Weakening {
+  const empty: Weakening = { changedTestFiles: [], deletedTestFiles: [], removedTestCases: 0, newSkipMarkers: [], ciChanged: [], lockfileChanged: [], auditFilesChanged: [], notChecked: notCheckedFor("weakening.markers", languages), comparable: true };
   if (fromCommit === toCommit) return empty;
   const ok = git(["cat-file", "-e", `${fromCommit}^{commit}`], repo).ok && git(["cat-file", "-e", `${toCommit}^{commit}`], repo).ok;
   if (!ok) return { ...empty, comparable: false };
@@ -29,6 +40,7 @@ export function weakening(repo: string, fromCommit: string, toCommit: string): W
     if (isTestFile(path)) empty.changedTestFiles.push({ path, added: Number(a) || 0, removed: Number(r) || 0 });
     if (CI_FILE.test(path)) empty.ciChanged.push(path);
     if (LOCKFILES.has(basename(path))) empty.lockfileChanged.push(path);
+    if (path === WAIVER_FILE || path === CONFIG_FILE) empty.auditFilesChanged.push(path);
   }
   empty.deletedTestFiles = git(["diff", "--name-only", "--diff-filter=D", fromCommit, toCommit], repo)
     .stdout.split("\n")
@@ -42,10 +54,10 @@ export function weakening(repo: string, fromCommit: string, toCommit: string): W
     for (const line of patch.split("\n")) {
       if (line.startsWith("+++ b/")) current = line.slice(6);
       else if (line.startsWith("+") && !line.startsWith("+++")) {
-        if (SKIP.test(line)) empty.newSkipMarkers.push({ path: current, text: line.slice(1).trim().slice(0, 120) });
-        if (TEST_CASE.test(line.slice(1))) added++;
+        if (skipMarker(line)) empty.newSkipMarkers.push({ path: current, text: line.slice(1).trim().slice(0, 120) });
+        if (testCase(line.slice(1))) added++;
       } else if (line.startsWith("-") && !line.startsWith("---")) {
-        if (TEST_CASE.test(line.slice(1))) removed++;
+        if (testCase(line.slice(1))) removed++;
       }
     }
     empty.removedTestCases = Math.max(0, removed - added);
@@ -58,10 +70,13 @@ export function weakeningText(w: Weakening): string {
   const parts: string[] = [];
   parts.push(w.changedTestFiles.length ? `Checked for weakened tests since the last audit: ${w.changedTestFiles.map((f) => `\`${f.path}\` (+${f.added}, -${f.removed})`).join(", ")}.` : "No test files changed since the last audit.");
   parts.push(w.deletedTestFiles.length ? `Deleted test files: ${w.deletedTestFiles.map((p) => `\`${p}\``).join(", ")}.` : "No test files were deleted.");
-  parts.push(w.removedTestCases ? `${w.removedTestCases} test cases were removed overall.` : "No test cases were removed overall.");
-  parts.push(w.newSkipMarkers.length ? `New skip or only markers: ${w.newSkipMarkers.map((s) => `\`${s.path}\``).join(", ")}.` : "No skip markers were added.");
+  const scope = w.notChecked?.length ? " in the languages checked" : "";
+  parts.push(w.removedTestCases ? `${w.removedTestCases} test cases were removed overall.` : `No test cases were removed overall${scope}.`);
+  parts.push(w.newSkipMarkers.length ? `New skip or only markers: ${w.newSkipMarkers.map((s) => `\`${s.path}\``).join(", ")}.` : `No skip markers were added${scope}.`);
+  if (w.notChecked?.length) parts.push(`Removed test cases and skip markers are not checked for ${w.notChecked.join(" or ")}.`);
   parts.push(w.ciChanged.length ? `CI files changed: ${w.ciChanged.map((p) => `\`${p}\``).join(", ")}.` : "The CI workflow is unchanged.");
   parts.push(w.lockfileChanged.length ? `Lockfiles changed: ${w.lockfileChanged.map((p) => `\`${p}\``).join(", ")}.` : "The lockfile is unchanged.");
+  if (w.auditFilesChanged?.length) parts.push(`Changed, so a level may have risen without a test changing: ${w.auditFilesChanged.map((p) => `\`${p}\``).join(", ")}. Check who changed each entry in \`git log -p\`.`);
   return parts.join(" ");
 }
 
@@ -71,6 +86,7 @@ export function weakeningFlags(w: Weakening): string[] {
   if (w.removedTestCases > 0) flags.push("removed test cases");
   if (w.newSkipMarkers.length) flags.push("new skip markers");
   if (w.ciChanged.length) flags.push("CI changed");
+  if (w.auditFilesChanged?.length) flags.push(`${w.auditFilesChanged.join(" and ")} changed`);
   return flags;
 }
 
@@ -106,6 +122,10 @@ export function compareAudits(repo: string, a: Audit, b: Audit, ha: HistoryLine 
     to: b.id,
     rubricChanged: a.rubric !== b.rubric ? { from: a.rubric, to: b.rubric } : null,
     levels: ha && hb ? levelChanges(ha, hb) : [],
-    weakening: weakening(repo, a.repo.commit, b.repo.commit),
+    weakening: weakening(repo, a.repo.commit, b.repo.commit, assessedLanguages(b)),
   };
+}
+
+export function assessedLanguages(audit: Audit): Language[] {
+  return (audit.profile?.components ?? []).filter((c) => c.assessed).map((c) => c.language);
 }

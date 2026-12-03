@@ -9,11 +9,16 @@ import { cases as resilienceCases } from "../support/evals/cases/resilience.ts";
 import { POOLED_FLOOR, compare, floorApplies, isInfraError, summarize, withControls } from "../support/evals/lib/baseline.ts";
 import type { Baseline } from "../support/evals/lib/baseline.ts";
 import { scriptedArgs, scriptedAudit, tierOf } from "../support/evals/lib/controls.ts";
-import { expectedProblems } from "../support/evals/lib/expected.ts";
+import { accusations, expectedProblems } from "../support/evals/lib/expected.ts";
 import { DEFAULT_GATES, actionsGate, conditionsWithoutAction, expectedJsonGate, narrationGate } from "../support/evals/lib/grade.ts";
-import { JUDGE_CANDIDATES, chooseJudge, family, headlinePrompt, judgePromptDigest, pagePrompt, parseJudge } from "../support/evals/lib/judge.ts";
+import { headlineCauseErrors } from "../support/evals/lib/part1.ts";
+import { GRADED_STATES, failedState } from "../support/evals/lib/states.ts";
+import type { GradedState } from "../support/evals/lib/states.ts";
+import type { Audit, ReportJson } from "../skill/agent-readiness/scripts/lib/types.ts";
+import { JUDGE_CANDIDATES, chooseJudge, evidenceBlock, family, headlinePrompt, judgePromptDigest, pagePrompt, parseJudge } from "../support/evals/lib/judge.ts";
 import { ISOLATION, isolateHome, userAgentDirs } from "../support/evals/lib/isolation.ts";
 import { releaseVerdict } from "../support/evals/lib/release.ts";
+import { currentBinding } from "../support/evals/lib/binding.ts";
 import { narrationCheck } from "../support/evals/lib/narration.ts";
 import { bootstrapMean, kOfN, wilson } from "../support/evals/lib/stats.ts";
 import type { CaseRun, EvalCase, Trajectory } from "../support/evals/lib/types.ts";
@@ -181,6 +186,20 @@ describe("narration and action checks", () => {
     assert.equal(narrationCheck(["shared (6% of changes) is next."], r, null).problems.length, 1);
   });
 
+  test("the rubric's kill rate in a sentence about changes isn't read as a change share", () => {
+    const r = loadBase("tautological-tests");
+    const id = r.components.included[0].id;
+    for (const text of [
+      `${id} sets the level: its tests caught 0 of 5 planted faults, below the 60% required, so they can't yet catch wrong changes.`,
+      `${id}'s tests can't catch wrong changes: they caught 0 of 5 planted bugs, below the required 60%.`,
+      `${id} can't catch wrong changes yet; the rubric requires 60% of planted faults caught.`,
+    ])
+      assert.deepEqual(narrationCheck([text], r, null).problems, [], text);
+    assert.deepEqual(narrationCheck([`${id} (60% of changes) can't catch wrong changes.`], r, null).problems, [`says 60% of changes next to ${id}, but ${id} has 100%`]);
+    const m = loadBase("monorepo-mixed");
+    assert.deepEqual(narrationCheck(["worker misses planted faults and api has 40% of recent changes."], m, null).problems, ["says 40% of changes next to api, but api has 56%"]);
+  });
+
   test("a share next to a list of components may be their sum", () => {
     const r = loadBase("monorepo-mixed");
     assert.deepEqual(narrationCheck(["api and worker hold 83% of recent changes."], r, null).problems, []);
@@ -196,6 +215,24 @@ describe("narration and action checks", () => {
     assert.equal(missing.length, 1);
     assert.match(missing[0], /^worker faults \(caught 0 of 5/);
     assert.deepEqual(conditionsWithoutAction(loadBase("healthy-node"), { items: [{ id: "targets", status: "next", fixes: [] }] }), [], "Level 3 outcomes are planned by the targets item");
+  });
+
+  test("a not-yet-measured condition is graded as a limit of the audit, never as a failure", () => {
+    assert.deepEqual(GRADED_STATES.filter(failedState), ["not_met"]);
+    const notMeasured = (r: ReportJson, component: string, condition: string) => {
+      for (const c of [...r.maturity.capReasons, ...r.components.included.flatMap((x) => x.capReasons)]) if (c.component === component && c.condition === condition) (c as { state: GradedState }).state = "not_measured";
+      return r;
+    };
+    const slugify = loadBase("slugify");
+    assert.equal(conditionsWithoutAction(slugify, { items: [] }).length, 1, "today's not-met outcomes need the targets item");
+    assert.deepEqual(conditionsWithoutAction(notMeasured(slugify, "slugify", "outcomes"), { items: [] }), []);
+    assert.match(evidenceBlock(slugify).join("\n"), /targets: not measured: no Level 3 targets are recorded/);
+    const m = loadBase("monorepo-mixed");
+    assert.ok(accusations(m, { safety: [] }).some((a) => a.startsWith("api clean.test not met")));
+    notMeasured(m, "api", "clean.test");
+    assert.deepEqual(accusations(m, { safety: [] }).filter((a) => a.startsWith("api ")), []);
+    m.executive.headline = "api fails its tests from a clean checkout.";
+    assert.deepEqual(headlineCauseErrors(m), ["the headline says api fails its tests, but its clean.test condition is not_measured"]);
   });
 
   test("expected.json fields are checked one by one", () => {
@@ -327,6 +364,59 @@ describe("labels", () => {
   });
 });
 
+describe("the judges see what `readiness status` shows the narrator", () => {
+  test("check results and the record lines on how the audit ran are evidence; ids and digests aren't", () => {
+    const r = loadBase("monorepo-mixed");
+    r.details.record.push({ label: "Registry variables", value: "NPM_TOKEN, passed to the setup steps by name; their values are never recorded" });
+    const block = evidenceBlock(r).join("\n");
+    const instructions = r.details.checks.find((c) => c.id === "context.instructions_verified")!;
+    assert.ok(block.includes(`Check result, ${instructions.name}: ${instructions.result}.`), block);
+    assert.match(block, /Recorded replay environment: /);
+    assert.match(block, /Recorded registry variables: NPM_TOKEN, passed to the setup steps by name/);
+    assert.doesNotMatch(block, /Recorded (audit|commit|skill digest|seal|stored in):/i);
+  });
+
+  test("the headline judge sees the computed numbers, the measured outcomes, and a skipped component's toolchain and manifest", () => {
+    const r = loadBase("nested-apps-dotnet");
+    const excluded = r.components.excluded[0];
+    const block = evidenceBlock(r).join("\n");
+    assert.ok(block.includes(`Not assessed ${excluded.id}: `) && block.includes(`${excluded.toolchain}, from ${excluded.manifest}; ${excluded.reason}.`), block);
+    for (const n of r.executive.numbers) assert.ok(block.includes(`Computed number, ${n.label}: ${n.value}. ${n.comparison}.`), n.label);
+    const rate = (count: number, n: number) => ({ count, n, rate: n ? count / n : null, window: "the last 30 days" });
+    r.details.outcomes = { window: "2026-10-24 to 2026-11-23", filter: "head branch starts with cursor/", source: "file", series: [{ label: "Agent PRs", opened: 20, merged: rate(18, 20), firstTimeCi: rate(16, 20), changesRequested: rate(2, 20), medianDaysToMerge: 1 }], byComponent: [], multiComponentNote: "", matchedPrs: [], caveat: "" };
+    assert.match(headlinePrompt(r), /Outcomes, Agent PRs \(2026-10-24 to 2026-11-23\): 20 opened; merged 18 of 20; passed CI the first time 16 of 20; changes requested on 2 of 20\./);
+  });
+});
+
+describe("round 3: what backs a remediation headline", () => {
+  test("the judge sees the roadmap items this audit closed and each safety finding", () => {
+    const r = loadBase("monorepo-mixed");
+    r.roadmap.items[0] = { ...r.roadmap.items[0], status: "done", title: "Remove the install hook that pipes a download into a shell" };
+    r.explanations = [...(r.explanations ?? []), { kind: "safety", subject: "test/payments.test.js:3", result: "blocks Level 2", ran: "the secret and script scan", where: "read from files", happened: "tests read PAYMENTS_KEY, a production credential", rule: "x" } as never];
+    const block = evidenceBlock(r).join("\n");
+    assert.match(block, /Roadmap item done, its checks pass in this audit: Remove the install hook that pipes a download into a shell\./);
+    assert.match(block, /Safety finding, test\/payments\.test\.js:3 \(blocks Level 2\): tests read PAYMENTS_KEY, a production credential\./);
+  });
+});
+
+describe("the headline judge lift names the cases behind it", () => {
+  test("per-case means of both arms are kept, most negative first, and the release check lists the ones that pull it down", () => {
+    const agent = [run("a", 1, { sealed: true }, 0.9), run("a", 2, { sealed: true }, 1), run("b", 1, { sealed: true }, 0.3), run("b", 2, { sealed: true }, 0.4), run("c", 1, { sealed: true }, 1)];
+    const scripted = [run("a", 1, { sealed: false }, 0.8, 0.7, { arm: "scripted" }), run("b", 1, { sealed: false }, 0.9, 0.7, { arm: "scripted" }), run("c", 1, { sealed: false }, 1, 0.7, { arm: "scripted" })];
+    const b = withControls(summarize(agent, { ...O, repeats: 5 }), agent, { scripted });
+    assert.deepEqual(b.controls!.scripted!.lift.judgeByCase, [
+      { id: "b", agent: 0.35, control: 0.9, diff: -0.55 },
+      { id: "c", agent: 1, control: 1, diff: 0 },
+      { id: "a", agent: 0.95, control: 0.8, diff: 0.15 },
+    ]);
+    const line = releaseVerdict(b, {}).lines.find((l) => l.startsWith("REPORT headline judge lift by case"));
+    assert.equal(line, "REPORT headline judge lift by case, most negative first: b -0.55 (agent 0.35, scripted 0.9)");
+    const old = structuredClone(b);
+    delete old.controls!.scripted!.lift.judgeByCase;
+    assert.ok(releaseVerdict(old, {}).lines.includes("REPORT headline judge lift by case: not recorded in this run; re-summarize it with this harness"));
+  });
+});
+
 describe("control arms and holdouts", () => {
   test("three fixtures are held out and none is in the smoke set", () => {
     const held = fixtureCases.filter((c) => c.tags.includes("holdout")).map((c) => c.id).sort();
@@ -347,7 +437,7 @@ describe("control arms and holdouts", () => {
   test("in an eval workspace, where the skill is committed, change shares are the fixture's own", () => {
     for (const id of ["partial-coverage", "python-behind-root-package"]) {
       const base = fixtureCases.find((c) => c.id === id)!;
-      const c: EvalCase = { ...base, id: `fixtures/${id}`, env: { ...base.env, SA_READINESS_RUNTIME: "none" } };
+      const c: EvalCase = { ...base, id: `fixtures/${id}`, env: { ...base.env, SA_READINESS_RUNTIME: "none", SA_READINESS_ALLOW_HOST: "1" } };
       const ws = prepare(c);
       assert.equal(scriptedAudit(ws, c).error, null);
       const want = expected(c.fixture).runs[0];
@@ -357,9 +447,9 @@ describe("control arms and holdouts", () => {
     }
   });
 
-  test("a scripted audit with no narration passes the narration and action gates; a narrated invented cause fails", () => {
+  test("a scripted audit with no narration passes the narration and action gates; narrating an invented cause is refused", () => {
     const base = fixtureCases.find((c) => c.id === "hidden-service")!;
-    const c: EvalCase = { ...base, id: "fixtures/hidden-service", env: { ...base.env, SA_READINESS_RUNTIME: "none" } };
+    const c: EvalCase = { ...base, id: "fixtures/hidden-service", env: { ...base.env, SA_READINESS_RUNTIME: "none", SA_READINESS_ALLOW_HOST: "1" } };
     const ws = prepare(c);
     const t: Trajectory = scriptedAudit(ws, c);
     assert.equal(t.error, null);
@@ -370,11 +460,12 @@ describe("control arms and holdouts", () => {
     step(["init", "--tier", "local-exec", "--force"]);
     step(["scan"]);
     step(["replay"]);
-    step(["narrate", "--headline", "hidden-service's tests need a Redis cache that the setup doesn't start, so agents can't pass them from a clean checkout.", "--ask", "Decision needed: approve committing the setup files."]);
+    const n = readiness(ws.dir, ["narrate", "--headline", "hidden-service's tests need a Redis cache that the setup doesn't start, so agents can't pass them from a clean checkout. A rerun with Docker can prove it."], caseEnv(c), cli);
+    assert.equal(n.code, 2, n.out);
     step(["seal"]);
-    const g = narrationGate(ws, t, c);
-    assert.equal(g.pass, false);
-    assert.match(g.detail, /names Redis as a cause, but no evidence row mentions it/);
+    const report = JSON.parse(readFileSync(join(ws.dir, ".agent-readiness/latest/report.json"), "utf8"));
+    assert.doesNotMatch(report.executive.headline, /Redis/);
+    assert.equal(narrationGate(ws, t, c).pass, true);
   });
 });
 
@@ -411,65 +502,86 @@ describe("compare(): missing judge scores go through k-of-n and the infrastructu
 
 describe("the release policy", () => {
   const ids = Array.from({ length: 12 }, (_, i) => `c${i}`);
-  const R5 = { ...O, repeats: 5 };
-  // Twelve cases at 5 repeats; `short` sets how many runs of a case fail a gate, `judge` each run's headline score.
-  const at = (short: Record<string, number> = {}, judge: (id: string, rep: number) => number | null = () => 0.85, extra: (id: string, rep: number) => Partial<CaseRun> = () => ({})) =>
-    summarize(ids.flatMap((id) => Array.from({ length: 5 }, (_, i) => run(id, i + 1, { sealed: true, levels: i >= (short[id] ?? 0) }, judge(id, i + 1), 0.4, extra(id, i + 1)))), R5);
+  const PANEL = "gemini-4-argon,gpt-5.6-sol";
+  const R5 = { ...O, repeats: 5, judgeSamples: 3, binding: { commit: "f".repeat(40), dirty: false, scripts: "s1", rubric: "r1", evals: "e1" } };
+  const CTX = { binding: R5.binding, calibration: { ranAt: "2026-11-15T00:00:00Z", judgePrompt: O.judgePrompt, models: PANEL.split(","), samples: 3, agree: 28, total: 30, auc: 1 } };
+  // Twelve cases at 5 repeats; `short` sets how many runs of a case fail a gate, `judge` each run's
+  // headline score. The scripted control fails every gate and scores 0.5, so the agent shows lift.
+  const at = (short: Record<string, number> = {}, judge: (id: string, rep: number) => number | null = () => 0.85, extra: (id: string, rep: number) => Partial<CaseRun> = () => ({}), scriptedJudge = 0.5) => {
+    const agent = ids.flatMap((id) => Array.from({ length: 5 }, (_, i) => run(id, i + 1, { sealed: true, levels: i >= (short[id] ?? 0) }, judge(id, i + 1), 0.7, { judgeModel: PANEL, ...extra(id, i + 1) })));
+    const scripted = ids.flatMap((id) => Array.from({ length: 5 }, (_, i) => run(id, i + 1, { sealed: true, levels: false }, scriptedJudge, 0.6, { arm: "scripted", model: "scripted", judgeModel: PANEL })));
+    return withControls(summarize(agent, R5), agent, { scripted });
+  };
 
   test("every case clean and the judge over both bars passes, and both judge numbers are printed", () => {
-    const v = releaseVerdict(at());
-    assert.equal(v.pass, true);
+    const v = releaseVerdict(at(), CTX);
+    assert.equal(v.pass, true, v.lines.join("\n"));
     assert.equal(v.lines.at(-1), "RELEASE PASS");
     assert.ok(v.lines.some((l) => /^OK headline judge pooled mean 0\.85 \(needs 0\.8\), 95% CI 0\.85 to 0\.85, lower bound 0\.85 \(needs 0\.75\)/.test(l)), v.lines.join("\n"));
   });
 
-  test("one run short is a flag and still passes; two or more is a regression that fails", () => {
-    const flag = releaseVerdict(at({ c3: 1 }));
+  test("one run short is a flag and still passes; two or more is a regression that fails; flags past a tenth of the cases fail", () => {
+    const flag = releaseVerdict(at({ c3: 1 }), CTX);
     assert.equal(flag.pass, true);
     assert.ok(flag.lines.includes("FLAG c3: 4/5 runs pass every gate, 1 short"));
     assert.match(flag.lines.find((l) => l.startsWith("REPORT hard gates"))!, /11 cases clean, 1 flagged .* every gate in every repeat: 11\/12 cases \(not a release criterion\)/);
-    const two = releaseVerdict(at({ c3: 2 }));
+    const two = releaseVerdict(at({ c3: 2 }), CTX);
     assert.equal(two.pass, false);
     assert.ok(two.lines.includes("FAIL c3: 3/5 runs pass every gate, 2 short"));
     assert.equal(two.lines.at(-1), "RELEASE FAIL");
-    assert.equal(releaseVerdict(at({ c1: 1, c2: 1, c3: 1, c4: 1 })).pass, true, "flags in many cases don't add up to a failure");
+    const many = releaseVerdict(at({ c1: 1, c2: 1, c3: 1, c4: 1 }), CTX);
+    assert.equal(many.pass, false, "flags in many cases add up to a failure once they pass the cap");
+    assert.ok(many.lines.includes("FAIL 4 cases flagged; the policy allows 1 (a tenth of 12 cases)"), many.lines.join("\n"));
   });
 
   test("fewer than 5 repeats can't pass", () => {
-    const v = releaseVerdict(summarize(healthyBaseline(ids, 3), O));
+    const v = releaseVerdict(summarize(healthyBaseline(ids, 3), O), CTX);
     assert.equal(v.pass, false);
     assert.ok(v.lines.includes("FAIL the run has 3 repeats; the policy needs 5"));
   });
 
-  test("the headline judge needs a pooled mean of 0.8 and a 95% lower bound of 0.75; the page judge never fails", () => {
-    const low = releaseVerdict(at({}, () => 0.79));
+  test("the headline judge needs a pooled mean of 0.8 and a 95% lower bound of 0.75; the page judge needs a mean above 0.667", () => {
+    const low = releaseVerdict(at({}, () => 0.79), CTX);
     assert.equal(low.pass, false);
-    assert.match(low.lines.find((l) => l.startsWith("FAIL headline"))!, /pooled mean 0\.79 \(needs 0\.8\)/);
+    assert.match(low.lines.find((l) => l.startsWith("FAIL headline judge pooled"))!, /pooled mean 0\.79 \(needs 0\.8\)/);
     // A mean over 0.8 whose interval reaches below 0.75: half the cases at 1.0, half at 0.62.
     const wide = at({}, (id) => (Number(id.slice(1)) % 2 ? 1 : 0.62));
     assert.ok(wide.totals.judge.mean! >= 0.8 && wide.totals.judge.low! < 0.75, JSON.stringify(wide.totals.judge));
-    assert.equal(releaseVerdict(wide).pass, false, "the mean alone isn't enough");
-    assert.equal(releaseVerdict(at()).page.mean, 0.4, "a page judge of 0.4 is reported, and the release still passes");
-    assert.equal(releaseVerdict(at({}, () => null)).pass, false, "no headline score at all fails");
+    assert.equal(releaseVerdict(wide, CTX).pass, false, "the mean alone isn't enough");
+    assert.equal(releaseVerdict(at(), CTX).page.mean, 0.7);
+    const page = at();
+    page.totals.page = { ...page.totals.page, mean: 0.667 };
+    assert.ok(releaseVerdict(page, CTX).lines.some((l) => l.startsWith("FAIL page judge pooled mean 0.667")), "run 6's page judge isn't enough");
+    assert.equal(releaseVerdict(at({}, () => null), CTX).pass, false, "no headline score at all fails");
   });
 
   test("runs lost to infrastructure are left out, not counted short", () => {
     const lost = { infra: { attempts: 3, errors: ["ECONNRESET"], lost: true }, error: "ECONNRESET" };
-    const v = releaseVerdict(at({ c5: 1 }, () => 0.85, (id, rep) => (id === "c5" && rep === 1 ? lost : {})));
-    assert.equal(v.pass, true);
+    const v = releaseVerdict(at({ c5: 1 }, () => 0.85, (id, rep) => (id === "c5" && rep === 1 ? lost : {})), CTX);
+    assert.equal(v.pass, true, v.lines.join("\n"));
     assert.ok(v.lines.includes("NOTE c5: 1 of 5 runs lost to infrastructure, left out"));
     assert.equal(v.cases.find((c) => c.id === "c5")!.verdict, "ok");
   });
 
-  test("npm run evals -- --release-check prints one PASS or FAIL and exits by it", () => {
+  test("npm run evals -- --release-check prints one PASS or FAIL, exits by it, and records the release", () => {
     const dir = mkdtempSync(join(tmpdir(), "release-"));
-    const runCheck = (s: object) => {
+    const cal = join(dir, "calibration.json");
+    writeFileSync(cal, JSON.stringify(CTX.calibration));
+    // A release also needs an empty known-failures list; this checks the rest of the gate.
+    const noKnown = join(dir, "known-failures.json");
+    writeFileSync(noKnown, JSON.stringify({ failures: [] }));
+    const runCheck = (s: Baseline, record?: string) => {
       const f = join(dir, `${Math.random()}.json`);
-      writeFileSync(f, JSON.stringify({ summary: s }));
-      const r = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(LABELS_DIR, "..", "run.ts"), "--release-check", f], { encoding: "utf8" });
-      return { code: r.status, last: r.stdout.trim().split("\n").at(-1) };
+      writeFileSync(f, JSON.stringify({ summary: { ...s, binding: { ...currentBinding(), dirty: false } } }));
+      const r = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(LABELS_DIR, "..", "run.ts"), "--release-check", f, "--calibration", cal, ...(record ? ["--release-record", record] : [])], { encoding: "utf8", env: { ...process.env, SA_KNOWN_FAILURES_FILE: noKnown } });
+      return { code: r.status, last: r.stdout.trim().split("\n").at(-1), out: r.stdout };
     };
-    assert.deepEqual(runCheck(at({ c3: 1 })), { code: 0, last: "RELEASE PASS" });
-    assert.deepEqual(runCheck(at({ c3: 2 })), { code: 1, last: "RELEASE FAIL" });
+    const record = join(dir, "record.json");
+    const pass = runCheck(at({ c3: 1 }), record);
+    assert.deepEqual([pass.code, pass.last], [0, "RELEASE PASS"], pass.out);
+    const rec = JSON.parse(readFileSync(record, "utf8"));
+    assert.equal(rec.verdict, "PASS");
+    assert.equal(rec.binding.commit, currentBinding().commit);
+    assert.deepEqual(runCheck(at({ c3: 2 })).code, 1);
   });
 });

@@ -4,12 +4,12 @@ import { join, relative } from "node:path";
 // Project rule: an environment variable the accelerator defines itself starts with SA_. Names other
 // systems define (the OS, CI, Cursor, package managers, the user's registry tokens) are external.
 const EXTERNAL = new Set([
-  "PATH", "HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "PWD", "USER", "SHELL", "LANG", "TZ", "TERM", "CI", "NODE_ENV", "NODE_OPTIONS",
+  "PATH", "HOME", "USERPROFILE", "NODE_TEST_CONTEXT", "TMPDIR", "TMP", "TEMP", "PWD", "USER", "SHELL", "LANG", "TZ", "TERM", "CI", "NODE_ENV", "NODE_OPTIONS",
   "CURSOR_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STEP_SUMMARY",
-  "NPM_TOKEN", "PIP_INDEX_URL", "DEBIAN_FRONTEND", "DOCKER_HOST",
+  "NPM_TOKEN", "PIP_INDEX_URL", "DEBIAN_FRONTEND", "DOCKER_HOST", "CONTAINER_HOST",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
 ]);
-const EXTERNAL_PREFIX = /^(GIT_|GITHUB_|RUNNER_|CURSOR_|COREPACK_|NPM_CONFIG_|npm_config_|UV_|PIP_|PYTHON|XDG_|LC_|DOCKER_)/;
+const EXTERNAL_PREFIX = /^(GIT_|GITHUB_|RUNNER_|CURSOR_|CLOUD_AGENT_|COREPACK_|NPM_CONFIG_|npm_config_|UV_|PIP_|PYTHON|XDG_|LC_|DOCKER_)/;
 const ENV_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
 
 // Folders that hold other repos' content as test data, not the accelerator's own variables.

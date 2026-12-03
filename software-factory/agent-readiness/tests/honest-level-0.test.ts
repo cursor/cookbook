@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { startArgs } from "../skill/agent-readiness/scripts/lib/container.ts";
+import { attribute } from "../skill/agent-readiness/scripts/lib/attribute.ts";
 import { diagnose } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
 import { buildProfile, discoverLayout } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { environmentLimit } from "../skill/agent-readiness/scripts/lib/replay.ts";
-import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
+import { latestRubricVersion, loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { inventory } from "../skill/agent-readiness/scripts/lib/assets.ts";
 import { instructionItems, notShipped, prodCredential, safetyScan } from "../skill/agent-readiness/scripts/lib/static.ts";
 import type { ContractCommand, Diagnosis } from "../skill/agent-readiness/scripts/lib/types.ts";
@@ -89,6 +90,30 @@ describe("failures from the audit's own environment are blocked, not the repo's"
     assert.equal(environmentLimit(container, cmd("test"), diagnose(apt, false, "test"), []), undefined, "tests that download run with the network off");
   });
 
+  // Maven Central throttling or failing during the java-maven and kotlin-gradle fixtures' installs
+  // scored them Level 0 on CI ("repo rollup 0 !== 2", jobs 139352980058 and 140943302260).
+  test("Maven Central or the Gradle Plugin Portal answering 429 or 5xx is blocked, never the repo's", () => {
+    const jvm = { where: "container" as const, image: "eclipse-temurin:17-jdk", imageSource: "audit" as const };
+    const cases: [string, ContractCommand["kind"], string, string][] = [
+      ["Maven dependency, 429", "install", "[INFO] --- dependency:3.8.1:go-offline (default-cli) @ orders ---\n[ERROR] Failed to execute goal org.apache.maven.plugins:maven-dependency-plugin:3.8.1:go-offline (default-cli) on project orders: org.eclipse.aether.resolution.ArtifactResolutionException: Could not transfer artifact org.junit:junit-bom:pom:5.11.4 from/to central (https://repo.maven.apache.org/maven2): status code: 429, reason phrase: Too Many Requests (429) -> [Help 1]", "HTTP 429 from repo.maven.apache.org"],
+      ["Maven plugin that could not be resolved, 503", "build", "[ERROR] Plugin org.apache.maven.plugins:maven-surefire-plugin:3.5.2 or one of its dependencies could not be resolved:\n[ERROR] \tCould not transfer artifact org.apache.maven.surefire:surefire-junit-platform:jar:3.5.2 from/to central (https://repo.maven.apache.org/maven2): status code: 503, reason phrase: Service Unavailable (503)\n[ERROR] -> [Help 1]", "HTTP 503 from repo.maven.apache.org"],
+      ["Maven 3.8, 502", "install", "[ERROR] Failed to execute goal on project orders: Could not resolve dependencies for project com.example:orders:jar:1.0: Failed to transfer file https://repo.maven.apache.org/maven2/org/junit/junit-bom/5.11.4/junit-bom-5.11.4.pom with status code 502 -> [Help 1]", "HTTP 502 from repo.maven.apache.org"],
+      ["Maven Wrapper download, 429", "install", 'Exception in thread "main" java.io.IOException: Server returned HTTP response code: 429 for URL: https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n\tat java.base/sun.net.www.protocol.http.HttpURLConnection.getInputStream0(HttpURLConnection.java:2014)', "HTTP 429 from repo.maven.apache.org"],
+      ["Gradle dependency, Could not GET 429", "install", "FAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':dependencies'.\n> Could not resolve all files for configuration ':compileClasspath'.\n   > Could not resolve org.jetbrains.kotlin:kotlin-stdlib:2.1.0.\n     Required by:\n         root project :\n      > Could not resolve org.jetbrains.kotlin:kotlin-stdlib:2.1.0.\n         > Could not get resource 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.1.0/kotlin-stdlib-2.1.0.pom'.\n            > Could not GET 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.1.0/kotlin-stdlib-2.1.0.pom'. Received status code 429 from server: Too Many Requests", "an unreachable package registry"],
+      ["Gradle plugin that could not be resolved, Could not GET 503", "build", "FAILURE: Build failed with an exception.\n\n* Where:\nBuild file '/work/build.gradle.kts' line: 1\n\n* What went wrong:\nPlugin [id: 'org.jetbrains.kotlin.jvm', version: '2.1.0'] was not found in any of the following sources:\n\n- Gradle Core Plugins (plugin is not in 'org.gradle' namespace)\n- Included Builds (No included builds contain this plugin)\n- Plugin Repositories (Could not resolve all dependencies for configuration 'detachedConfiguration1'.\n   > Could not resolve org.jetbrains.kotlin.jvm:org.jetbrains.kotlin.jvm.gradle.plugin:2.1.0.\n      > Could not get resource 'https://plugins.gradle.org/m2/org/jetbrains/kotlin/jvm/org.jetbrains.kotlin.jvm.gradle.plugin/2.1.0/org.jetbrains.kotlin.jvm.gradle.plugin-2.1.0.pom'.\n         > Could not GET 'https://plugins.gradle.org/m2/org/jetbrains/kotlin/jvm/org.jetbrains.kotlin.jvm.gradle.plugin/2.1.0/org.jetbrains.kotlin.jvm.gradle.plugin-2.1.0.pom'. Received status code 503 from server: Service Unavailable)", "an unreachable package registry"],
+    ];
+    for (const [name, kind, out, said] of cases) {
+      const dx = diagnose(out, false, kind, 1);
+      assert.equal(dx.cause, "network", name);
+      assert.ok(dx.detail.includes(said), `${name}: ${dx.detail}`);
+      const blocked = environmentLimit(jvm, cmd(kind, "."), dx, []);
+      assert.equal(blocked, `the ${kind} hit ${dx.detail}`, name);
+      assert.equal(attribute({ result: "fail", kind, where: "container", summary: dx.detail, diagnosis: dx, blocked }, "audit")?.verdict, "environment", `${name} is the environment's, not the repo's`);
+    }
+    assert.equal(diagnose("[ERROR] Failed to execute goal on project orders: Could not resolve dependencies for project com.example:orders:jar:1.0: Could not find artifact org.junit:junit-bom:pom:5.99.0 in central (https://repo.maven.apache.org/maven2) -> [Help 1]", false, "install", 1).cause, "unknown", "a version Maven Central doesn't have is the repo's typo");
+    assert.notEqual(diagnose("* What went wrong:\nPlugin [id: 'org.jetbrains.kotlin.jvm', version: '9.9.9'] was not found in any of the following sources:\n\n- Gradle Core Plugins (plugin is not in 'org.gradle' namespace)\n- Plugin Repositories (could not resolve plugin artifact 'org.jetbrains.kotlin.jvm:org.jetbrains.kotlin.jvm.gradle.plugin:9.9.9')\n  Searched in the following repositories:\n    Gradle Central Plugin Repository", false, "build", 1).cause, "network", "a plugin version the portal doesn't have, with no fetch error, is the repo's");
+  });
+
   test("a sibling workspace package the audit didn't build first", () => {
     const pkgs = [{ name: "@fx/core", path: "packages/core" }, { name: "@fx/app", path: "packages/app" }];
     const missing = diagnose("Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/work/node_modules/@fx/core/dist/index.js' imported from /work/packages/app/scripts/build.mjs\n    at finalizeResolution (node:internal)\n  code: 'ERR_MODULE_NOT_FOUND'", false, "build");
@@ -103,9 +128,9 @@ describe("failures from the audit's own environment are blocked, not the repo's"
   });
 
   test("the container gets the host's proxy settings and CA files", () => {
-    const args = startArgs("c", "node:22", "/h", ["NPM_TOKEN"], { HTTPS_PROXY: "http://proxy:3128", NO_PROXY: "localhost", NODE_EXTRA_CA_CERTS: "/etc/corp/ca.pem", SSL_CERT_FILE: "relative.pem", HTTP_PROXY: "" }, (p) => p === "/etc/corp/ca.pem");
+    const args = startArgs("c", "node:22", "/h", null, { HTTPS_PROXY: "http://proxy:3128", NO_PROXY: "localhost", NODE_EXTRA_CA_CERTS: "/etc/corp/ca.pem", SSL_CERT_FILE: "relative.pem", HTTP_PROXY: "" }, (p) => p === "/etc/corp/ca.pem");
     const pairs = args.map((a, i) => `${a} ${args[i + 1]}`);
-    assert.ok(pairs.includes("-e HTTPS_PROXY") && pairs.includes("-e NO_PROXY") && pairs.includes("-e NPM_TOKEN"));
+    assert.ok(pairs.includes("-e HTTPS_PROXY") && pairs.includes("-e NO_PROXY"));
     assert.ok(pairs.includes("-e NODE_EXTRA_CA_CERTS") && pairs.includes("-v /etc/corp/ca.pem:/etc/corp/ca.pem:ro"));
     assert.ok(!args.includes("HTTP_PROXY") && !args.includes("SSL_CERT_FILE"), "unset or relative values aren't passed");
   });
@@ -136,7 +161,7 @@ describe("stacks the audit doesn't support yet", () => {
     const comps = layout(tree(files), files).components;
     assert.deepEqual(comps.map((c) => [c.id, c.path, c.assessed, c.notAssessedReason]), [
       ["saleor", ".", false, "it goes with the Python app at the root, which isn't supported yet, so it isn't assessed on its own"],
-      ["saleor-python", ".", false, "a Python app next to a root package.json isn't supported yet: the audit runs one image per repo, and it picks Node's"],
+      ["saleor-python", ".", false, "a Python app next to a root package.json isn't supported yet: the app and the root package share the root folder, which the audit installs once, with Node's package manager"],
     ]);
     const withTests = { ...files, "package.json": "{\"name\":\"web\",\"scripts\":{\"test\":\"node --test\"}}" };
     assert.equal(layout(tree(withTests), withTests).components[0].notAssessedReason, undefined, "a root package with its own tests is still assessed");
@@ -250,10 +275,17 @@ describe("real-repo gate fixes", () => {
     for (const f of ["integration-tests/a.ts", "packages/x/e2e-tests/b.ts", "src/test-utils/c.ts", "src/testing/d.ts", "lib/thing_spec.rb"]) assert.equal(notShipped(f), "test", f);
   });
 
-  test("Saleor and Laravel: the root package says it wasn't assessed and why, never that it has no tests", () => {
-    const files = { "package.json": "{\"scripts\":{\"build\":\"vite build\"}}", "composer.json": "{\"name\":\"laravel/laravel\"}", "app/User.php": "" };
+  test("Saleor: the root package says it wasn't assessed and why, never that it has no tests", () => {
+    const files = { "package.json": "{\"scripts\":{\"build\":\"vite build\"}}", "pyproject.toml": "[project]\nname = \"saleor\"\n", "saleor/app.py": "" };
     const [root] = layout(tree(files), files).components;
-    assert.equal(root.notAssessedReason, "it goes with the PHP app at the root, which isn't supported yet, so it isn't assessed on its own");
+    assert.equal(root.notAssessedReason, "it goes with the Python app at the root, which isn't supported yet, so it isn't assessed on its own");
     assert.doesNotMatch(root.notAssessedReason!, /no tests/);
+  });
+
+  test("Laravel: the root package is assessed on its own next to a scored PHP app", () => {
+    const files = { "package.json": "{\"scripts\":{\"build\":\"vite build\"}}", "composer.json": "{\"name\":\"laravel/laravel\"}", "app/User.php": "" };
+    const dir = tree(files);
+    const comps = buildProfile(dir, dir, loadRubric(latestRubricVersion())).components.map((c) => [c.id, c.language, c.assessed, c.notAssessedReason ?? null]);
+    assert.deepEqual(comps, [["root", "js", true, null], ["laravel", "php", true, null]]);
   });
 });

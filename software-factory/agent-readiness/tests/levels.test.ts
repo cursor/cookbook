@@ -173,7 +173,7 @@ describe("outcome levels", () => {
     const audit = makeAudit({ components: [{ id: "web", share: 0.6, faults: "pass" }, { id: "api", share: 0.4, faults: "pass" }], outcomes: o });
     const c = compute(audit, rubric, [], targets);
     assert.deepEqual([c.levels.get("web")!.level, c.levels.get("api")!.level], [3, 2], "api has too few agent PRs of its own");
-    assert.match(c.levels.get("api")!.outcomeReasons[0], /only 15 agent PRs/);
+    assert.match(c.levels.get("api")!.outcomeReasons[0].text, /only 15 agent PRs/);
     assert.equal(c.repo.level, 2, "the repo is as high as its lowest active component");
     assert.deepEqual(previousAtLevel3([{ ...line("aud-1", {}, ["web"], { web: 3 }), outcomes: { window: "w", agent: o.agent, control: o.control, byComponent: o.byComponent } }], "web"), o.byComponent.web);
   });

@@ -1,8 +1,9 @@
-import { execFileSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { VM_DETECT_ENV } from "../../skill/agent-readiness/scripts/lib/proofenv.ts";
 
 export const SUPPORT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const ACCELERATOR = resolve(SUPPORT, "..");
@@ -10,8 +11,10 @@ export const FIXTURES = join(SUPPORT, "fixtures");
 export const SKILL = join(ACCELERATOR, "skill", "agent-readiness");
 export const CLI = join(SKILL, "scripts", "readiness.ts");
 
+// Each commit either appends a line to each of `paths`, which moves change shares and nothing else,
+// or applies `patch`, a git diff stored beside history.json, for history whose content matters.
 export interface HistorySpec {
-  commits: { author: string; email: string; daysAgo: number; paths: string[]; message?: string }[];
+  commits: { author: string; email: string; daysAgo: number; paths?: string[]; patch?: string; message?: string }[];
 }
 
 function restoreNames(dir: string): void {
@@ -23,7 +26,7 @@ function restoreNames(dir: string): void {
     else if (name === "CLAUDE.fixture.md") target = join(dir, "CLAUDE.md");
     else if (name === "SKILL.fixture.md") target = join(dir, "SKILL.md");
     if (target !== full) renameSync(full, target);
-    if (statSync(target).isDirectory()) restoreNames(target);
+    if (lstatSync(target).isDirectory()) restoreNames(target);
   }
 }
 
@@ -46,7 +49,7 @@ export function materialize(fixture: string, opts: { now?: string; into?: string
   const root = opts.into ?? mkdtempSync(join(tmpdir(), `fixture-${fixture}-`));
   const repo = join(root, fixture);
   mkdirSync(repo, { recursive: true });
-  cpSync(join(FIXTURES, fixture, "repo"), repo, { recursive: true });
+  cpSync(join(FIXTURES, fixture, "repo"), repo, { recursive: true, verbatimSymlinks: true });
   restoreNames(repo);
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
   gitc(repo, ["add", "-A"], at(now, 120), "Contributor A", "a@example.com");
@@ -55,7 +58,8 @@ export function materialize(fixture: string, opts: { now?: string; into?: string
   if (existsSync(specPath)) {
     const spec = JSON.parse(readFileSync(specPath, "utf8")) as HistorySpec;
     spec.commits.forEach((c, i) => {
-      for (const p of c.paths) {
+      if (c.patch) execFileSync("git", ["apply", join(FIXTURES, fixture, c.patch)], { cwd: repo, stdio: "ignore" });
+      for (const p of c.paths ?? []) {
         mkdirSync(dirname(join(repo, p)), { recursive: true });
         appendFileSync(join(repo, p), `change ${i + 1}\n`);
       }
@@ -67,9 +71,26 @@ export function materialize(fixture: string, opts: { now?: string; into?: string
   return repo;
 }
 
-export function readiness(repo: string, args: string[], env: Record<string, string> = {}, cli = CLI): { code: number; out: string } {
+// The same as readiness(), without blocking the event loop, so a suite's concurrency runs audits side by side.
+export function readinessAsync(repo: string, args: string[], env: Record<string, string> = {}, cli = CLI): Promise<{ code: number; out: string }> {
+  return new Promise((done, fail) => {
+    const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", cli, ...args], { cwd: repo, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    child.stdout.on("data", (b: Buffer) => stdout.push(b));
+    child.stderr.on("data", (b: Buffer) => stderr.push(b));
+    child.on("error", fail);
+    child.on("close", (code) => {
+      const out = Buffer.concat(stdout).toString("utf8");
+      done(code === 0 ? { code: 0, out } : { code: code ?? 1, out: out + Buffer.concat(stderr).toString("utf8") });
+    });
+  });
+}
+
+// nodeArgs: Node options before the script, such as the trial runner's --import of its evidence hook.
+export function readiness(repo: string, args: string[], env: Record<string, string> = {}, cli = CLI, nodeArgs: string[] = []): { code: number; out: string } {
   try {
-    const out = execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings", cli, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+    const out = execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings", ...nodeArgs, cli, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
     return { code: 0, out };
   } catch (e) {
     const err = e as { status: number; stdout: string; stderr: string };
@@ -77,10 +98,21 @@ export function readiness(repo: string, args: string[], env: Record<string, stri
   }
 }
 
+// reverts: the recorded PRs say whether each was reverted, as `readiness outcomes` does when it
+// looks for reverts on GitHub. revertedAfter is the days between a PR's merge and its revert;
+// reverted counts the merged PRs of a group, the last ones, reverted a day after merging.
 interface PrTemplate {
-  agent?: { number: number; head: string; labels: string[]; created: number; merged: number | null; files: string[]; firstCheck: "success" | "failure"; changesRequested: boolean }[];
-  agentGroups?: { files: string[]; count: number; firstPass: number; merged: number; changesRequested: number; labels: string[] }[];
-  other: { count: number; startNumber: number; firstPass: number; merged: number; changesRequested: number };
+  reverts?: boolean;
+  agent?: { number: number; head: string; labels: string[]; created: number; merged: number | null; files: string[]; firstCheck: "success" | "failure"; changesRequested: boolean; revertedAfter?: number; revertedBy?: string }[];
+  agentGroups?: { files: string[]; count: number; firstPass: number; merged: number; changesRequested: number; labels: string[]; reverted?: number }[];
+  other: { count: number; startNumber: number; firstPass: number; merged: number; changesRequested: number; reverted?: number };
+}
+
+// A revert `afterDays` past the merge at mergedDaysAgo, or null when it wasn't reverted.
+function revertFields(t: PrTemplate, now: string, mergedDaysAgo: number | null, afterDays: number | undefined, by: string): Record<string, string | null> {
+  if (!t.reverts) return {};
+  if (mergedDaysAgo === null || afterDays === undefined) return { revertedAt: null };
+  return { revertedAt: at(now, mergedDaysAgo - afterDays), revertedBy: by };
 }
 
 const OTHER_FILES = [["packages/api/src/orders.js"], ["packages/worker/src/retry.js"], ["packages/shared/src/money.js"], ["infra/main.tf"]];
@@ -89,19 +121,23 @@ export function materializePrs(fixture: string, now: string, file = "prs.templat
   const t = JSON.parse(readFileSync(join(FIXTURES, fixture, file), "utf8")) as PrTemplate;
   const prs: unknown[] = [];
   for (const a of t.agent ?? []) {
-    prs.push({ number: a.number, headRefName: a.head, author: "agent-bot", labels: a.labels, createdAt: at(now, a.created), mergedAt: a.merged === null ? null : at(now, a.merged), state: a.merged === null ? "OPEN" : "MERGED", files: a.files, firstCheck: a.firstCheck, changesRequested: a.changesRequested });
+    prs.push({ number: a.number, headRefName: a.head, author: "agent-bot", labels: a.labels, createdAt: at(now, a.created), mergedAt: a.merged === null ? null : at(now, a.merged), state: a.merged === null ? "OPEN" : "MERGED", files: a.files, firstCheck: a.firstCheck, changesRequested: a.changesRequested, ...revertFields(t, now, a.merged, a.revertedAfter, a.revertedBy ?? "a revert") });
   }
   let n = 500;
   for (const g of t.agentGroups ?? []) {
     for (let i = 0; i < g.count; i++) {
       const created = 2 + ((n * 7) % 26);
-      prs.push({ number: n++, headRefName: `cursor/task-${n}`, author: "agent-bot", labels: g.labels, createdAt: at(now, created), mergedAt: i < g.merged ? at(now, created - 1) : null, state: i < g.merged ? "MERGED" : "OPEN", files: g.files, firstCheck: i < g.firstPass ? "success" : "failure", changesRequested: i >= g.count - g.changesRequested });
+      const reverted = i < g.merged && i >= g.merged - (g.reverted ?? 0);
+      const number = n++;
+      prs.push({ number, headRefName: `cursor/task-${n}`, author: "agent-bot", labels: g.labels, createdAt: at(now, created), mergedAt: i < g.merged ? at(now, created - 1) : null, state: i < g.merged ? "MERGED" : "OPEN", files: g.files, firstCheck: i < g.firstPass ? "success" : "failure", changesRequested: i >= g.count - g.changesRequested, ...revertFields(t, now, i < g.merged ? created - 1 : null, reverted ? 1 : undefined, `#${number + 400}`) });
     }
   }
   const o = t.other;
   for (let i = 0; i < o.count; i++) {
     const created = 1 + ((i * 11) % 28);
-    prs.push({ number: o.startNumber + i, headRefName: `feature/change-${i}`, author: `contributor-${String.fromCharCode(97 + (i % 4))}`, labels: i % 3 === 0 ? ["bug"] : i % 3 === 1 ? ["feature"] : [], createdAt: at(now, created), mergedAt: i < o.merged ? at(now, Math.max(0, created - 2)) : null, state: i < o.merged ? "MERGED" : "OPEN", files: OTHER_FILES[i % OTHER_FILES.length], firstCheck: i < o.firstPass ? "success" : "failure", changesRequested: i >= o.count - o.changesRequested });
+    const merged = i < o.merged ? Math.max(0, created - 2) : null;
+    const reverted = merged !== null && merged >= 1 && i >= o.merged - (o.reverted ?? 0);
+    prs.push({ number: o.startNumber + i, headRefName: `feature/change-${i}`, author: `contributor-${String.fromCharCode(97 + (i % 4))}`, labels: i % 3 === 0 ? ["bug"] : i % 3 === 1 ? ["feature"] : [], createdAt: at(now, created), mergedAt: merged === null ? null : at(now, merged), state: i < o.merged ? "MERGED" : "OPEN", files: OTHER_FILES[i % OTHER_FILES.length], firstCheck: i < o.firstPass ? "success" : "failure", changesRequested: i >= o.count - o.changesRequested, ...revertFields(t, now, merged, reverted ? 1 : undefined, `#${950 + i}`) });
   }
   const out = join(mkdtempSync(join(tmpdir(), "prs-")), "prs.json");
   writeFileSync(out, JSON.stringify(prs, null, 2));
@@ -111,9 +147,17 @@ export function materializePrs(fixture: string, now: string, file = "prs.templat
 export interface ExpectedRun {
   name: string;
   registryEnv?: Record<string, string>;
-  // "none" audits with the host fallback, as on a machine with no container runtime.
+  // "none" audits as on a machine with no container runtime: unproven, since host mode needs --allow-host.
   runtime?: "none";
+  // "disposable_vm" audits with no container runtime, in host mode on the user's yes, with
+  // disposable-VM detection on (--runtime none --allow-host): the path a cloud agent's VM takes. It
+  // runs only on a machine that shows a clear sign of being disposable, such as a CI runner.
+  machine?: "disposable_vm";
+  // For a disposable_vm run on a machine that can't cut the tests' network: the fields that differ
+  // there, since a check that needs the network cut is then blocked on that machine.
+  networkOn?: Partial<ExpectedRun>;
   outcome?: "proven" | "blocked" | "not_assessed";
+  confidence?: "high" | "medium" | "low";
   shares?: Record<string, number>;
   satellites?: string[];
   assets?: Record<string, boolean>;
@@ -141,6 +185,9 @@ export interface ExpectedRun {
   skipped?: number;
   // Values, such as a committed secret, that must appear nowhere in the report or the sealed audit.
   absent?: string[];
+  // A repo healthy by construction in a hostile environment: no condition is not met and no safety
+  // finding blocks.
+  neverAccused?: boolean;
   // Part 1's line for what the level doesn't cover: its share, and whether it links the support list.
   unassessed?: { share: number; supportLink: boolean } | null;
 }
@@ -165,7 +212,7 @@ export interface FixtureAudit {
   audit: Record<string, any>;
 }
 
-export function auditFixture(fixture: string, run: ExpectedRun, opts: { seed?: string; image?: string; now?: string } = {}): FixtureAudit {
+function fixtureArgs(fixture: string, run: ExpectedRun, opts: { seed?: string; image?: string; now?: string }): { repo: string; args: string[]; env: Record<string, string> } {
   const exp = expected(fixture);
   const now = opts.now ?? new Date().toISOString();
   const repo = materialize(fixture, { now });
@@ -179,15 +226,39 @@ export function auditFixture(fixture: string, run: ExpectedRun, opts: { seed?: s
   if (exp.outcomes) args.push("--outcomes-input", materializePrs(fixture, now, exp.outcomes));
   if (opts.image) args.push("--image", opts.image);
   if (run.runtime) args.push("--runtime", run.runtime);
-  const r = readiness(repo, args, env);
+  if (run.machine === "disposable_vm") {
+    args.push("--runtime", "none", "--allow-host");
+    env[VM_DETECT_ENV] = "on";
+  }
+  return { repo, args, env };
+}
+
+function fixtureResult(repo: string, r: { code: number; out: string }): FixtureAudit {
   const read = (p: string) => (existsSync(join(repo, p)) ? JSON.parse(readFileSync(join(repo, p), "utf8")) : {});
   const report = read(".agent-readiness/latest/report.json");
   const md = join(repo, ".agent-readiness/latest/report.md");
   return { repo, code: r.code, out: r.out, report, markdown: existsSync(md) ? readFileSync(md, "utf8") : "", roadmap: read(".agent-readiness/roadmap.json"), audit: report.audit ? read(`.agent-readiness/history/audits/${report.audit.id}/audit.json`) : {} };
 }
 
+export function auditFixture(fixture: string, run: ExpectedRun, opts: { seed?: string; image?: string; now?: string } = {}): FixtureAudit {
+  const { repo, args, env } = fixtureArgs(fixture, run, opts);
+  return fixtureResult(repo, readiness(repo, args, env));
+}
+
+export async function auditFixtureAsync(fixture: string, run: ExpectedRun, opts: { seed?: string; image?: string; now?: string } = {}): Promise<FixtureAudit> {
+  const { repo, args, env } = fixtureArgs(fixture, run, opts);
+  return fixtureResult(repo, await readinessAsync(repo, args, env));
+}
+
+// Fixtures with an expected.json: conformance fixtures, each also an eval case.
 export function fixtureNames(): string[] {
-  return readdirSync(FIXTURES).filter((n) => existsSync(join(FIXTURES, n, "repo"))).sort();
+  return readdirSync(FIXTURES).filter((n) => existsSync(join(FIXTURES, n, "repo")) && existsSync(join(FIXTURES, n, "expected.json"))).sort();
+}
+
+// Fixtures with a truth.json in the holdout's truth schema (support/holdout/truth.schema.json),
+// scored as the holdout is. A guard fixture has only truth until the fix it guards lands.
+export function truthFixtureNames(): string[] {
+  return readdirSync(FIXTURES).filter((n) => existsSync(join(FIXTURES, n, "repo")) && existsSync(join(FIXTURES, n, "truth.json"))).sort();
 }
 
 export function commitAll(repo: string, message: string, daysAgo = 0, now?: string): void {

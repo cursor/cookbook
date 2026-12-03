@@ -1,30 +1,19 @@
-import { readdirSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { LANGUAGES, ecosystemOf, languageOf as languageFile, languageOfStack, lockfileNames, manifestRules, rootAppRules, sourceRules } from "./languages/index.ts";
+import type { LanguageDef } from "./languages/language.ts";
+import { NODE_LOCKFILES, readPackageJson, yarnBerry, yarnPath, yarnPinned } from "./languages/node.ts";
+import { PY_LOCKFILES, UV_WORKSPACE, pyproject, uvWorkspaceMembers } from "./languages/python.ts";
 import type { Rubric } from "./rubric.ts";
 import { STACKS, notSupportedReason, stack, supported } from "./support.ts";
-import type { Component, Language, PackageManager, Profile } from "./types.ts";
-import { addDays, containedPath, exists, git, listFiles, readJson, readText, today } from "./util.ts";
+import type { Component, Language, PackageManager, Profile, Unit } from "./types.ts";
+import { capCutReason } from "./scope.ts";
+import { MAX_FILES, containedPath, exists, listFilesScoped, ownSkillPath, readJson, readText, workspaceDirs } from "./util.ts";
+import { OUTPUT_SEGMENT, SKIP_SEGMENT, inventory, namesByDir, pythonManifest, skipSegment } from "./discover/inventory.ts";
+import { assignShares, changeCounts, shareUnder } from "./discover/ownership.ts";
+import type { ChangeCounts } from "./discover/ownership.ts";
+import { ownTestFiles } from "./plan/test-files.ts";
 
-interface PackageJson {
-  name?: string;
-  scripts?: Record<string, string>;
-  workspaces?: string[] | { packages?: string[] };
-  engines?: Record<string, string>;
-  packageManager?: string;
-  devDependencies?: Record<string, string>;
-  dependencies?: Record<string, string>;
-  volta?: Record<string, string>;
-}
-
-export function readPackageJson(dir: string): PackageJson | null {
-  const p = join(dir, "package.json");
-  if (!exists(p)) return null;
-  try {
-    return readJson<PackageJson>(p);
-  } catch {
-    return null;
-  }
-}
+export { pyproject, readPackageJson, uvWorkspaceMembers, yarnBerry };
 
 export function detectPackageManager(tree: string): PackageManager | null {
   if (exists(join(tree, "bun.lock")) || exists(join(tree, "bun.lockb"))) return "bun";
@@ -42,52 +31,6 @@ export function detectPackageManager(tree: string): PackageManager | null {
   if (exists(join(tree, "poetry.lock")) || /^\[tool\.poetry\]/m.test(pyproject(tree))) return "poetry";
   if (exists(join(tree, "pyproject.toml")) || exists(join(tree, "requirements.txt")) || exists(join(tree, "setup.py"))) return "pip";
   return null;
-}
-
-export function pyproject(dir: string): string {
-  return exists(join(dir, "pyproject.toml")) ? readText(join(dir, "pyproject.toml")) : "";
-}
-
-const UV_WORKSPACE = /^\[tool\.uv\.workspace\]/m;
-
-// The folders a root pyproject.toml's [tool.uv.workspace] lists, less its excludes, each with its
-// own pyproject.toml. They share the root's uv.lock and .venv.
-export function uvWorkspaceMembers(tree: string): string[] {
-  const section = pyproject(tree).match(/^\[tool\.uv\.workspace\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1];
-  if (section === undefined) return [];
-  const list = (key: string) => [...(section.match(new RegExp(`^${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`, "m"))?.[1] ?? "").matchAll(/["']([^"']+)["']/g)].map((m) => m[1]);
-  const excluded = new Set(list("exclude").flatMap((p) => expandPattern(tree, p)));
-  return [...new Set(list("members").flatMap((p) => expandPattern(tree, p)))].filter((d) => d !== "." && !excluded.has(d) && exists(join(tree, d, "pyproject.toml"))).sort();
-}
-
-// The folders whose package.json or .yarnrc.yml decide a component's Yarn: its own, then the root's.
-function yarnDirs(dir: string): string[] {
-  return dir === "." ? ["."] : [dir, "."];
-}
-
-function yarnPath(tree: string, dir: string): string | null {
-  for (const d of yarnDirs(dir)) {
-    const f = join(tree, d, ".yarnrc.yml");
-    const path = exists(f) ? readText(f).match(/^yarnPath:\s*["']?([^"'\s#]+)/m)?.[1] : undefined;
-    if (path) return d === "." ? ".yarnrc.yml" : `${d}/.yarnrc.yml`;
-  }
-  return null;
-}
-
-// Yarn 2 and later: a packageManager pin of yarn@2 or above, a .yarnrc.yml, or a Berry lockfile.
-export function yarnBerry(tree: string, dir: string): boolean {
-  for (const d of yarnDirs(dir)) {
-    const major = Number(readPackageJson(join(tree, d))?.packageManager?.match(/^yarn@(\d+)/)?.[1] ?? 0);
-    if (major >= 2 || exists(join(tree, d, ".yarnrc.yml"))) return true;
-    if (exists(join(tree, d, "yarn.lock")) && /^__metadata:/m.test(readText(join(tree, d, "yarn.lock")))) return true;
-  }
-  return false;
-}
-
-// Corepack runs the Yarn a packageManager pin names, and Yarn 1 hands over to a yarnPath release.
-// With neither, Corepack would run Yarn 1 against a Berry project.
-function yarnPinned(tree: string, dir: string): boolean {
-  return yarnDirs(dir).some((d) => /^yarn@/.test(readPackageJson(join(tree, d))?.packageManager ?? "")) || yarnPath(tree, dir) !== null;
 }
 
 const PACKAGE_STACKS = ["npm", "npm-workspaces", "pnpm", "yarn", "yarn-berry", "yarn-berry-unpinned", "bun", "pip", "uv", "uv-workspace", "poetry"] as const;
@@ -110,6 +53,15 @@ function workspacePatterns(tree: string): string[] {
   const pkg = readPackageJson(tree);
   const ws = pkg?.workspaces;
   const fromPkg = Array.isArray(ws) ? ws : ws?.packages ?? [];
+  // A Lerna monorepo with no workspaces field lists its packages in lerna.json, packages/* by default.
+  if (!fromPkg.length && pkg && !exists(join(tree, "pnpm-workspace.yaml")) && exists(join(tree, "lerna.json"))) {
+    try {
+      const lerna = readJson<{ packages?: string[] }>(join(tree, "lerna.json"));
+      return Array.isArray(lerna.packages) && lerna.packages.length ? lerna.packages : ["packages/*"];
+    } catch {
+      return ["packages/*"];
+    }
+  }
   const pnpmFile = join(tree, "pnpm-workspace.yaml");
   const fromPnpm: string[] = [];
   if (exists(pnpmFile)) {
@@ -120,26 +72,14 @@ function workspacePatterns(tree: string): string[] {
         continue;
       }
       if (inPackages) {
-        const m = line.match(/^\s*-\s*['"]?([^'"#]+?)['"]?\s*$/);
-        if (m) fromPnpm.push(m[1]);
+        const m = line.match(/^\s*-\s*(?:'([^']+)'|"([^"]+)"|([^#\s][^#]*?))\s*(?:#.*)?$/);
+        const entry = m?.[1] ?? m?.[2] ?? m?.[3]?.trim();
+        if (entry) fromPnpm.push(entry);
         else if (/^\S/.test(line)) inPackages = false;
       }
     }
   }
-  return [...fromPkg, ...fromPnpm].filter((p) => !p.startsWith("!"));
-}
-
-function expandPattern(tree: string, pattern: string): string[] {
-  const clean = pattern.replace(/\/+$/, "");
-  if (clean.endsWith("/*") || clean.endsWith("/**")) {
-    const base = clean.replace(/\/\*\*?$/, "");
-    const dir = join(tree, base);
-    if (!exists(dir)) return [];
-    return readdirSync(dir)
-      .filter((n) => statSync(join(dir, n)).isDirectory())
-      .map((n) => `${base}/${n}`);
-  }
-  return exists(join(tree, clean)) ? [clean] : [];
+  return [...fromPkg, ...fromPnpm];
 }
 
 function languageOf(tree: string, path: string, files: string[]): Language {
@@ -151,76 +91,138 @@ function languageOf(tree: string, path: string, files: string[]): Language {
 }
 
 // Source with no manifest, listed by the top-level folder that holds it.
-const UNSUPPORTED: { ext: RegExp; stack: string }[] = [
-  { ext: /\.tf$/, stack: "terraform" },
-  { ext: /\.go$/, stack: "go" },
-  { ext: /\.rs$/, stack: "rust" },
-  { ext: /\.(java|kt|scala)$/, stack: "jvm" },
-  { ext: /\.(cs|fs)$/, stack: "dotnet" },
-  { ext: /\.rb$/, stack: "ruby" },
-  { ext: /\.php$/, stack: "php" },
-  { ext: /\.swift$/, stack: "swift" },
-  { ext: /\.dart$/, stack: "dart" },
-];
+const UNSUPPORTED = sourceRules();
 
 function sanitizeId(name: string): string {
   return name.replace(/^@[^/]+\//, "").replace(/[^A-Za-z0-9._-]/g, "-") || "root";
 }
 
-const NODE_LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
-const PY_LOCKFILES = ["uv.lock", "poetry.lock", "Pipfile.lock", "pdm.lock"];
-const LOCKFILES = [...NODE_LOCKFILES, ...PY_LOCKFILES, "packages.lock.json", "Cargo.lock", "go.sum", "Gemfile.lock", "composer.lock", "gradle.lockfile", "mix.lock", "pubspec.lock", "Podfile.lock", ".terraform.lock.hcl", "Package.resolved"];
-const SKIP_SEGMENT = /^(\..+|node_modules|fixtures?|__fixtures__|testdata|vendor|dist|build|bin|obj|target)$/;
+// Every language file's lockfile names, so a component reports the one it has.
+const LOCKFILES = lockfileNames();
+// Pods/ and Carthage/ hold an Xcode app's vendored dependencies, often committed, and DerivedData/ its build output.
+const VENDORED = /^(Pods|Carthage|DerivedData)$/;
+// An Xcode project or workspace is a folder of its own files; the scan sees it as one name, and
+// the file git tracks inside it is the manifest.
+const XCODE_BUNDLE = /\.(xcodeproj|xcworkspace)$/;
+const XCODE_MANIFEST: Record<string, string> = { xcodeproj: "project.pbxproj", xcworkspace: "contents.xcworkspacedata" };
 
-// A solution file comes first so it groups the projects under it into one component. A folder of
-// .tf files is a Terraform module, so a root module and nested root modules are found at any depth.
-const UNSUPPORTED_MANIFESTS: { match: RegExp; stack: string }[] = [
-  { match: /\.sln$/, stack: "dotnet" },
-  { match: /\.(csproj|fsproj|vbproj)$/, stack: "dotnet" },
-  { match: /^go\.mod$/, stack: "go" },
-  { match: /^Cargo\.toml$/, stack: "rust" },
-  { match: /^(pom\.xml|build\.gradle(\.kts)?)$/, stack: "jvm" },
-  { match: /^Gemfile$/, stack: "ruby" },
-  { match: /^composer\.json$/, stack: "php" },
-  { match: /^Package\.swift$/, stack: "swift" },
-  { match: /^pubspec\.yaml$/, stack: "dart" },
-  { match: /\.tf$/, stack: "terraform" },
-];
+// Manifests of every language file, by rank: a solution file claims its folder before a project
+// file does, and a folder of .tf files is a Terraform module at any depth.
+const UNSUPPORTED_MANIFESTS = manifestRules();
 
 interface FoundManifest {
   dir: string;
   kind: "js" | "py" | "other";
   manifest: string;
   stack?: string;
+  language?: LanguageDef;
 }
 
 const within = (dir: string, parent: string) => parent === "." || dir === parent || dir.startsWith(parent + "/");
 
-// Folders that usually hold tests, samples or tooling next to the product. A manifest there is a
-// satellite: it becomes a component only when the repo has nothing else to assess.
-const SATELLITE_SEGMENT = /^(tests?|__tests__|specs?|e2e|samples?|examples?|demos?|bench|benchmarks?|plugins?|utils?|configs?|tooling)$/;
-const EXAMPLE_SEGMENT = /^(samples?|examples?|demos?|bench|benchmarks?)$/;
+// A folder a component already holds, with the kind of manifest it has.
+interface Claim {
+  path: string;
+  kind: "js" | "py" | "other";
+}
+
+const claimKind = (c: { language?: Language; manifest?: string | null }): Claim["kind"] => (c.manifest?.endsWith("package.json") ? "js" : c.language === "py" ? "py" : "other");
+const deepestFound = (xs: FoundManifest[], dir: string) => xs.filter((x) => within(dir, x.dir)).sort((a, b) => b.dir.length - a.dir.length)[0];
+
+// Folders that hold tests, samples, benchmarks or repo tooling rather than the product. A manifest
+// there stays a satellite regardless of change share, and becomes a component only when the repo
+// has nothing else to assess.
+const UNAMBIGUOUS_SATELLITE_SEGMENT = /^(tests?|__tests__|specs?|e2e|samples?|examples?|demos?|bench|benches|benchmarks?|tooling|dev|scripts|fuzz|build-logic|buildSrc)$/i;
+// Folder names that are usually satellites, unless the folder holds enough of the repo's changes
+// that it is the product (such as a plugins/ folder holding most of the work).
+const AMBIGUOUS_SATELLITE_SEGMENT = /^(plugins?|utils?|configs?)$/i;
+const SATELLITE_SEGMENT = /^(tests?|__tests__|specs?|e2e|samples?|examples?|demos?|bench|benches|benchmarks?|plugins?|utils?|configs?|tooling|dev|scripts|fuzz|build-logic|buildSrc)$/i;
+const EXAMPLE_SEGMENT = /^(samples?|examples?|demos?|bench|benches|benchmarks?)$/i;
+const TOOLS_SEGMENT = /^tools$/i;
+const SATELLITE_SUFFIX = /(?:[-._])(examples?|samples?|demos?|benchmarks?|benches)$/i;
 // Packaging and mobile platform folders, such as a Homebrew formula next to a Rust CLI or the
 // android/ shell of a Flutter app, hold another toolchain's files without being another product.
 const PACKAGING_SEGMENT = /^(HomebrewFormula|Formula|pkg|packaging|android|ios|debian|rpm|snap)$/;
+const MOBILE_SEGMENT = /^(android|ios)$/;
+
+// An android/ or ios/ folder is a cross-platform app's shell only when the folder holding it is a
+// React Native, Capacitor or Flutter project; next to anything else it is a native app of its own.
+function packagingSegment(tree: string, dir: string): string | undefined {
+  const parts = dir.split("/");
+  const i = parts.findIndex((s) => PACKAGING_SEGMENT.test(s));
+  if (i < 0) return undefined;
+  if (!MOBILE_SEGMENT.test(parts[i])) return parts[i];
+  const parent = parts.slice(0, i).join("/") || ".";
+  return exists(join(tree, parent, "package.json")) || exists(join(tree, parent, "pubspec.yaml")) ? parts[i] : undefined;
+}
 const CONFIG_PACKAGE = /^(@[^/]+\/)?((eslint|prettier|stylelint|babel|jest|vitest|tsconfig|typescript)-config(-[\w.-]+)?|eslint-config|tsconfig|config)$/;
+
+// A documentation or website folder next to the product is a docs build, not a product component.
+const DOCS_SEGMENT = /^(docs?|documentation|website)$/i;
 
 const SATELLITE_HOLDS = "tests, samples or tooling";
 const PACKAGING_HOLDS = "packaging or a mobile platform shell";
 
-function satelliteReason(tree: string, m: FoundManifest): string | null {
-  const segment = m.dir.split("/").find((s) => SATELLITE_SEGMENT.test(s));
-  if (segment) return `it sits under ${segment}/, which usually holds ${SATELLITE_HOLDS} rather than the product`;
-  const packaging = m.kind === "other" ? m.dir.split("/").find((s) => PACKAGING_SEGMENT.test(s)) : undefined;
-  if (packaging) return `it sits under ${packaging}/, which usually holds ${PACKAGING_HOLDS} rather than the product`;
+const hasTestScript = (scripts: Record<string, string> | undefined) => Boolean(scripts?.test && !/no test specified/.test(scripts.test));
+
+// A folder-name hint that the project is a satellite, and the folder the hint names, whose share of
+// changes decides whether an ambiguous hint holds.
+interface Hint {
+  reason: string;
+  folder: string;
+  overridable: boolean;
+}
+
+interface HintContext extends LayoutOptions {
+  hasRoot?: boolean;
+  files?: string[];
+}
+
+function satelliteHint(tree: string, m: FoundManifest, ctx: HintContext = {}): Hint | null {
+  const parts = m.dir.split("/");
+  const upTo = (s: string) => parts.slice(0, parts.indexOf(s) + 1).join("/");
+  const unambiguous = parts.find((s) => UNAMBIGUOUS_SATELLITE_SEGMENT.test(s));
+  if (unambiguous) return { reason: `it sits under ${unambiguous}/, which usually holds ${SATELLITE_HOLDS} rather than the product`, folder: upTo(unambiguous), overridable: false };
+  const ambiguous = parts.find((s) => AMBIGUOUS_SATELLITE_SEGMENT.test(s));
+  if (ambiguous) return { reason: `it sits under ${ambiguous}/, which usually holds ${SATELLITE_HOLDS} rather than the product`, folder: upTo(ambiguous), overridable: true };
+  const toolsSeg = parts.find((s) => TOOLS_SEGMENT.test(s));
+  if (toolsSeg && (ctx.hasRoot || (m.kind === "js" && !hasTestScript(readPackageJson(join(tree, m.dir))?.scripts)))) {
+    return { reason: `it sits under ${toolsSeg}/, which usually holds ${SATELLITE_HOLDS} rather than the product`, folder: upTo(toolsSeg), overridable: false };
+  }
+  const docs = parts.find((s) => DOCS_SEGMENT.test(s));
+  if (docs) return { reason: `it sits under ${docs}/, which usually holds the documentation build rather than the product`, folder: upTo(docs), overridable: false };
+  const last = parts[parts.length - 1];
+  if (last && SATELLITE_SUFFIX.test(last)) return { reason: `${last} looks like a sample, demo or benchmark rather than the product`, folder: m.dir, overridable: false };
+  const packaging = m.kind === "other" ? packagingSegment(tree, m.dir) : undefined;
+  if (packaging) return { reason: `it sits under ${packaging}/, which usually holds ${PACKAGING_HOLDS} rather than the product`, folder: upTo(packaging), overridable: false };
   const name = m.kind === "js" ? readPackageJson(join(tree, m.dir))?.name : undefined;
-  if (name && CONFIG_PACKAGE.test(name)) return `${name} is a shared config package, not a product`;
+  if (name && CONFIG_PACKAGE.test(name)) return { reason: `${name} is a shared config package, not a product`, folder: m.dir, overridable: false };
+  if (m.kind === "js" && ctx.files) {
+    const tools = toolingOnlyPackage(tree, m.dir, ctx.files, []);
+    if (tools) return { reason: `it holds only tooling (${tools.slice(0, 3).join(", ")}${tools.length > 3 ? ` and ${tools.length - 3} more` : ""}) rather than product code`, folder: m.dir, overridable: false };
+  }
   return null;
 }
 
-// A Dart workspace's root pubspec only lists its packages; each package is the project.
-function workspaceOnly(tree: string, dir: string, stackId: string): boolean {
-  return stackId === "dart" && /^workspace:/m.test(readText(join(tree, dir, "pubspec.yaml")));
+export interface LayoutOptions {
+  // The share of every counted change under a folder, once the history has been read.
+  shareOf?: (dir: string) => number;
+  // An ambiguous hint demotes only while the folder it names holds less than this share.
+  hintShare?: number;
+}
+
+// A hint demotes a project to a satellite; ambiguous folder names such as plugins/ stay components
+// when the folder holds enough of the changes.
+function satelliteReason(tree: string, m: FoundManifest, opts: HintContext = {}): string | null {
+  const hint = satelliteHint(tree, m, opts);
+  if (!hint) return null;
+  if (hint.overridable && opts.shareOf && opts.hintShare !== undefined && opts.shareOf(hint.folder) >= opts.hintShare) return null;
+  return hint.reason;
+}
+
+// A manifest that only lists other projects, such as a Dart workspace's root pubspec.yaml.
+function workspaceOnly(tree: string, manifestPath: string, language: LanguageDef): boolean {
+  return Boolean(language.detect.workspaceOnly?.(manifestPath, readText(join(tree, manifestPath))));
 }
 
 // Several solution or project files in one folder: the one named after the folder or repo, else the
@@ -233,40 +235,70 @@ function pickManifest(names: string[], preferred: string): string {
 
 // Every manifest in the tree, at any depth, outside workspace members. A supported package owns
 // the folders under it; one nested in an unsupported project (a web client inside a .NET project)
-// is still its own component. Next to a root package, only nested packages with their own lockfile count.
-function discoverManifests(tree: string, files: string[], claimed: string[], hasRoot: boolean, repoName: string): { found: FoundManifest[]; satellites: (FoundManifest & { reason: string })[] } {
+// is still its own component, and so is a nested project the language builds apart, such as a nested
+// go.mod. Next to a root package of the same language, only nested packages with their own lockfile
+// count; a Python service next to a Node root can't be part of it.
+function discoverManifests(tree: string, files: string[], claimed: Claim[], hasRoot: boolean, rootPy: boolean, repoName: string, opts: LayoutOptions, seeds: FoundManifest[] = []): { found: FoundManifest[]; satellites: (FoundManifest & { reason: string })[] } {
   const byDir = new Map<string, string[]>();
-  for (const f of files) {
-    const dir = dirname(f);
-    if (dir !== "." && dir.split("/").some((s) => SKIP_SEGMENT.test(s))) continue;
-    byDir.set(dir, [...(byDir.get(dir) ?? []), basename(f)]);
-  }
+  for (const [dir, names] of namesByDir(files)) if (!skipSegment(dir, LOCKFILES.some((l) => names.includes(l)))) byDir.set(dir, names);
   const found: FoundManifest[] = [];
   const satellites: (FoundManifest & { reason: string })[] = [];
-  const add = (m: FoundManifest) => {
-    const reason = m.dir === "." ? null : satelliteReason(tree, m);
+  const add = (m: FoundManifest, ctx: HintContext) => {
+    const reason = m.dir === "." ? null : satelliteReason(tree, m, ctx);
     if (reason) satellites.push({ ...m, reason });
     else found.push(m);
   };
   for (const dir of [...byDir.keys()].sort((a, b) => (a === "." ? -1 : b === "." ? 1 : a.split("/").length - b.split("/").length || a.localeCompare(b)))) {
-    if (claimed.some((c) => within(dir, c))) continue;
     const names = byDir.get(dir)!;
     const has = (n: string) => names.includes(n);
-    const insideSupported = [...found, ...satellites].some((f) => f.kind !== "other" && within(dir, f.dir));
-    if (dir !== "." && !insideSupported && has("package.json") && (!hasRoot || NODE_LOCKFILES.some(has))) {
-      add({ dir, kind: "js", manifest: `${dir}/package.json` });
-      continue;
+    const claim = deepest(claimed, dir);
+    if (claim?.path === dir) continue;
+    const hasAnyRoot = hasRoot || found.some((f) => f.dir === ".");
+    const ctx: HintContext = { ...opts, hasRoot: hasAnyRoot, files };
+    // The deepest project holding the folder: a component already placed, or a Node or Python
+    // manifest found above it. A web client inside an unsupported project is still its own.
+    const package_ = deepestFound([...found, ...satellites].filter((f) => f.kind !== "other"), dir);
+    const outer = [claim, package_ && { path: package_.dir, kind: package_.kind }].filter((x): x is Claim => Boolean(x)).sort((a, b) => b.path.length - a.path.length)[0];
+    // A Node package with its own lockfile inside a Python project, such as a UI inside a Python
+    // package, is a project of its own, and so is a locked Python project inside a Node package.
+    const free = (kind: "js" | "py") => !outer || (outer.kind !== "other" && outer.kind !== kind && (kind === "js" ? NODE_LOCKFILES : PY_LOCKFILES).some(has));
+    if (dir !== "." && has("package.json") && free("js")) {
+      const m: FoundManifest = { dir, kind: "js", manifest: `${dir}/package.json` };
+      const reason = satelliteReason(tree, m, ctx);
+      if (reason) {
+        satellites.push({ ...m, reason });
+        continue;
+      }
+      if (!hasAnyRoot || NODE_LOCKFILES.some(has)) {
+        found.push(m);
+        continue;
+      }
     }
-    const py = has("pyproject.toml") ? "pyproject.toml" : has("setup.py") ? "setup.py" : has("requirements.txt") && names.some((n) => n.endsWith(".py")) ? "requirements.txt" : null;
-    if (dir !== "." && !insideSupported && py && (!hasRoot || PY_LOCKFILES.some(has))) {
-      add({ dir, kind: "py", manifest: `${dir}/${py}` });
-      continue;
+    const py = pythonManifest(names);
+    if (dir !== "." && py && free("py")) {
+      const m: FoundManifest = { dir, kind: "py", manifest: `${dir}/${py}` };
+      const reason = satelliteReason(tree, m, ctx);
+      if (reason) {
+        satellites.push({ ...m, reason });
+        continue;
+      }
+      if (!hasRoot || !rootPy || PY_LOCKFILES.some(has)) {
+        found.push(m);
+        continue;
+      }
     }
+    if (claim) continue;
     const rule = UNSUPPORTED_MANIFESTS.find((u) => names.some((n) => u.match.test(n)));
-    if (rule && !(dir === "." && hasRoot) && !workspaceOnly(tree, dir, rule.stack) && ![...found, ...satellites].some((f) => within(dir, f.dir))) {
-      const project = pickManifest(names.filter((n) => rule.match.test(n)), dir === "." ? repoName : basename(dir));
-      add({ dir, kind: "other", manifest: dir === "." ? project : `${dir}/${project}`, stack: rule.stack });
-    }
+    if (!rule || (dir === "." && hasRoot)) continue;
+    const enclosing = [...seeds.filter((s) => s.language === rule.language), ...found, ...satellites].filter((f) => within(dir, f.dir)).sort((a, b) => b.dir.length - a.dir.length)[0];
+    const apart = enclosing && enclosing.kind === "other" && enclosing.language === rule.language && Boolean(rule.language.detect.ownUnit?.(tree, enclosing.dir, dir));
+    if (enclosing && !apart) continue;
+    const picked = pickManifest(names.filter((n) => rule.match.test(n)), dir === "." ? repoName : basename(dir));
+    const bundle = picked.match(XCODE_BUNDLE)?.[1];
+    const project = bundle ? `${picked}/${XCODE_MANIFEST[bundle]}` : picked;
+    const manifest = dir === "." ? project : `${dir}/${project}`;
+    if (workspaceOnly(tree, manifest, rule.language)) continue;
+    add({ dir, kind: "other", manifest, stack: rule.language.detect.refine?.(manifest, readText(join(tree, manifest)), tree) ?? rule.stack, language: rule.language }, ctx);
   }
   return { found, satellites };
 }
@@ -275,22 +307,12 @@ function discoverManifests(tree: string, files: string[], claimed: string[], has
 // name of its own, such as a Terraform module, takes the repo's.
 function projectName(tree: string, manifest: string, repoName: string): string {
   const text = exists(join(tree, manifest)) ? readText(join(tree, manifest)) : "";
-  const stem = basename(manifest).replace(/\.\w+$/, "");
-  const named =
-    manifest === "go.mod" ? text.match(/^module\s+(\S+)/m)?.[1]?.split("/").pop()
-    : manifest === "Cargo.toml" || manifest === "pyproject.toml" ? text.match(/^name\s*=\s*["']([^"']+)["']/m)?.[1]
-    : manifest === "pom.xml" ? text.match(/<artifactId>([^<]+)<\/artifactId>/)?.[1]
-    : manifest === "composer.json" ? text.match(/"name"\s*:\s*"(?:[^"/]+\/)?([^"]+)"/)?.[1]
-    : manifest === "Package.swift" ? text.match(/\bname:\s*"([^"]+)"/)?.[1]
-    : manifest === "pubspec.yaml" ? text.match(/^name:\s*['"]?([\w-]+)/m)?.[1]
-    : /\.(sln|csproj|fsproj|vbproj)$/.test(manifest) ? (soleProject(tree, manifest) || stem.toLowerCase() === repoName.toLowerCase() ? stem : undefined)
-    : undefined;
-  return named ?? repoName;
-}
-
-function soleProject(tree: string, manifest: string): boolean {
-  const ext = manifest.match(/\.\w+$/)![0];
-  return readdirSync(join(tree, dirname(manifest))).filter((n) => n.endsWith(ext)).length === 1;
+  if (manifest === "pyproject.toml") return text.match(/^name\s*=\s*["']([^"']+)["']/m)?.[1] ?? repoName;
+  for (const l of LANGUAGES) {
+    const named = l.detect.projectName?.(tree, manifest, text, repoName);
+    if (named) return named;
+  }
+  return repoName;
 }
 
 function lockfileIn(tree: string, dir: string): string | null {
@@ -302,44 +324,190 @@ export function discoverComponents(tree: string, files: string[], repoName?: str
   return discoverLayout(tree, files, repoName).components;
 }
 
-const ROOT_APP_MANIFESTS: { names: string[]; stack: string; toolchain: string; suffix: string }[] = [
+// A test script that runs the members' own scripts rather than a test runner over the code.
+export const DELEGATES = /--workspaces?\b|(^|\s)-ws\b|(^|\s)(-r|--recursive)\b|--filter\b|\b(turbo|lerna|nx|wsrun|ultra)\b|\bworkspaces\s+(foreach|run)\b/;
+const SCRIPT_CALL = /^(?:npm\s+run(?:-script)?|pnpm(?:\s+run)?|yarn(?:\s+run)?|bun\s+run)\s+([\w:.-]+)\s*$/;
+
+// The test runner the workspace root runs itself, following a script that only calls another one.
+function rootRunsTests(scripts: Record<string, string> | undefined): boolean {
+  let script = scripts?.test;
+  for (let hop = 0; script && hop < 3; hop++) {
+    if (/no test specified/.test(script) || DELEGATES.test(script)) return false;
+    const next = script.trim().match(SCRIPT_CALL)?.[1];
+    if (!next || !scripts?.[next]) return true;
+    script = scripts[next];
+  }
+  return false;
+}
+
+// A workspace member whose test script, past the scripts it only calls, hands over to another
+// language's build tool on a manifest in the same folder, such as `"test": "pnpm run rust:test"` and
+// `"rust:test": "cargo test --locked"` next to Cargo.toml: a project of that language, tested its way.
+function wrappedProject(tree: string, dir: string, names: string[], scripts: Record<string, string>): { manifest: string; stack: string } | null {
+  let body = scripts.test;
+  for (let hop = 0; body && hop < 3; hop++) {
+    const next = body.trim().match(SCRIPT_CALL)?.[1];
+    if (!next || !scripts[next]) break;
+    body = scripts[next];
+  }
+  if (!body || /no test specified/.test(body)) return null;
+  for (const rule of UNSUPPORTED_MANIFESTS) {
+    const runners = rule.language.detect.runners;
+    const name = names.filter((n) => rule.match.test(n)).sort()[0];
+    if (!runners || !name || !runners.test(body) || !rule.language.replay) continue;
+    const manifest = `${dir}/${name}`;
+    return { manifest, stack: rule.language.detect.refine?.(manifest, readText(join(tree, manifest)), tree) ?? rule.stack };
+  }
+  return null;
+}
+
+const JS_TEST = /(^|\/)(__tests__\/.+|[^/]+\.(test|spec)\.[cm]?[jt]sx?)$/;
+
+// Tests of the root's own outside its members, such as the repo's scripts with their tests. A lint
+// script with no tests beside it is tooling, not a project.
+function rootTests(files: string[], elsewhere: string[]): boolean {
+  return files.some((f) => JS_TEST.test(f) && !f.split("/").slice(0, -1).some((s) => s.startsWith(".") || SKIP_SEGMENT.test(s)) && !elsewhere.some((p) => within(f, p)));
+}
+
+const ROOT_APP_MANIFESTS: { names: string[]; match?: RegExp; stack: string; toolchain: string; suffix: string; language?: LanguageDef }[] = [
   { names: ["pyproject.toml", "setup.py", "requirements.txt"], stack: "python-behind-root-package", toolchain: "Python", suffix: "python" },
-  { names: ["composer.json"], stack: "php", toolchain: "PHP", suffix: "php" },
-  { names: ["Gemfile"], stack: "ruby", toolchain: "Ruby", suffix: "ruby" },
-  { names: ["go.mod"], stack: "go", toolchain: "Go", suffix: "go" },
-  { names: ["Cargo.toml"], stack: "rust", toolchain: "Rust", suffix: "rust" },
-  { names: ["pom.xml", "build.gradle", "build.gradle.kts"], stack: "jvm", toolchain: "JVM", suffix: "jvm" },
+  ...rootAppRules(),
 ];
+
+// A project in a language file's stack: scored when the stack is in the supported tier and the file
+// has replay hooks, otherwise listed by name and share with the reason it isn't.
+function languageComponent(tree: string, base: { id: string; path: string; manifest: string | null }, stackId: string, toolchain?: string): Component {
+  const comp = { ...base, scripts: {}, changes: 0, changeShare: 0, assessed: false, toolchain: toolchain ?? stack(stackId).label, stack: stackId };
+  const lang = languageOfStack(stackId);
+  if (lang?.replay && supported(stackId)) {
+    if (!base.manifest) return { ...comp, language: "other", notAssessedReason: `${stack(stackId).label} source with no manifest of its own, so the audit has nothing to install or test it from` };
+    const c = lang.replay.classify(tree, base.path, base.manifest);
+    return { ...comp, language: c.language, packageManager: c.packageManager };
+  }
+  const notes = lang?.detect.notes?.(tree, base.path, stackId) ?? [];
+  return { ...comp, language: "other", notAssessedReason: `${notSupportedReason(stackId)}${notes.length ? `. Read from its files without running anything: ${notes.join("; ")}` : ""}` };
+}
 
 // A root package.json often holds only release tooling or a frontend bundle for the real app at the
 // root, such as Django, Laravel or Rails. That app is listed with its own share of changes.
 function rootApps(tree: string, files: string[], repoName: string): Component[] {
   const out: Component[] = [];
   const hasPy = files.some((f) => f.endsWith(".py") && !f.split("/").some((s) => SKIP_SEGMENT.test(s)));
+  const rootNames = files.filter((f) => !f.includes("/"));
   for (const r of ROOT_APP_MANIFESTS) {
-    const manifest = r.names.find((n) => exists(join(tree, n)));
+    const matched = r.match ? rootNames.filter((n) => r.match!.test(n)) : [];
+    const manifest = r.names.find((n) => exists(join(tree, n))) ?? (matched.length ? pickManifest(matched, repoName) : undefined);
     if (!manifest || (r.suffix === "python" && !hasPy)) continue;
-    const s = stack(r.stack);
-    out.push({ id: sanitizeId(projectName(tree, manifest, repoName)), path: ".", language: r.suffix === "python" ? "py" : "other", manifest, scripts: {}, changes: 0, changeShare: 0, assessed: false, toolchain: r.toolchain, stack: s.id, notAssessedReason: notSupportedReason(s.id) });
+    const id = sanitizeId(projectName(tree, manifest, repoName));
+    if (r.suffix === "python") out.push({ id, path: ".", language: "py", manifest, scripts: {}, changes: 0, changeShare: 0, assessed: false, toolchain: r.toolchain, stack: r.stack, notAssessedReason: notSupportedReason(r.stack) });
+    else out.push(languageComponent(tree, { id, path: ".", manifest }, r.language?.detect.refine?.(manifest, readText(join(tree, manifest)), tree) ?? r.stack, r.toolchain));
   }
   return out;
 }
 
-export function discoverLayout(tree: string, files: string[], repoName = basename(tree)): { components: Component[]; satellites: Profile["satellites"] } {
+const JS_SOURCE = /\.(c|m)?[jt]sx?$/;
+const JS_CONFIG = /(^|\/)[^/]*(\.config|rc)\.(c|m)?[jt]s$/;
+
+// A package.json that holds only repo or auxiliary tooling (such as markdownlint, prettier,
+// release-it or a Playwright e2e harness): no runtime dependencies, entry points or test script,
+// and no JS/TS product source of its own. Returns the devDependency names, or null when it is a
+// real package.
+function toolingOnlyPackage(tree: string, dir: string, files: string[], elsewhere: string[]): string[] | null {
+  const pkg = readPackageJson(dir === "." ? tree : join(tree, dir)) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null;
+  if (!pkg) return null;
+  const deps = ["dependencies", "peerDependencies", "optionalDependencies"].some((k) => Object.keys((pkg[k] as Record<string, string> | undefined) ?? {}).length > 0);
+  const entry = ["main", "module", "exports", "bin", "types", "browser"].some((k) => pkg[k] !== undefined);
+  const test = hasTestScript(pkg.scripts);
+  if (deps || entry || test) return null;
+  const prefix = dir === "." ? "" : `${dir}/`;
+  const ownSource = files.some((f) => {
+    if (prefix && !f.startsWith(prefix)) return false;
+    const rel = prefix ? f.slice(prefix.length) : f;
+    if (!JS_SOURCE.test(rel) || rel.endsWith(".d.ts") || JS_CONFIG.test(rel)) return false;
+    const parentSegs = rel.split("/").slice(0, -1);
+    if (parentSegs.some((s) => s.startsWith(".") || SKIP_SEGMENT.test(s) || SATELLITE_SEGMENT.test(s) || DOCS_SEGMENT.test(s) || TOOLS_SEGMENT.test(s))) return false;
+    return !elsewhere.some((p) => within(f, p));
+  });
+  const tools = Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {});
+  return ownSource || tools.length === 0 ? null : tools;
+}
+
+function toolingOnlyRoot(tree: string, files: string[], others: Component[], elsewhere: string[]): string[] | null {
+  return toolingOnlyPackage(tree, ".", files, [...others.filter((c) => c.path !== ".").map((c) => c.path), ...elsewhere]);
+}
+
+export interface Layout {
+  components: Component[];
+  satellites: Profile["satellites"];
+  members: NonNullable<Profile["members"]>;
+  excluded: string[];
+  units: Unit[];
+}
+
+const deepest = <T extends { path: string }>(xs: T[], dir: string) => xs.filter((x) => within(dir, x.path)).sort((a, b) => b.path.length - a.path.length)[0];
+
+// Where every folder that holds a manifest ended up. Each is placed exactly once; one that nothing
+// accounts for is "unplaced", which the report lists rather than dropping it.
+function placeUnits(files: string[], layout: Omit<Layout, "units">, workspace: { members: Set<string>; excluded: string[] }): Unit[] {
+  const { components, satellites, members } = layout;
+  return inventory(files, LOCKFILES).map((e): Unit => {
+    const at = { path: e.dir, manifest: e.manifest };
+    const comp = components.find((c) => c.path === e.dir && c.manifest);
+    if (comp) return { ...at, placement: "component", source: workspace.members.has(e.dir) ? "workspace" : "manifest", reason: comp.notAssessedReason ? `a component, not assessed: ${comp.notAssessedReason}` : "a component" };
+    const member = members.find((m) => m.path === e.dir);
+    if (member) return { ...at, placement: "member", of: member.of, source: "workspace", reason: member.reason };
+    const sat = satellites.find((x) => x.path === e.dir);
+    if (sat) return { ...at, placement: "satellite", ...(deepest(components, e.dir) ? { of: deepest(components, e.dir).path } : {}), source: "hint", reason: sat.reason };
+    if (e.skippedBy) return { ...at, placement: "excluded", source: "hint", reason: `it sits under ${e.skippedBy}/, which holds vendored, generated or test files` };
+    if (workspace.excluded.some((d) => within(e.dir, d))) return { ...at, placement: "excluded", source: "workspace", reason: "the workspace leaves it out" };
+    const owner = deepest(components, e.dir);
+    if (owner) return { ...at, placement: "member", of: owner.path, source: "manifest", reason: `it sits inside ${owner.path === "." ? "the root project" : owner.path} and isn't a project of its own` };
+    const satOwner = deepest(satellites, e.dir);
+    if (satOwner) return { ...at, placement: "satellite", source: "hint", reason: `it sits inside ${satOwner.path}, ${satOwner.reason.replace(/^it /, "which ")}` };
+    if (e.dir === ".") return { ...at, placement: "satellite", source: "workspace", reason: "the workspace root, which lists the projects under it" };
+    return { ...at, placement: "unplaced", source: "manifest", reason: "the scan couldn't place it" };
+  });
+}
+
+export function discoverLayout(tree: string, files: string[], repoName = basename(tree), opts: LayoutOptions = {}): Layout {
   const comps: Component[] = [];
   const memberSatellites: Profile["satellites"] = [];
+  const memberList: Layout["members"] = [];
   const members = new Set<string>();
   const patterns = workspacePatterns(tree);
-  if (patterns.length > 0) {
-    const all = [...new Set(patterns.flatMap((p) => expandPattern(tree, p)))].filter((d) => exists(join(tree, d, "package.json"))).sort();
+  // Folders the workspace leaves out on purpose aren't components of their own either.
+  const included = patterns.filter((p) => !p.trim().startsWith("!"));
+  const listed = included.length ? workspaceDirs(tree, patterns) : [];
+  const excludedDirs = included.length < patterns.length ? workspaceDirs(tree, included).filter((d) => !listed.includes(d)) : [];
+  if (included.length) {
+    const all = listed.filter((d) => exists(join(tree, d, "package.json")));
+    const rootPkg = readPackageJson(tree);
+    const rootProject = Boolean(rootPkg) && !all.includes(".") && (rootRunsTests(rootPkg?.scripts) || rootTests(files, [...all, ...excludedDirs]));
+    const wsCtx: HintContext = { ...opts, hasRoot: rootProject || all.includes("."), files };
     // Workspace members under tooling/ or examples/ are satellites too, unless nothing else exists.
-    const reasons = new Map(all.map((d) => [d, d === "." ? null : satelliteReason(tree, { dir: d, kind: "js", manifest: `${d}/package.json` })]));
+    const reasons = new Map(all.map((d) => [d, d === "." ? null : satelliteReason(tree, { dir: d, kind: "js", manifest: `${d}/package.json` }, wsCtx)]));
     const product = all.filter((d) => !reasons.get(d));
     const dirs = product.length ? product : all;
     if (product.length) for (const d of all.filter((x) => reasons.get(x))) memberSatellites.push({ path: d, manifest: `${d}/package.json`, toolchain: "Node", reason: reasons.get(d)! });
+    // The workspace root is a project of its own beside its members when it runs a test runner itself,
+    // as an app at the root of a pnpm workspace does, or has tests of its own. Members with no test
+    // script of their own are then built and tested through the root's test run.
+    const rootRuns = rootProject && rootRunsTests(rootPkg?.scripts);
+    const rootId = sanitizeId(rootPkg?.name ?? "root");
+    if (rootProject) comps.push({ id: rootId, path: ".", language: languageOf(tree, ".", files), manifest: "package.json", scripts: rootPkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false });
+    const names = namesByDir(files);
     for (const dir of dirs) {
       const pkg = readPackageJson(join(tree, dir));
       members.add(dir);
+      const wraps = dir === "." ? null : wrappedProject(tree, dir, names.get(dir) ?? [], pkg?.scripts ?? {});
+      if (wraps) {
+        comps.push(languageComponent(tree, { id: sanitizeId(basename(dir)), path: dir, manifest: wraps.manifest }, wraps.stack));
+        continue;
+      }
+      if (rootRuns && dir !== "." && !hasTestScript(pkg?.scripts)) {
+        memberList.push({ path: dir, manifest: `${dir}/package.json`, of: ".", reason: "it has no test script of its own, so the workspace root's test run covers it" });
+        continue;
+      }
       comps.push({
         id: dir === "." ? sanitizeId(pkg?.name ?? "root") : sanitizeId(basename(dir)),
         path: dir,
@@ -361,8 +529,16 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     const uvMembers = uvWorkspaceMembers(tree);
     // A workspace root with no [project] of its own is virtual: only its members are projects.
     if (uvMembers.length && !/^\[project\]/m.test(pyproject(tree))) comps.pop();
+    // Members under dev/, scripts/ or docs/ are tooling, as in a Node workspace, unless nothing else is.
+    const uvCtx: HintContext = { ...opts, hasRoot: comps.some((c) => c.path === "."), files };
+    const uvReasons = new Map(uvMembers.map((d) => [d, satelliteReason(tree, { dir: d, kind: "py", manifest: `${d}/pyproject.toml` }, uvCtx)]));
+    const uvProduct = uvMembers.some((d) => !uvReasons.get(d));
     for (const dir of uvMembers) {
       members.add(dir);
+      if (uvProduct && uvReasons.get(dir)) {
+        memberSatellites.push({ path: dir, manifest: `${dir}/pyproject.toml`, toolchain: "Python", reason: uvReasons.get(dir)! });
+        continue;
+      }
       const name = pyproject(join(tree, dir)).match(/^name\s*=\s*["']([^"']+)["']/m)?.[1];
       comps.push({ id: sanitizeId(name ?? basename(dir)), path: dir, language: "py", manifest: `${dir}/pyproject.toml`, scripts: {}, changes: 0, changeShare: 0, assessed: false });
     }
@@ -373,60 +549,102 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     const jsRoot = comps.find((c) => c.path === "." && c.manifest === "package.json");
     // A root package without a test script of its own goes with the app at the root, such as Django or
     // Laravel: it isn't assessed apart from that app, so its missing tests never read as the repo's.
-    if (jsRoot && apps.length && !(jsRoot.scripts.test && !/no test specified/.test(jsRoot.scripts.test))) {
-      jsRoot.notAssessedReason = `it goes with the ${apps[0].toolchain} app at the root, which isn't supported yet, so it isn't assessed on its own`;
+    const unscored = apps.filter((a) => a.notAssessedReason);
+    if (jsRoot && unscored.length && !hasTestScript(jsRoot.scripts)) {
+      jsRoot.notAssessedReason = `it goes with the ${unscored[0].toolchain} app at the root, which isn't supported yet, so it isn't assessed on its own`;
     }
     for (const app of apps) {
       if (comps.some((c) => c.id === app.id)) app.id = sanitizeId(`${app.id}-${ROOT_APP_MANIFESTS.find((r) => r.stack === app.stack)!.suffix}`);
       comps.push(app);
     }
   }
-  const { found, satellites } = discoverManifests(tree, files, [...comps.filter((c) => c.path !== ".").map((c) => c.path), ...memberSatellites.map((s) => s.path)], hasRoot, repoName);
+  const rootPy = comps.some((c) => c.path === "." && c.language === "py");
+  // A project of another language at the root, beside the root package.json, owns its language's
+  // projects under it, as it would with no package.json: a solution's .csproj files are its members.
+  const seeds: FoundManifest[] = comps.filter((c) => c.path === "." && c.stack && c.manifest && c.manifest !== "package.json" && languageOfStack(c.stack)).map((c) => ({ dir: ".", kind: "other", manifest: c.manifest!, stack: c.stack, language: languageOfStack(c.stack) }));
+  for (const s of seeds) {
+    const comp = comps.find((c) => c.path === "." && c.manifest === s.manifest)!;
+    if (comp.notAssessedReason) continue;
+    for (const p of s.language?.detect.parts?.(tree, ".") ?? []) comps.push(languageComponent(tree, { id: sanitizeId(basename(p.path)), path: p.path, manifest: p.manifest }, p.stack));
+  }
+  const claims: Claim[] = [...comps.filter((c) => c.path !== ".").map((c) => ({ path: c.path, kind: claimKind(c) })), ...memberSatellites.map((s) => ({ path: s.path, kind: claimKind({ manifest: s.manifest, language: s.toolchain === "Python" ? "py" : undefined }) })), ...memberList.map((m) => ({ path: m.path, kind: claimKind(m) })), ...excludedDirs.map((d) => ({ path: d, kind: "other" as const }))];
+  const { found, satellites } = discoverManifests(tree, files, claims, hasRoot, rootPy, repoName, opts, seeds);
   const deferred = comps.length === 0 && found.length === 0;
   for (const m of deferred ? satellites : found) {
     const pkg = m.kind === "js" ? readPackageJson(join(tree, m.dir)) : null;
     let id = sanitizeId(m.dir === "." ? projectName(tree, m.manifest, repoName) : basename(m.dir));
     if (comps.some((c) => c.id === id)) id = sanitizeId(m.dir.replace(/\//g, "-"));
     if (m.kind === "other") {
-      comps.push({ id, path: m.dir, language: "other", manifest: m.manifest, scripts: {}, changes: 0, changeShare: 0, assessed: false, toolchain: stack(m.stack!).label, stack: m.stack, notAssessedReason: notSupportedReason(m.stack!) });
+      const comp = languageComponent(tree, { id, path: m.dir, manifest: m.manifest }, m.stack!);
+      comps.push(comp);
+      if (comp.notAssessedReason) continue;
+      for (const p of m.language?.detect.parts?.(tree, m.dir) ?? []) {
+        let partId = sanitizeId(basename(p.path));
+        if (comps.some((c) => c.id === partId)) partId = sanitizeId(p.path.replace(/\//g, "-"));
+        comps.push(languageComponent(tree, { id: partId, path: p.path, manifest: p.manifest }, p.stack));
+      }
     } else {
       comps.push({ id, path: m.dir, language: m.kind === "js" ? languageOf(tree, m.dir, files) : "py", manifest: m.manifest, scripts: pkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false, packageManager: detectPackageManager(join(tree, m.dir)) });
     }
   }
+  // A tooling-only root would take every change outside the projects and set the level with no tests.
+  const jsRoot = comps.find((c) => c.path === "." && c.manifest === "package.json");
+  const otherComps = comps.filter((c) => c !== jsRoot && c.stack !== "python-behind-root-package");
+  if (!included.length && jsRoot && otherComps.length > 0) {
+    const tools = toolingOnlyRoot(tree, files, otherComps, [...memberSatellites.map((s) => s.path), ...satellites.map((s) => s.dir)]);
+    if (tools) {
+      comps.splice(comps.indexOf(jsRoot), 1);
+      if (!comps.some((c) => c.path === ".")) {
+        memberSatellites.push({ path: ".", manifest: "package.json", toolchain: "Node", reason: `it holds only repo tooling (${tools.slice(0, 3).join(", ")}${tools.length > 3 ? ` and ${tools.length - 3} more` : ""}) and no product code, so the projects under it are the components` });
+      }
+    }
+  }
   const rootPm = detectPackageManager(tree);
+  // A workspace member installs from the workspace root's lockfile.
+  const rootLockfile = lockfileIn(tree, ".");
   for (const c of comps) {
-    c.lockfile = lockfileIn(tree, c.path);
+    c.lockfile = lockfileIn(tree, c.path) ?? (members.has(c.path) ? rootLockfile : null);
     if (c.stack || c.language === "other") continue;
     c.stack = stackOf(tree, c, rootPm, members.has(c.path) && c.path !== ".");
     if (!supported(c.stack) && !c.notAssessedReason) c.notAssessedReason = notSupportedReason(c.stack);
   }
-  const satelliteList = [...memberSatellites, ...(deferred ? [] : satellites.map((s) => ({ path: s.dir, manifest: s.manifest, toolchain: s.kind === "js" ? "Node" : s.kind === "py" ? "Python" : stack(s.stack!).label, reason: s.reason })))];
+  const satelliteList: Profile["satellites"] = [...memberSatellites, ...(deferred ? [] : satellites.map((s) => ({ path: s.dir, manifest: s.manifest, toolchain: s.kind === "js" ? "Node" : s.kind === "py" ? "Python" : stack(s.stack!).label, reason: s.reason })))];
   // Unsupported source with no manifest, such as infra/*.tf, is listed by its top-level folder,
   // next to a root package too, so the root doesn't take its share of changes.
   const rootOnly = comps.length > 0 && comps.every((c) => c.path === ".");
   const rootStacks = new Set(comps.filter((c) => c.path === ".").map((c) => c.stack));
-  const claimed = new Set([...comps.map((c) => c.path), ...satelliteList.map((s) => s.path)].map((p) => p.split("/")[0]));
-  const topDirs = [...new Set(files.filter((f) => f.includes("/")).map((f) => f.split("/")[0]))].filter((d) => !d.startsWith(".") && !claimed.has(d));
+  const claimed = new Set([...comps.map((c) => c.path), ...satelliteList.map((s) => s.path), ...memberList.map((m) => m.path)].map((p) => p.split("/")[0]));
+  const topDirs = [...new Set(files.filter((f) => f.includes("/")).map((f) => f.split("/")[0]))].filter((d) => !d.startsWith(".") && !claimed.has(d) && !VENDORED.test(d) && !OUTPUT_SEGMENT.test(d));
   for (const dir of topDirs.sort()) {
     const inside = files.filter((f) => f.startsWith(dir + "/"));
     const hit = UNSUPPORTED.find((u) => inside.some((f) => u.ext.test(f)));
     if (!hit) continue;
     // A root project's own folders, such as a Go root's packages or a PHP app's tests/, are part of
     // it; only its examples are listed apart.
-    if (rootStacks.has(hit.stack) && !EXAMPLE_SEGMENT.test(dir)) continue;
-    const holds = SATELLITE_SEGMENT.test(dir) ? SATELLITE_HOLDS : PACKAGING_SEGMENT.test(dir) ? PACKAGING_HOLDS : null;
+    // By language, so a root build a language file refined (a Gradle build applying the Android
+    // plugin) still owns its source folders.
+    if ([...rootStacks].some((s) => sameLanguage(s, hit.stack)) && !EXAMPLE_SEGMENT.test(dir)) continue;
+    const holds = SATELLITE_SEGMENT.test(dir) ? SATELLITE_HOLDS : DOCS_SEGMENT.test(dir) ? "the documentation build" : TOOLS_SEGMENT.test(dir) ? "repo tooling" : packagingSegment(tree, dir) ? PACKAGING_HOLDS : null;
     if (holds && comps.length > 0) {
-      satelliteList.push({ path: dir, manifest: inside.find((f) => hit.ext.test(f))!, toolchain: stack(hit.stack).label, reason: `it sits under ${dir}/, which usually holds ${holds} rather than the product` });
+      // No manifest of its own: the folder is listed, never one of its source files as if it were one.
+      satelliteList.push({ path: dir, manifest: null, toolchain: stack(hit.stack).label, reason: `it sits under ${dir}/, which usually holds ${holds} rather than the product` });
       continue;
     }
     if (rootOnly && NOT_A_PROJECT.test(dir)) continue;
-    comps.push({ id: sanitizeId(dir), path: dir, language: "other", manifest: null, scripts: {}, changes: 0, changeShare: 0, assessed: false, toolchain: stack(hit.stack).label, stack: hit.stack, lockfile: null, notAssessedReason: notSupportedReason(hit.stack) });
+    comps.push({ ...languageComponent(tree, { id: sanitizeId(dir), path: dir, manifest: null }, hit.stack), lockfile: null });
   }
-  return { components: uniqueIds(comps), satellites: satelliteList };
+  const layout = { components: uniqueIds(comps), satellites: satelliteList, members: memberList, excluded: excludedDirs };
+  return { ...layout, units: placeUnits(files, layout, { members, excluded: excludedDirs }) };
+}
+
+function sameLanguage(a: string | undefined, b: string): boolean {
+  const la = languageOfStack(a);
+  return a === b || (la !== undefined && la === languageOfStack(b));
 }
 
 // Every support entry the scan can put a component in; tests/supported.test.ts checks each is listed.
-export const DETECTED_STACKS: string[] = [...new Set([...PACKAGE_STACKS, ...UNSUPPORTED.map((u) => u.stack), ...UNSUPPORTED_MANIFESTS.map((u) => u.stack), ...ROOT_APP_MANIFESTS.map((r) => r.stack)])];
+// A language file that refines a manifest's stack can assign any of its stacks.
+export const DETECTED_STACKS: string[] = [...new Set([...PACKAGE_STACKS, ...UNSUPPORTED.map((u) => u.stack), ...UNSUPPORTED_MANIFESTS.map((u) => u.stack), ...ROOT_APP_MANIFESTS.map((r) => r.stack), ...LANGUAGES.filter((l) => l.detect.refine).flatMap((l) => l.stacks.map((s) => s.id))])];
 
 // Folders that hold a root package's own tests, docs and samples rather than another project.
 const NOT_A_PROJECT = /^(tests?|spec|__tests__|examples?|samples?|docs?|fixtures?|vendor|third_party|node_modules|scripts|tools|tooling|bin)$/;
@@ -444,73 +662,6 @@ function uniqueIds(comps: Component[]): Component[] {
     taken.add(id);
   }
   return comps;
-}
-
-// Two components at the root split its files: the root package keeps the Node files, and the app
-// next to it, such as Django or Laravel, takes its own files and the rest of the root.
-function ownsByType(c: Component, file: string): boolean {
-  return Boolean(c.stack && STACKS.find((s) => s.id === c.stack)?.files?.test(file));
-}
-
-const NODE_FILE = /\.(c|m)?[jt]sx?$|\.(vue|svelte|astro|css|scss|sass|less|html?)$|(^|\/)(package(-lock)?\.json|pnpm-(lock|workspace)\.yaml|yarn\.lock|bun\.lockb?|\.nvmrc|\.npmrc|tsconfig[^/]*\.json)$/;
-
-function owningComponent(file: string, comps: Component[]): Component | null {
-  let best: Component | null = null;
-  let bestLen = -1;
-  for (const c of comps) {
-    const matches = c.path === "." || file === c.path || file.startsWith(c.path + "/");
-    const len = c.path === "." ? 0 : c.path.length;
-    if (matches && len > bestLen) {
-      best = c;
-      bestLen = len;
-    }
-  }
-  const roots = comps.filter((c) => c.path === ".");
-  if (best?.path !== "." || roots.length < 2) return best;
-  const app = roots.find((c) => c !== best && STACKS.find((s) => s.id === c.stack)?.files);
-  return roots.find((c) => ownsByType(c, file)) ?? (NODE_FILE.test(file) || !app ? best : app);
-}
-
-// Counted up to the audited commit, so a commit made after `init` can't move the shares.
-export function computeChangeShares(repo: string, comps: Component[], rubric: Rubric, commit = "HEAD"): number {
-  const since = addDays(today(), -rubric.components.historyDays);
-  const r = git(["log", commit, `--since=${since}`, "--no-merges", "--name-status", "--no-renames", "--format=@@%an%x09%ae"], repo);
-  const counts = new Map<string, number>();
-  let author = "";
-  let commitFiles: string[] = [];
-  const flush = () => {
-    const isBot = rubric.components.botAuthorPatterns.some((p) => author.toLowerCase().includes(p.toLowerCase()));
-    const lockOnly = commitFiles.length > 0 && commitFiles.every((f) => rubric.components.lockfiles.includes(basename(f)));
-    if (!isBot && !lockOnly) {
-      for (const f of commitFiles) {
-        // Installing this skill, or committing its records, isn't work in the repo's components.
-        if (f.startsWith(".cursor/skills/agent-readiness/") || f.startsWith(".agent-readiness/")) continue;
-        if (rubric.components.generatedPatterns.some((g) => f.includes(g))) continue;
-        if (rubric.components.lockfiles.includes(basename(f))) continue;
-        const owner = owningComponent(f, comps);
-        if (owner) counts.set(owner.id, (counts.get(owner.id) ?? 0) + 1);
-      }
-    }
-    commitFiles = [];
-  };
-  if (r.ok) {
-    for (const line of r.stdout.split("\n")) {
-      if (line.startsWith("@@")) {
-        flush();
-        author = line.slice(2);
-      } else if (/^[AMD]\t/.test(line)) {
-        commitFiles.push(line.slice(2));
-      }
-    }
-    flush();
-  }
-  let total = 0;
-  for (const c of comps) {
-    c.changes = counts.get(c.id) ?? 0;
-    total += c.changes;
-  }
-  for (const c of comps) c.changeShare = total > 0 ? Math.round((c.changes / total) * 1000) / 1000 : Math.round((1 / comps.length) * 1000) / 1000;
-  return total;
 }
 
 function nodePins(tree: string, dir: string, pm: PackageManager | null, label: string, found: string[], missing: string[]): void {
@@ -561,14 +712,23 @@ function toolchain(tree: string, files: string[], pm: PackageManager | null, com
   let missing: string[] = [];
   const isNode = exists(join(tree, "package.json"));
   const isPy = files.some((f) => f.endsWith(".py"));
+  const nodeLang = (c: Component) => c.language === "ts" || c.language === "js";
   if (isNode) nodePins(tree, ".", pm, "", found, missing);
   for (const c of components.filter((x) => x.packageManager && x.path !== ".")) {
-    if (c.language !== "py") nodePins(tree, c.path, c.packageManager ?? null, ` for ${c.id}`, found, missing);
+    if (nodeLang(c)) nodePins(tree, c.path, c.packageManager ?? null, ` for ${c.id}`, found, missing);
   }
-  const nodeAnywhere = isNode || components.some((c) => c.packageManager && c.language !== "py");
+  const nodeAnywhere = isNode || components.some((c) => c.packageManager && nodeLang(c));
   if (isPy && !nodeAnywhere) {
     if (exists(join(tree, ".python-version"))) found.push(".python-version");
     else missing.push("the Python version (.python-version)");
+  }
+  // A language file pins its own toolchain, such as the go line in go.mod.
+  for (const c of components) {
+    const lang = languageFile(c.language);
+    if (!lang?.replay) continue;
+    const p = lang.replay.pins(tree, c.path);
+    found.push(...p.found);
+    missing.push(...p.missing.map((m) => (components.length > 1 ? `${m} for ${c.id}` : m)));
   }
   const pins = dockerfilePins(tree, dockerfile);
   const image = `.cursor/${dockerfile}`;
@@ -580,7 +740,8 @@ function toolchain(tree: string, files: string[], pm: PackageManager | null, com
   return { pinned: missing.length === 0 && found.length > 0, files: [...new Set(found)], missing };
 }
 
-const INSTRUCTION_PATTERNS: RegExp[] = [
+// Files written for agents: what they say is what an agent will do.
+const AGENT_PATTERNS: RegExp[] = [
   /(^|\/)AGENTS\.md$/,
   /(^|\/)CLAUDE\.md$/,
   /^\.cursorrules$/,
@@ -588,29 +749,95 @@ const INSTRUCTION_PATTERNS: RegExp[] = [
   /^\.github\/copilot-instructions\.md$/,
   /^\.github\/instructions\/.+\.instructions\.md$/,
   /^\.(cursor|claude|agents)\/skills\/[^/]+\/SKILL\.md$/,
-  /^README\.md$/i,
 ];
 
-export function instructionFiles(files: string[]): string[] {
-  return files.filter((f) => INSTRUCTION_PATTERNS.some((p) => p.test(f)) && !f.startsWith(".cursor/skills/agent-readiness/"));
+const INSTRUCTION_PATTERNS: RegExp[] = [...AGENT_PATTERNS, /^(\.github\/|docs\/)?CONTRIBUTING\.md$/i, /^README\.md$/i];
+
+export function agentFacing(file: string): boolean {
+  return AGENT_PATTERNS.some((p) => p.test(file));
 }
 
-// Lockfiles of package managers supported after a rubric's list was written. A frozen install has
-// to reproduce them too; the rubric's list still decides which commits count toward shares.
-const LATER_LOCKFILES = ["bun.lock", "bun.lockb"];
+// Agent instructions and contributor guides come first and the README last, so a README command
+// they already give is checked once, where it's written for people working on the repo.
+function instructionRank(f: string): number {
+  if (/^README\.md$/i.test(f)) return 2;
+  if (/(^|\/)SKILL\.md$/.test(f)) return 1;
+  return 0;
+}
 
-export function buildProfile(repo: string, tree: string, rubric: Rubric, commit = "HEAD"): Profile {
-  const files = listFiles(tree, { includeHidden: true });
+export function instructionFiles(files: string[]): string[] {
+  return files
+    .filter((f) => INSTRUCTION_PATTERNS.some((p) => p.test(f)) && !ownSkillPath(f))
+    .map((f, i) => ({ f, i }))
+    .sort((a, b) => instructionRank(a.f) - instructionRank(b.f) || a.i - b.i)
+    .map((x) => x.f);
+}
+
+// Bun's lockfiles, supported after the rubrics' lists were written. A frozen install has to reproduce
+// them too; the rubric's list still decides which commits count toward shares.
+const LATER_LOCKFILES = ecosystemOf("bun")!.lockfiles;
+
+const isCiFile = (f: string) => /^\.github\/workflows\/.+\.ya?ml$/.test(f) || f === ".gitlab-ci.yml" || f === ".circleci/config.yml" || f.startsWith(".buildkite/");
+
+const RUNNER_DEPS = /^(vitest|jest|mocha|jasmine|ava|tap|uvu|karma|@playwright\/test|cypress|pytest|nose2?|tox|nox|rspec|minitest|phpunit\/phpunit|pestphp\/pest)$/;
+
+// What else says a component has tests, besides files matching its test-file rule: a test runner
+// among its dependencies, a script named for tests, or a CI step that runs in its folder. "No tests"
+// stands only when none of these is there.
+function testSignals(tree: string, c: Component, ci: string[]): string[] {
+  const out = Object.keys(c.scripts ?? {}).filter((n) => /^(test|spec)/i.test(n)).map((n) => `a "${n}" script`);
+  const pkg = readPackageJson(join(tree, c.path));
+  const deps = Object.keys({ ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) }).filter((d) => RUNNER_DEPS.test(d));
+  const py = exists(join(tree, c.path, "pyproject.toml")) ? readText(join(tree, c.path, "pyproject.toml")) : "";
+  for (const m of py.matchAll(/["']?\b(pytest|nose2|tox|nox)\b/g)) deps.push(m[1]);
+  out.push(...[...new Set(deps)].map((d) => `${d} among its dependencies`));
+  if (c.path !== ".") {
+    const at = c.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const step = new RegExp(`(working-directory:\\s*\\.?/?${at}\\b|cd\\s+\\.?/?${at}\\b)[^\\n]*(?:\\n[^\\n]*){0,6}\\btest`, "i");
+    const hit = ci.find((f) => step.test(readText(join(tree, f))));
+    if (hit) out.push(`a CI step in ${hit} that runs in ${c.path}`);
+  }
+  return out;
+}
+
+export function buildProfile(repo: string, tree: string, rubric: Rubric, commit = "HEAD", maxFiles = MAX_FILES): Profile {
+  const { files, cut } = listFilesScoped(tree, { includeHidden: true, maxFiles, outputDirs: true });
   const pm = detectPackageManager(tree);
-  const { components, satellites } = discoverLayout(tree, files, basename(repo));
-  const totalChanges = computeChangeShares(repo, components, rubric, commit);
+  const counts: ChangeCounts = changeCounts(repo, rubric, commit);
+  const hintShare = rubric.components.satelliteHintShare;
+  const { components, satellites, members, excluded, units } = discoverLayout(tree, files, basename(repo), hintShare === undefined ? {} : { shareOf: (d) => shareUnder(counts, d), hintShare });
+  // A folder the file cap left partly unlisted may hold projects the scan never saw. Unless a
+  // component already covers it, it's listed with its own share of changes, so it can't vanish.
+  for (const dir of cut.filter((d) => !components.some((c) => c.path !== "." && within(c.path, d)))) {
+    let id = sanitizeId(dir);
+    for (let i = 2; components.some((c) => c.id === id); i++) id = `${sanitizeId(dir)}-${i}`;
+    components.push({ id, path: dir, language: "other", manifest: null, scripts: {}, changes: 0, changeShare: 0, assessed: false, lockfile: null, notAssessedReason: capCutReason(maxFiles) });
+  }
+  const excludedUnits = [...new Set([...units.filter((u) => u.placement === "excluded").map((u) => u.path), ...excluded])];
+  const unitFiles = units
+    .filter((u) => u.path === "." && u.placement === "satellite" && u.manifest)
+    .flatMap((u) => [u.manifest!, ...(u.manifest === "package.json" ? ["pnpm-workspace.yaml", "lerna.json"] : [])]);
+  const ownership = assignShares(components, satellites, counts, rubric, { members, excluded: excludedUnits, unitFiles });
+  const totalChanges = ownership.counted ? ownership.changes : components.reduce((s, c) => s + c.changes, 0);
   const supported = components.filter((c) => !c.notAssessedReason && rubric.mutation.languages.includes(c.language === "other" ? "x" : c.language));
   for (const c of components) {
     if (!c.notAssessedReason && c.language === "other") c.notAssessedReason = "no supported toolchain found";
+    // A supported stack whose language an older rubric doesn't list: say so, rather than no reason.
+    else if (!c.notAssessedReason && !rubric.mutation.languages.includes(c.language)) c.notAssessedReason = `${c.stack ? stack(c.stack).label : c.language} isn't scored under rubric ${rubric.version}`;
   }
-  supported.sort((a, b) => b.changeShare - a.changeShare);
+  // At an equal share, a package with a test script goes before one without, so a cap that falls
+  // among packages with no recent changes keeps the ones that can be tested.
+  const untested = (c: Component) => (c.language === "ts" || c.language === "js") && !hasTestScript(c.scripts);
+  supported.sort((a, b) => b.changeShare - a.changeShare || Number(untested(a)) - Number(untested(b)));
   supported.slice(0, rubric.components.maxAssessed).forEach((c) => (c.assessed = true));
   supported.slice(rubric.components.maxAssessed).forEach((c) => (c.notAssessedReason = `outside the ${rubric.components.maxAssessed} most active components`));
+  if (rubric.attribution) {
+    const ci = files.filter(isCiFile);
+    for (const c of components.filter((x) => x.assessed)) {
+      c.testFiles = ownTestFiles(files, { components, satellites }, c);
+      c.testSignals = testSignals(tree, c, ci);
+    }
+  }
   const envPath = join(tree, ".cursor", "environment.json");
   let environmentJson: Profile["environmentJson"] = null;
   if (exists(envPath)) {
@@ -622,16 +849,20 @@ export function buildProfile(repo: string, tree: string, rubric: Rubric, commit 
     }
   }
   return {
+    ...(counts.failed ? { sharesUnread: counts.failed } : {}),
     repoType: components.filter((c) => c.manifest).length > 1 ? "monorepo" : "single",
     packageManager: pm,
     manifests: files.filter((f) => /(^|\/)(package\.json|pyproject\.toml|setup\.py|requirements[^/]*\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(\.kts)?|Gemfile|composer\.json|Package\.swift|pubspec\.yaml|[^/]+\.(csproj|fsproj|vbproj|sln))$/.test(f) && !f.split("/").slice(0, -1).some((s) => SKIP_SEGMENT.test(s))),
     lockfiles: files.filter((f) => [...rubric.components.lockfiles, ...LATER_LOCKFILES].includes(basename(f)) && (dirname(f) === "." || components.some((c) => c.packageManager && c.path === dirname(f)))),
-    ciFiles: files.filter((f) => /^\.github\/workflows\/.+\.ya?ml$/.test(f) || f === ".gitlab-ci.yml" || f === ".circleci/config.yml" || f.startsWith(".buildkite/")),
+    ciFiles: files.filter(isCiFile),
     instructionFiles: instructionFiles(files),
-    toolchain: toolchain(tree, files, pm, components, environmentJson?.build?.dockerfile),
+    toolchain: toolchain(tree, files.filter((f) => !f.split("/").slice(0, -1).some((s) => OUTPUT_SEGMENT.test(s))), pm, components, environmentJson?.build?.dockerfile),
     environmentJson,
     components,
     satellites,
+    members,
+    units,
+    ownership,
     historyDays: rubric.components.historyDays,
     totalChanges,
   };

@@ -1,0 +1,20 @@
+{
+  "purpose": "A Ruby library pinned to Ruby 3.4.12 by .ruby-version, whose Gemfile.lock locks exactly the rake and minitest the Ruby 3.4 image ships, so the frozen bundle install needs no RubyGems. Container-mode Ruby verification is deferred to 0.3, so the default container run reports undetermined rather than sealing a level.",
+  "runs": [
+    {
+      "name": "default",
+      "level": 0,
+      "levels": {
+        "ruby-bundler": null
+      },
+      "top": [],
+      "startNow": null,
+      "noBlocker": false,
+      "safety": "pass",
+      "contract": {
+        "cmd-ruby-bundler-install": "BUNDLE_FROZEN=true bundle install",
+        "cmd-ruby-bundler-test": "bundle exec rake test"
+      }
+    }
+  ]
+}

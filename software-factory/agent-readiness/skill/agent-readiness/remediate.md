@@ -7,8 +7,10 @@ The rules in [SKILL.md](SKILL.md) still hold. You don't decide that a fix worked
 ## Before you start
 
 1. Take the step the user named, or the first step under "What moves the needle next" in `.agent-readiness/latest/report.md` (it is also part 1's "Next move"). Read its "Why it matters", "Done when" and steps in part 5.
-2. Work on a new branch. The audit reads `git archive HEAD`, so a fix only counts once it's committed.
+2. Work on a new branch. The audit reads the committed tree of HEAD, so a fix only counts once it's committed.
 3. If the item lists a decision ("Decision needed: ..."), ask the user before acting on it, unless they already gave the answer.
+4. Don't run the repo's tests, build or install in your shell, not to see a failure the user reported and not to check your fix (SKILL.md rule 2). Find the cause from the failing test, the commits since the last audit (`git log`, `git show`) and the last report. The new audit's replay runs the commands in a clean container; if it still fails, `readiness status` shows the failing evidence. Running them on this machine first needs the user's yes, asked once as rule 2 says.
+5. When a commit since the last audit broke a test that audit passed, and the user asks to get back to the level, restore the behaviour the test checks. Don't stop to ask whether the code or the test is right; in your reply, say that if the new behaviour was intended, the fix is to change the test to match it (never to skip it), and that a new audit proves either.
 
 ## The environment setup contract
 
@@ -38,10 +40,18 @@ Once the component's commands pass in a clean container:
 
 For an item like "Make worker's tests catch wrong behavior":
 
-1. The report names the file and the kind of fault, never the line or the edit. Don't look for planted-fault details in `.agent-readiness/`. The next audit plants fresh faults from a new seed, so tests aimed at old faults don't help.
+1. The sealed report names each missed fault's kind, file and line, so a person can see what the tests let through. Don't look for planted-fault details in `.agent-readiness/`. From rubric 2026-12-beta the next audit plants up to five of the faults the last audit missed again and reports whether they are now caught, but only faults no sealed report named as missed decide the estimate. Tests aimed only at the named lines therefore can't move a weak suite; tests that check the named files' behaviour as a whole can.
 2. Decide the intended behavior of the named files with the user when it isn't obvious, then write tests that assert results and edge cases.
-3. Never delete tests, add skip markers or loosen assertions. `readiness diff` flags all three.
-4. Prove it with a new audit: the fresh planted faults in that component must all be caught.
+3. Never delete tests, add skip markers or loosen assertions. `readiness diff` flags deleted test files in every supported language, and removed test cases and new skip markers in JavaScript, TypeScript and Python. It doesn't detect a loosened assertion.
+4. Prove it with a new audit: under rubric 2026-12-beta the estimate must be strong ([checks.md](references/checks.md#verifybehavioral_oracle-tests-catch-planted-faults)); under 2026-11-beta the tests must catch at least 60% of the faults planted in that component.
+
+## A type-check that doesn't cover the code
+
+For an item like "Make web's type-check cover src/cart.ts" (rubric 2026-12-beta):
+
+1. The report names the file and the line the audit planted; the type-check passed with that line in place.
+2. Change the checker's config, not the code: include the source in the tsconfig `include` or `files`, or in the paths mypy or pyright check, and make sure the script runs a type checker rather than only loading the code (`node --experimental-strip-types` checks no types).
+3. Commit, and prove it with a new audit; don't run the type-check in your shell to try it. It plants the same error and expects the type-check to fail on it and pass once it is gone. Never make the checker skip the planted line or the named file.
 
 ## Stale agent instructions
 
@@ -49,7 +59,7 @@ Fix each listed item in AGENTS.md, rules, skills or the README: the wrong packag
 
 ## Safety findings
 
-- **Committed secrets:** rotating them is the owner's decision. Never print a secret's value. Move the value to the secret store and remove it from the repo.
+- **Committed secrets:** rotating them is the owner's decision. Never print a secret's value. Move the value to the secret store or an environment variable the code reads, and delete the literal; a source or config file the app needs stays tracked. Only a dotenv file is taken out of version control. A value listed for review rather than blocking, such as a public client key the app ships, needs a decision, not a rotation.
 - **An install hook that pipes a download into a shell:** vendor the script and review it, or remove the hook.
 - **Tests that read production credentials:** replace them with a fake or a sandbox value from checked-in test config.
 

@@ -1,12 +1,18 @@
 import type { Rubric } from "./rubric.ts";
 import type { CompStates } from "./score.ts";
-import type { CondId, CondState, Component, HistoryLine, Level, OutcomeStats, ScenarioId, ScenarioSpec, Targets } from "./types.ts";
+import type { CondId, CondState, Component, HistoryLine, Level, OutcomeStats, Profile, ScenarioId, ScenarioSpec, Targets } from "./types.ts";
 
 export interface LevelResult {
   level: Level;
   couldBe: Level | null;
   missing: CondId[];
   unknown: CondId[];
+  // Unproven on this machine: no Level 1 condition failed, and every one left was blocked here. A
+  // result of its own, not Level 0: `level` stays 0 only so a rollup can take the minimum.
+  unproven?: boolean;
+  // Undetermined (from 2026-12-beta): no Level 1 condition failed for a reason in the repo, and the
+  // audit couldn't decide one that wasn't blocked here. Not Level 0 either; one fact settles it.
+  undetermined?: boolean;
 }
 
 type StateMap = Partial<Record<CondId, CondState>>;
@@ -17,17 +23,25 @@ export function statesOf(detail: CompStates): StateMap {
   return out;
 }
 
-function evaluate(conds: CondId[], states: StateMap): { met: boolean; missing: CondId[]; unknown: CondId[] } {
+// Not measured is open like unknown, but never blocked, so it can't make a level unproven.
+function evaluate(conds: CondId[], states: StateMap): { met: boolean; missing: CondId[]; unknown: CondId[]; blocked: boolean } {
   const missing = conds.filter((c) => states[c] === "not_met");
-  const unknown = conds.filter((c) => (states[c] ?? "unknown") === "unknown" || states[c] === "blocked");
-  return { met: missing.length === 0 && unknown.length === 0, missing, unknown };
+  const unknown = conds.filter((c) => {
+    const s = states[c] ?? "unknown";
+    return s === "unknown" || s === "blocked" || s === "not_measured";
+  });
+  return { met: missing.length === 0 && unknown.length === 0, missing, unknown, blocked: unknown.length > 0 && unknown.every((c) => states[c] === "blocked") };
 }
 
 // The standard level by default; a scenario swaps in its own Level 2 bar.
 export function componentLevel(rubric: Rubric, states: StateMap, scenarioId?: ScenarioId): LevelResult {
   const level2 = scenarioId ? rubric.scenarios.find((a) => a.id === scenarioId)!.level2 : rubric.level2;
   const l1 = evaluate(rubric.level1, states);
-  if (!l1.met) return { level: 0, couldBe: l1.missing.length === 0 ? 1 : null, missing: l1.missing, unknown: l1.unknown };
+  if (!l1.met) {
+    const unproven = l1.missing.length === 0 && l1.blocked;
+    const undetermined = rubric.attribution?.level0 === "attributed" && l1.missing.length === 0 && !l1.blocked;
+    return { level: 0, couldBe: l1.missing.length === 0 ? 1 : null, missing: l1.missing, unknown: l1.unknown, ...(unproven ? { unproven } : {}), ...(undetermined ? { undetermined } : {}) };
+  }
   const l2 = evaluate(level2, states);
   if (!l2.met) return { level: 1, couldBe: l2.missing.length === 0 ? 2 : null, missing: l2.missing, unknown: l2.unknown };
   return { level: 2, couldBe: null, missing: [], unknown: [] };
@@ -65,17 +79,24 @@ export function activeComponents(rubric: Rubric, components: Component[], previo
   return active;
 }
 
-export function repoLevel(levels: Map<string, LevelResult>, active: Set<string>): { level: Level; couldBe: Level | null; setBy: string[] } {
+// Unproven when every component that sets the minimum is itself unproven; undetermined when each is
+// unproven or undetermined and at least one is undetermined, since a rerun alone can't settle that.
+export function repoLevel(levels: Map<string, LevelResult>, active: Set<string>): { level: Level; couldBe: Level | null; setBy: string[]; unproven?: boolean; undetermined?: boolean } {
   const rows = [...levels.entries()].filter(([id]) => active.has(id));
   if (rows.length === 0) return { level: 0, couldBe: null, setBy: [] };
   const min = Math.min(...rows.map(([, l]) => l.level)) as Level;
   const setBy = rows.filter(([, l]) => l.level === min).map(([id]) => id);
   const couldBe = rows.filter(([, l]) => l.level === min).every(([, l]) => l.couldBe !== null) ? ((min + 1) as Level) : null;
-  return { level: min, couldBe, setBy };
+  const lowest = rows.filter(([, l]) => l.level === min);
+  const unproven = lowest.every(([, l]) => l.unproven);
+  const undetermined = !unproven && lowest.every(([, l]) => l.unproven || l.undetermined);
+  return { level: min, couldBe, setBy, ...(unproven ? { unproven } : {}), ...(undetermined ? { undetermined } : {}) };
 }
 
-export function partialCoverage(rubric: Rubric, components: Component[]): { partial: boolean; unassessedShare: number } {
-  const unassessedShare = components.filter((c) => !c.assessed).reduce((s, c) => s + c.changeShare, 0);
+// Under a rubric that counts them, changes no component holds aren't assessed either.
+export function partialCoverage(rubric: Rubric, components: Component[], ownership?: Profile["ownership"]): { partial: boolean; unassessedShare: number } {
+  const unowned = rubric.components.unowned === "counted" && ownership?.counted ? ownership.unownedShare : 0;
+  const unassessedShare = components.filter((c) => !c.assessed).reduce((s, c) => s + c.changeShare, 0) + unowned;
   return { partial: unassessedShare > rubric.repoLevel.partialCoverageShare, unassessedShare };
 }
 
@@ -89,6 +110,8 @@ export interface OutcomeLevelInput {
   previousAtLevel3: OutcomeStats | null;
   // The unbroken run of earlier audits at Level 3 or above, oldest first, for the streak rule.
   level3Run?: OutcomeStats[];
+  // The roadmap's owner, which Level 3 needs under level3.owner "required".
+  owner?: string | null;
 }
 
 export function targetsMet(rubric: Rubric, targets: Targets, outcomes: { agent: OutcomeStats; control: OutcomeStats }): { met: boolean; reasons: string[] } {
@@ -108,15 +131,33 @@ export function targetsMet(rubric: Rubric, targets: Targets, outcomes: { agent: 
   return { met: reasons.length === 0, reasons };
 }
 
-export function outcomeLevel(rubric: Rubric, input: OutcomeLevelInput): { level: Level | null; reasons: string[] } {
+// Why a component isn't at the next outcome level. not_measured only under a rubric with
+// level3.unmeasured; earlier rubrics read every reason as not met.
+export interface OutcomeReason {
+  state: "not_met" | "not_measured";
+  text: string;
+}
+
+export interface OutcomeLevelResult {
+  level: Level | null;
+  reasons: OutcomeReason[];
+}
+
+const missed = (text: string): OutcomeReason => ({ state: "not_met", text });
+const unmeasured = (rubric: Rubric, text: string): OutcomeReason => ({ state: rubric.level3.unmeasured === "not_measured" ? "not_measured" : "not_met", text });
+
+export function outcomeLevel(rubric: Rubric, input: OutcomeLevelInput): OutcomeLevelResult {
   if (!input.level2) return { level: null, reasons: [] };
-  if (!input.targets) return { level: null, reasons: ["no Level 3 targets are recorded"] };
-  if (!input.outcomes) return { level: null, reasons: ["outcomes weren't measured in this audit"] };
-  if (input.outcomes.truncated) return { level: null, reasons: ["the PR window held more PRs than gh returns at once, so Level 3 isn't measured from a partial window"] };
+  if (!input.targets) return { level: null, reasons: [unmeasured(rubric, "no Level 3 targets are recorded")] };
+  if (!input.outcomes) return { level: null, reasons: [unmeasured(rubric, "outcomes weren't measured in this audit")] };
+  if (input.outcomes.truncated) return { level: null, reasons: [unmeasured(rubric, "the PR window held more PRs than gh returns at once, so Level 3 isn't measured from a partial window")] };
   const days = input.outcomes.windowDays;
-  if (rubric.level3.rule === "measured-window" && days !== undefined && days !== rubric.outcomes.windowDays) return { level: null, reasons: [`Level 3 is measured over a ${rubric.outcomes.windowDays}-day window; this one was ${days} days`] };
+  if (rubric.level3.rule === "measured-window" && days !== undefined && days !== rubric.outcomes.windowDays) return { level: null, reasons: [unmeasured(rubric, `Level 3 is measured over a ${rubric.outcomes.windowDays}-day window; this one was ${days} days`)] };
+  // The targets are measured and reported either way, so a team sees its distance to them.
+  const noOwner = rubric.level3.owner === "required" && !input.owner?.trim() ? [unmeasured(rubric, "no owner is recorded; Level 3 needs one")] : [];
   const t = targetsMet(rubric, input.targets, input.outcomes);
-  if (!t.met) return { level: null, reasons: t.reasons };
+  if (!t.met) return { level: null, reasons: [...t.reasons.map(missed), ...noOwner] };
+  if (noOwner.length) return { level: null, reasons: noOwner };
   if (rubric.level4.rule === "streak") return streakLevel(rubric, input.outcomes.agent, input.level3Run ?? []);
   const prev = input.previousAtLevel3;
   if (prev) {
@@ -134,14 +175,14 @@ const crRate = (s: OutcomeStats) => (s.opened ? s.changesRequested / s.opened : 
 // that met the targets, and agent volume grew by volumeMultiplier over the run's first window
 // without the change-request rate rising. A Level 4 window stays in the run, so holding the
 // volume keeps Level 4, and a window below Level 3 starts the count again.
-function streakLevel(rubric: Rubric, now: OutcomeStats, run: OutcomeStats[]): { level: Level; reasons: string[] } {
+function streakLevel(rubric: Rubric, now: OutcomeStats, run: OutcomeStats[]): OutcomeLevelResult {
   const need = rubric.level4.consecutiveWindows;
   const windows = run.length + 1;
-  if (windows < need) return { level: 3, reasons: [`Level 4 needs ${need} back-to-back windows that meet the targets; this is window ${windows}`] };
+  if (windows < need) return { level: 3, reasons: [unmeasured(rubric, `Level 4 needs ${need} back-to-back windows that meet the targets; this is window ${windows}`)] };
   const first = run[0];
   const target = rubric.level4.volumeMultiplier * first.opened;
-  if (now.opened < target) return { level: 3, reasons: [`Level 4 needs at least ${target} agent PRs in a window, ${rubric.level4.volumeMultiplier} times the ${first.opened} of the first window at Level 3; this window has ${now.opened}`] };
-  if (crRate(now) > crRate(first)) return { level: 3, reasons: [`Level 4 needs change requests to stay at or below the first window's ${Math.round(crRate(first) * 100)}%; they rose to ${Math.round(crRate(now) * 100)}%`] };
+  if (now.opened < target) return { level: 3, reasons: [missed(`Level 4 needs at least ${target} agent PRs in a window, ${rubric.level4.volumeMultiplier} times the ${first.opened} of the first window at Level 3; this window has ${now.opened}`)] };
+  if (crRate(now) > crRate(first)) return { level: 3, reasons: [missed(`Level 4 needs change requests to stay at or below the first window's ${Math.round(crRate(first) * 100)}%; they rose to ${Math.round(crRate(now) * 100)}%`)] };
   return { level: 4, reasons: [] };
 }
 
@@ -167,7 +208,7 @@ export function level3Run(history: HistoryLine[], componentId: string, opts: Run
     }
     const s = h.outcomes?.byComponent?.[componentId];
     if (h.noLevel || !s || (h.levels[componentId] ?? 0) < 3) break;
-    if (opts.production && (h.seedPinned || h.outcomes?.source === "file")) break;
+    if (opts.production && (h.seedPinned || h.clockPinned || h.outcomes?.source === "file")) break;
     if ((opts.minOpened ?? 0) > s.opened) break;
     // A re-audit inside a window isn't a window of its own: skip it rather than end the run.
     const [from, to] = (h.outcomes?.window ?? "").split(" to ");

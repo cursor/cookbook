@@ -1,0 +1,56 @@
+diff --git a/package-lock.json b/package-lock.json
+index 0420dfb..8da905c 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "heldout-history",
+-  "version": "1.0.0",
++  "version": "1.1.0",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "heldout-history",
+-      "version": "1.0.0",
++      "version": "1.1.0",
+       "engines": {
+         "node": ">=22"
+       }
+diff --git a/package.json b/package.json
+index eb8b2fc..78ef6ea 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "heldout-history",
+-  "version": "1.0.0",
++  "version": "1.1.0",
+   "private": true,
+   "type": "module",
+   "engines": {
+diff --git a/src/cart.js b/src/cart.js
+index 76ad4cb..8e7ab7e 100644
+--- a/src/cart.js
++++ b/src/cart.js
+@@ -9,7 +9,7 @@ export function isValidCode(code) {
+   if (typeof code !== "string") {
+     return false;
+   }
+-  return code.length === 6;
++  return code.length === 6 && code === code.toUpperCase();
+ }
+ 
+ export function total(prices) {
+diff --git a/test/cart.test.js b/test/cart.test.js
+index bda5cbc..493657b 100644
+--- a/test/cart.test.js
++++ b/test/cart.test.js
+@@ -13,6 +13,7 @@ test("isValidCode wants a 6-character string", () => {
+   assert.equal(isValidCode("12345"), false);
+   assert.equal(isValidCode("1234567"), false);
+   assert.equal(isValidCode(123456), false);
++  assert.equal(isValidCode("abcdef"), false);
+ });
+ 
+ test("total adds the prices", () => {

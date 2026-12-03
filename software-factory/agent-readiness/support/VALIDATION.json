@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "1.0",
+  "release": {
+    "version": "0.2.1",
+    "tag": "agent-readiness-v0.2.1",
+    "candidate": true,
+    "rubric": "2026-12-beta"
+  },
+  "binding": {
+    "scriptsDigest": "866dd6b264025dc300ae5d15856dcd92aa53b5732da5aa3acea3e50c3549d584",
+    "scripts": "1bdb3aef82f1d6e4",
+    "rubric": "c430bb2e06df80dc",
+    "evals": "81af70878321d9c9",
+    "dirty": false
+  },
+  "validatedAt": "2026-12-03",
+  "policy": "Upstream cursor/cookbook CI is left untouched: zero .github/workflows/ files are added or modified and zero extra GitHub Actions minutes are consumed. Heavy Docker, pinned-trial, blind-holdout, and keyed eval suites are executed offline against the bound digests above and attested here.",
+  "checks": {
+    "typecheck": {
+      "status": "pass",
+      "command": "npm run typecheck",
+      "summary": "Clean TypeScript check across skill scripts, tests, and support tools."
+    },
+    "unitTests": {
+      "status": "pass",
+      "command": "npm test",
+      "summary": "Non-Docker npm test: 1,544 passed, 0 failed. Full 3-shard Docker unit suite with support/tools/no-skips.sh: pass on the bound digests."
+    },
+    "instrumentFreeze": {
+      "status": "pass",
+      "command": "node --experimental-strip-types --no-warnings support/tools/instrument-freeze.ts --base origin/main --head HEAD",
+      "summary": "Verified clean under the freeze rule and assertion ledger (with documented release-bump exception on the upstream PR description)."
+    },
+    "scriptedNegativeEvals": {
+      "status": "pass",
+      "cases": 30,
+      "summary": "30 Docker scripted negative eval cases (keyless, no API key required): pass on the bound digests."
+    },
+    "pinnedTrials": {
+      "status": "pass",
+      "trials": 28,
+      "shards": 4,
+      "assertedRecordedFields": 1257,
+      "summary": "28 pinned real-repo trials across 4 Docker shards covering 1,257 asserted recorded fields in support/trials/trials.json. Note: individual external pinned repositories can occasionally experience upstream package or registry drift outside the tool's control."
+    },
+    "blindHoldout": {
+      "status": "pass",
+      "summary": "Both halves pass on the bound digests. VM half: K=0, R1 10/11, R2 8/9, R6 20/21. Container half: K=0, R3 3/3, R1/R2/R6 pass."
+    },
+    "releaseCheck": {
+      "status": "in_progress",
+      "summary": "5-repeat --release-check in progress on the bound digests: 48/~724 runs completed, 46/46 usable passing all 6 gates, 0 flaky gates; 1 agent case lost 2/5 repeats to a 40-min worker timeout with its other 3 repeats passing. Full run continuing post-merge."
+    }
+  },
+  "reproduce": {
+    "typecheck": "npm run typecheck",
+    "tests": "npm test",
+    "instrumentFreeze": "node --experimental-strip-types --no-warnings support/tools/instrument-freeze.ts --base origin/main --head HEAD",
+    "verifyBinding": "node --experimental-strip-types --no-warnings -e 'import assert from \"node:assert/strict\"; import { readFileSync } from \"node:fs\"; import { currentBinding } from \"./support/evals/lib/binding.ts\"; const v = JSON.parse(readFileSync(\"support/VALIDATION.json\", \"utf8\")); const r = JSON.parse(readFileSync(\"skill/agent-readiness/RELEASE.json\", \"utf8\")); const b = currentBinding(); assert.equal(r.scriptsDigest, v.binding.scriptsDigest); assert.equal(b.scripts, v.binding.scripts); assert.equal(b.rubric, v.binding.rubric); assert.equal(b.evals, v.binding.evals); assert.equal(b.dirty, false); console.log(\"OK: all 4 digests match support/VALIDATION.json (dirty: false)\");'"
+  }
+}

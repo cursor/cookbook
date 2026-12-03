@@ -8,9 +8,12 @@ import { saveDraft } from "../skill/agent-readiness/scripts/lib/workspace.ts";
 import { paths } from "../skill/agent-readiness/scripts/lib/workspace.ts";
 import { commitAll, materialize, readiness } from "../support/tools/fixture.ts";
 
+// These replays exercise host mode, which runs only on the user's yes.
+const HOST = { SA_READINESS_ALLOW_HOST: "1" };
+
 function hostAudit(fixture: string, extra: string[] = [], env: Record<string, string> = {}) {
   const repo = materialize(fixture);
-  const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", ...extra], env);
+  const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", ...extra], { ...HOST, ...env });
   assert.equal(r.code, 0, r.out);
   return repo;
 }
@@ -40,7 +43,7 @@ describe("CLI", { concurrency: 4 }, () => {
   });
 
   test("contract add and run refuse components the scan didn't find or can't assess", () => {
-    const repo = materialize("nested-apps-dotnet");
+    const repo = materialize("nested-apps-swift");
     assert.equal(readiness(repo, ["init", "--tier", "local-exec"]).code, 0);
     assert.equal(readiness(repo, ["scan"]).code, 0);
     const add = (component: string) => readiness(repo, ["contract", "add", "--kind", "typecheck", "--component", component, "--cmd", "npm run lint", "--source", "agent", "--reason", "the documented check"]);
@@ -49,9 +52,9 @@ describe("CLI", { concurrency: 4 }, () => {
     assert.match(unknown.out, /No component named storefront\. Use \* for a repo-wide command or one of: admin-web, buyer-web\./);
     const skipped = add("commerce-core");
     assert.notEqual(skipped.code, 0);
-    assert.match(skipped.out, /commerce-core isn't assessed \(\.NET isn't supported yet\), so replay wouldn't run its commands/);
+    assert.match(skipped.out, /commerce-core isn't assessed \(Swift isn't supported yet\), so replay wouldn't run its commands/);
     assert.equal(add("buyer-web").code, 0);
-    const run = readiness(repo, ["run", "--component", "storefront"]);
+    const run = readiness(repo, ["run", "--component", "storefront"], HOST);
     assert.notEqual(run.code, 0);
     assert.match(run.out, /No component named storefront/);
     const duplicate = readiness(repo, ["contract", "add", "--kind", "test", "--component", "buyer-web", "--cwd", "apps/buyer-web", "--cmd", "npm test", "--source", "README.md:3", "--reason", "the documented test command"]);
@@ -66,16 +69,16 @@ describe("CLI", { concurrency: 4 }, () => {
     assert.doesNotMatch(json, /blocked: blocked:/);
     const scenario = readiness(repo, ["scenario", "add", "bug_fixes", "--components", "commerce-core"]);
     assert.notEqual(scenario.code, 0);
-    assert.match(scenario.out, /commerce-core isn't assessed \(\.NET isn't supported yet\), so it has no level for a scenario to break down\. Use one of: admin-web, buyer-web\./);
+    assert.match(scenario.out, /commerce-core isn't assessed \(Swift isn't supported yet\), so it has no level for a scenario to break down\. Use one of: admin-web, buyer-web\./);
     assert.doesNotMatch(scenario.out, /replay/);
   });
 
   test("status words every tier as the report does", () => {
     const repo = materialize("healthy-node");
-    for (const args of [["init", "--tier", "local-exec"], ["scan"], ["scenario", "add", "bug_fixes", "--components", "healthy-node"], ["replay", "--runtime", "none", "--no-mutants"]]) assert.equal(readiness(repo, args).code, 0, args.join(" "));
+    for (const args of [["init", "--tier", "local-exec"], ["scan"], ["scenario", "add", "bug_fixes", "--components", "healthy-node"], ["replay", "--runtime", "none", "--no-mutants"]]) assert.equal(readiness(repo, args, HOST).code, 0, args.join(" "));
     const status = readiness(repo, ["status"]).out;
-    assert.match(status, /Repo level: Level 1 unproven on this machine \(could be 1\)/);
-    assert.match(status, /healthy-node: Level 1 unproven on this machine \(could be 1\); scenarios bug_fixes Level 1 unproven on this machine \(could be 1\)/);
+    assert.match(status, /Repo level: Unproven on this machine \(could be 1\)/);
+    assert.match(status, /healthy-node: Unproven on this machine \(could be 1\); scenarios bug_fixes Unproven on this machine \(could be 1\)/);
     assert.doesNotMatch(status, /level Level/);
   });
 
@@ -93,7 +96,7 @@ describe("CLI", { concurrency: 4 }, () => {
     const stamp = "node -e \"const fs=require('fs');for(const f of fs.readdirSync('src'))fs.writeFileSync('src/'+f,'// built\\n'+fs.readFileSync('src/'+f,'utf8'))\"";
     writeFileSync(join(repo, "package.json"), JSON.stringify({ ...pkg, scripts: { ...pkg.scripts, build: stamp } }, null, 2));
     commitAll(repo, "Stamp sources at build time");
-    const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none"]);
+    const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none"], HOST);
     assert.equal(r.code, 0, r.out);
     const report = JSON.parse(readFileSync(join(repo, ".agent-readiness/latest/report.json"), "utf8"));
     const evidence = report.details.evidence as { summary: string; result: string }[];
@@ -110,30 +113,27 @@ describe("CLI", { concurrency: 4 }, () => {
     assert.match(scan.out, /Agent work in the history \(1 agent branch merge\)\. Offer --tier external-systems/);
   });
 
-  test("on a host fallback, a missing tool blocks the checks, and with no real results part 1 gives no level", () => {
+  test("in host mode, a missing tool blocks the checks, and with every Level 1 check blocked the result is unproven, not a level", () => {
     const repo = materialize("healthy-node");
     mkdirSync(join(repo, ".cursor"));
     writeFileSync(join(repo, ".cursor/environment.json"), JSON.stringify({ install: "readiness-test-missing-toolchain restore && npm ci" }));
     const pkg = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
     writeFileSync(join(repo, "package.json"), JSON.stringify({ ...pkg, scripts: { ...pkg.scripts, preinstall: "readiness-test-missing-toolchain check" } }, null, 2));
     commitAll(repo, "Declare the install");
-    const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--no-mutants"]);
+    const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--no-mutants"], HOST);
     assert.equal(r.code, 0, r.out);
     const report = JSON.parse(readFileSync(join(repo, ".agent-readiness/latest/report.json"), "utf8"));
-    assert.equal(report.maturity.outcome, "not_assessed");
+    assert.deepEqual([report.maturity.outcome, report.maturity.unproven], ["blocked", true]);
     assert.equal(report.maturity.confidence.level, "low");
-    assert.equal(report.executive.heading, "Not assessed: no check could run on this machine");
+    assert.equal(report.executive.heading, "Unproven on this machine: no Level 1 check failed, and 3 were blocked here");
     assert.deepEqual(report.actions, [], "no fix is offered for a limit of this machine");
-    assert.match(report.executive.headline, /^Nothing could be checked on this machine, so this audit gives no level: readiness-test-missing-toolchain is not installed on this machine\./);
+    assert.match(report.executive.headline, /^Level 1 couldn't be proved for healthy-node because this machine has no container runtime and readiness-test-missing-toolchain is not installed on this machine\./);
     assert.match(report.executive.coverage, /Level 1 isn't provable on this machine: it has no container runtime, so setup ran in a fresh copy on the host\./);
     assert.match(report.executive.coverage, /On this machine readiness-test-missing-toolchain is not installed, an environment limit rather than a repo defect\./);
+    assert.ok(report.maturity.capReasons.every((c: { state: string }) => c.state === "blocked"));
     assert.ok(report.details.evidence.some((e: { result: string }) => e.result === "blocked"));
     assert.ok(report.details.evidence.filter((e: { result: string }) => e.result === "not_run").every((e: { where: string }) => e.where === "not run"), "a step that never ran doesn't say where it ran");
-    assert.deepEqual(report.components.included.map((c: { level: number | null }) => c.level), [null]);
-    const history = readFileSync(join(repo, ".agent-readiness/history/history.jsonl"), "utf8");
-    assert.match(history, /"note":"no level: nothing could run on this machine/);
-    const status = readiness(repo, ["history"]).out;
-    assert.match(status, /repo not assessed/);
+    assert.deepEqual(report.components.included.map((c: { level: number | null; unproven: boolean }) => [c.level, c.unproven]), [[0, true]]);
   });
 
   test("when one app's toolchain blocks the shared install, the other apps still install, run and get planted faults on their own", () => {
@@ -141,7 +141,7 @@ describe("CLI", { concurrency: 4 }, () => {
     // A tool no machine has stands in for the .NET SDK, so the test doesn't depend on the runner.
     writeFileSync(join(repo, ".cursor/environment.json"), JSON.stringify({ install: "readiness-test-dotnet restore services/commerce-core/CommerceCore.csproj && cd apps/buyer-web && npm ci" }));
     commitAll(repo, "Install through one script");
-    const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none"]);
+    const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none"], HOST);
     assert.equal(r.code, 0, r.out);
     const report = JSON.parse(readFileSync(join(repo, ".agent-readiness/latest/report.json"), "utf8"));
     const ev = (component: string, kind: string) => report.details.evidence.filter((e: { component: string; ran: string; summary: string }) => e.component === component && (e.summary.startsWith(kind) || e.summary.includes(kind)));
@@ -152,13 +152,22 @@ describe("CLI", { concurrency: 4 }, () => {
       assert.ok(ev(app, "planted faults").length > 0, `${app} got planted faults`);
       assert.ok(ev(app, "test passed (").some((e: { summary: string }) => /^test passed \(\d+ of \d+ tests\)$/.test(e.summary)), `${app}'s test count is in the report`);
     }
-    assert.ok(report.details.evidence.some((e: { summary: string }) => /^caught 0 of \d+ planted faults; missed: \w+ at apps\/admin-web\/src\/roles\.js:\d+/.test(e.summary)), "the missed faults are named by operator and line");
+    assert.ok(report.details.evidence.some((e: { summary: string }) => /^caught 0 of \d+ planted faults(, below the \d+% the rubric requires| \(0%\): weak, at most \d+% with 95% confidence)?(; a comment added to \S+ left the tests passing)?; missed: \w+ at apps\/admin-web\/src\/roles\.js:\d+/.test(e.summary)), "the missed faults are named by operator and line");
     assert.equal(report.actions[0].itemId, "faults:admin-web", "the test gap can start now, without the clean container");
     assert.equal(report.actions[0].startNow, true);
     assert.match(report.executive.gaps[0].blocks, /^Can start now; blocks Level 2 for admin-web/);
     assert.equal(report.maturity.outcome, "blocked", "real results exist, and Level 1 still needs a clean container");
-    assert.equal(report.executive.heading, "Level 1 unproven on this machine: no Level 1 check failed, and 3 were blocked here", "install, build and test, each blocked without a container");
-    assert.ok(report.components.included.every((c: { level: number; capReasons: { state: string }[] }) => c.level === 0 && c.capReasons.every((x) => x.state === "blocked")), JSON.stringify(report.components.included));
+    // The .NET services have no test project, a gap no machine can unblock, so the repo is not bootable rather than unproven.
+    assert.equal(report.executive.heading, "Level 0 of 4, not bootable; Level 1 isn't met, and some of its checks were blocked on this machine");
+    const included = report.components.included as { id: string; level: number; capReasons: { state: string; condition?: string }[] }[];
+    assert.deepEqual(Object.fromEntries(included.map((c) => [c.id, c.level])), { "admin-web": 0, "buyer-web": 0, "commerce-core": 0, "identity-dev": 0 });
+    for (const app of ["buyer-web", "admin-web"]) assert.ok(included.find((c) => c.id === app)!.capReasons.every((x) => x.state === "blocked"), `${app} is held back only by what this machine blocks`);
+    // Whether this machine has a .NET SDK only changes why the services' own installs are blocked here
+    // (a missing tool, or host mode), not that they are.
+    for (const service of ["commerce-core", "identity-dev"]) {
+      assert.ok(included.find((c) => c.id === service)!.capReasons.some((x) => x.state === "blocked" && x.condition === "clean.install"), `${service}'s clean install is blocked on this machine`);
+      assert.ok(ev(service, "no test command found").length > 0, `${service} has no test project`);
+    }
   });
 
   test("a sealed audit refuses further writes", () => {
@@ -227,7 +236,7 @@ describe("CLI", { concurrency: 4 }, () => {
     const dir = join(repo, ".agent-readiness/feedback");
     const bundle = JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]), "utf8"));
     assert.equal(bundle.check, "bootstrap.cold_replay");
-    assert.equal(bundle.rubric, "2026-11-alpha");
+    assert.equal(bundle.rubric, "2026-12-beta");
     assert.ok(!JSON.stringify(bundle).includes("outputTail"));
     assert.ok(!JSON.stringify(bundle).includes("isAdult"));
   });
@@ -250,7 +259,7 @@ describe("CLI", { concurrency: 4 }, () => {
     const repo = hostAudit("healthy-node", ["--no-mutants"]);
     readiness(repo, ["history", "push"]);
     rmSync(join(repo, ".agent-readiness/history"), { recursive: true });
-    assert.equal(readiness(repo, ["audit", "--runtime", "none", "--no-mutants"]).code, 0);
+    assert.equal(readiness(repo, ["audit", "--runtime", "none", "--no-mutants"], HOST).code, 0);
     readiness(repo, ["history", "push"]);
     const lines = execFileSync("git", ["show", "agent-readiness/history:history.jsonl"], { cwd: repo, encoding: "utf8" }).trim().split("\n");
     assert.equal(lines.length, 2);
@@ -263,7 +272,7 @@ describe("CLI", { concurrency: 4 }, () => {
     const f = join(repo, "test/pricing.test.js");
     writeFileSync(f, readFileSync(f, "utf8").replace('test("discount takes 10 off from 100"', 'test.skip("discount takes 10 off from 100"'));
     commitAll(repo, "Skip a test");
-    assert.equal(readiness(repo, ["audit", "--runtime", "none", "--no-mutants"]).code, 0);
+    assert.equal(readiness(repo, ["audit", "--runtime", "none", "--no-mutants"], HOST).code, 0);
     const d = readiness(repo, ["diff"]);
     assert.equal(d.code, 1);
     assert.match(d.out, /new skip markers/);
@@ -277,6 +286,23 @@ describe("CLI", { concurrency: 4 }, () => {
     assert.match(readiness(repo, ["validate", ".agent-readiness/roadmap.json"]).out, /valid roadmap/);
     writeFileSync(join(repo, "bad.json"), JSON.stringify({ schema: "agent-readiness/report@1" }));
     assert.match(readiness(repo, ["validate", "bad.json"]).out, /not a valid report/);
-    assert.match(readiness(repo, ["version"]).out, /agent-readiness skill 0\.1\.0 \(agent-readiness-v0\.1\.0\), rubric 2026-11-alpha/);
+    const release = JSON.parse(readFileSync(join(import.meta.dirname, "..", "skill", "agent-readiness", "RELEASE.json"), "utf8")) as { version: string; tag: string };
+    assert.ok(readiness(repo, ["version"]).out.startsWith(`agent-readiness skill ${release.version} (${release.tag}), rubric 2026-12-beta\n`));
+  });
+});
+
+describe("a sealed report of an older tree says it doesn't describe HEAD", () => {
+  test("verify-seal and diff name the audited commit once HEAD's code differs, and stay quiet for a records-only commit", () => {
+    const repo = materialize("healthy-node");
+    assert.equal(readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none"]).code, 0);
+    const note = /NOTE: aud-\S+ audited [0-9a-f]{7}; HEAD \([0-9a-f]{7}\) is 2 commits later and different code, so this report doesn't describe HEAD\. Run a new audit, or `readiness recheck`/;
+    assert.doesNotMatch(readiness(repo, ["verify-seal"]).out, /doesn't describe HEAD/);
+    commitAll(repo, "Commit the readiness records");
+    assert.doesNotMatch(readiness(repo, ["verify-seal"]).out, /doesn't describe HEAD/, "a commit of .agent-readiness/ alone changes no code");
+    const f = join(repo, "src/pricing.js");
+    writeFileSync(f, readFileSync(f, "utf8").replace("if (total >= 100) {", "if (total > 100) {"));
+    execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "user.name=Contributor A", "-c", "user.email=a@example.com", "commit", "-q", "-am", "Change the discount rule"], { cwd: repo });
+    assert.match(readiness(repo, ["verify-seal"]).out, note);
+    assert.match(readiness(repo, ["diff", "latest", "latest"]).out, note);
   });
 });

@@ -1,8 +1,8 @@
 import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import type { Rubric } from "./rubric.ts";
-import { strengthRank } from "./rubric.ts";
-import { ELEVATED } from "./static.ts";
+import { evidenceLabel, strengthRank } from "./rubric.ts";
+import { SUDO } from "./patterns.ts";
 import type { Audit, ContractCommand, Diagnosis, Evidence } from "./types.ts";
 import { SKILL_ROOT, exists, fail, readText, writeText } from "./util.ts";
 import { serviceLabel } from "./diagnose.ts";
@@ -38,9 +38,9 @@ function advice(d: Diagnosis, startCmd: string | null): string {
 
 export function renderVerifySkill(audit: Audit, rubric: Rubric, include: string[] = [], earlier: Audit[] = []): { text: string; commands: ContractCommand[] } {
   // A sudo command never goes into agent setup, even when it passed inside the throwaway container.
-  const allowed = new Set(audit.contract.filter((c) => passingEvidence(audit, c, rubric) && !ELEVATED.test(c.command)).map((c) => c.id));
+  const allowed = new Set(audit.contract.filter((c) => passingEvidence(audit, c, rubric) && !SUDO.test(c.command)).map((c) => c.id));
   for (const id of include) {
-    if (ELEVATED.test(audit.contract.find((c) => c.id === id)?.command ?? "")) fail(`Refusing to include ${id}: it uses sudo, and agent setup must work without it.`);
+    if (SUDO.test(audit.contract.find((c) => c.id === id)?.command ?? "")) fail(`Refusing to include ${id}: it uses sudo, and agent setup must work without it.`);
     if (!allowed.has(id)) fail(`Refusing to include ${id}: the audit has no passing run of it. Only commands the audit ran and saw pass go into the verify skill.`);
   }
   const pick = (kinds: string[]) => audit.contract.filter((c) => kinds.includes(c.kind) && allowed.has(c.id));
@@ -50,8 +50,8 @@ export function renderVerifySkill(audit: Audit, rubric: Rubric, include: string[
   if (verify.length === 0) fail("No build, lint, type-check or test command passed in this audit, so there is nothing to put in a verify skill. Fix the setup first and re-audit.");
   const line = (c: ContractCommand) => "```bash\n" + (c.cwd && c.cwd !== "." ? `(cd ${c.cwd} && ${c.command})` : c.command) + "\n```";
   const strongest = [...doctor, ...install, ...verify]
-    .map((c) => passingEvidence(audit, c, rubric)!.strength)
-    .sort((a, b) => strengthRank(rubric, b) - strengthRank(rubric, a))[0];
+    .map((c) => passingEvidence(audit, c, rubric)!)
+    .sort((a, b) => strengthRank(rubric, b.strength) - strengthRank(rubric, a.strength) || Number(b.where === "disposable_vm") - Number(a.where === "disposable_vm"))[0];
   const startCmd = audit.contract.find((c) => c.kind === "start" && allowed.has(c.id))?.command ?? null;
   const failures = [audit, ...earlier].flatMap((a) => a.evidence.filter((e) => e.result === "fail" && e.diagnosis));
   const seen = new Set<string>();
@@ -67,7 +67,7 @@ export function renderVerifySkill(audit: Audit, rubric: Rubric, include: string[
   const text = template
     .replaceAll("{{repo}}", audit.repo.name)
     .replaceAll("{{auditId}}", audit.id)
-    .replace("{{strengthLabel}}", rubric.strengthLabels[strongest])
+    .replace("{{strengthLabel}}", evidenceLabel(rubric, strongest))
     .replace("{{doctor}}", doctor.map(line).join("\n\n") || "No setup check was recorded.")
     .replace("{{install}}", install.map(line).join("\n\n") || "No install step is needed.")
     .replace("{{verify}}", verify.map(line).join("\n\n"))

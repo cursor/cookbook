@@ -1,0 +1,219 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { diagnose, registryFetch } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
+import { componentLevel, statesOf } from "../skill/agent-readiness/scripts/lib/levels.ts";
+import { OFFLINE_CONFIRMED, confirmationEvidence, evidenceFromPhase, newBudget, runContract } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import type { Executor } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
+import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
+import type { Audit, Evidence } from "../skill/agent-readiness/scripts/lib/types.ts";
+import { makeAudit, reportFor } from "./helpers.ts";
+
+const next = loadRubric("2026-12-beta");
+const beta = loadRubric("2026-11-beta");
+
+const states = (audit: Audit, rubric = next) => componentStates(audit, rubric, "app");
+const level = (audit: Audit, rubric = next) => componentLevel(rubric, statesOf(states(audit, rubric)));
+
+// The app's test run as the replay records it: failed with the network cut, then the later rows.
+function onlyOnline(rows: { online: Evidence["result"][]; confirm?: Evidence["result"]; fetchFrom?: string }): Audit {
+  const audit = makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }] });
+  const first = audit.evidence.find((e) => e.condition === "clean.test")!;
+  Object.assign(first, {
+    result: "fail",
+    summary: "test failed: a test tried to reach the network, which is off while tests run",
+    diagnosis: { cause: "network", detail: rows.fetchFrom ? `the test run tried to fetch a dependency or plugin from ${rows.fetchFrom}` : "a test tried to reach the network, which is off while tests run", ...(rows.fetchFrom ? { fetchFrom: rows.fetchFrom } : {}) },
+    attribution: { verdict: "environment", basis: "experiment", changed: "network", detail: "the tests passed when run again with the network on" },
+  });
+  let prev = first;
+  for (const result of rows.online) {
+    const row: Evidence = { ...first, id: `ev-0${audit.evidence.length + 10}`, result, network: "on", summary: `test ${result}, with the network on`, diagnosis: undefined, attribution: undefined, supersededBy: undefined };
+    prev.supersededBy = row.id;
+    audit.evidence.push(row);
+    prev = row;
+  }
+  if (rows.confirm) {
+    audit.evidence.push({ id: "ev-090", checkId: "bootstrap.cold_replay", condition: "clean.offline", component: "app", strength: "clean_replay", where: "container", result: rows.confirm, command: first.command, cwd: "app", summary: `confirmation ${rows.confirm}`, at: first.at, ...(rows.confirm === "fail" ? { attribution: { verdict: "repo" as const, basis: "experiment" as const, changed: "network" as const, detail: OFFLINE_CONFIRMED } } : {}) });
+  }
+  return audit;
+}
+
+describe("offline tests at Level 2 (2026-12-beta, option 5A)", () => {
+  test("tests that pass in a container, whose network is cut for them, meet it", () => {
+    const audit = makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }] });
+    assert.deepEqual([states(audit)["clean.offline"].state, states(audit)["clean.offline"].reason], ["met", "passed with the network cut"]);
+    assert.equal(level(audit).level, 2);
+  });
+
+  test("a pass only with the network on fails it only when a second run with it cut fails again, citing all three runs", () => {
+    const audit = onlyOnline({ online: ["pass"], confirm: "fail" });
+    const s = states(audit)["clean.offline"];
+    assert.equal(s.state, "not_met");
+    assert.equal(s.reason, "the tests pass only with the network on: they failed with it cut, passed with it on, and failed again with it cut");
+    assert.deepEqual(s.evidence, ["ev-002", "ev-013", "ev-090"]);
+    assert.deepEqual(s.state === "not_met" && s.grounds, [{ kind: "experiment", changed: "network", control: "ev-013", runs: [{ network: "cut", result: "fail", cause: "network" }, { network: "on", result: "pass" }, { network: "cut", result: "fail" }], evidence: ["ev-002", "ev-013", "ev-090"] }]);
+    assert.equal(states(audit)["clean.test"].state, "met", "Level 1 still holds with the network on");
+    assert.deepEqual(level(audit), { level: 1, couldBe: null, missing: ["clean.offline"], unknown: [] });
+    const r = reportFor(audit);
+    assert.deepEqual(r.roadmap.items.filter((i) => i.status === "next" && i.id !== "owner").map((i) => i.id), ["clean.offline:app"]);
+    assert.match(r.actions[0].title, /^Make app's tests pass without the network$/);
+    assert.match(r.executive.headline, /^Agents can build and test app, but its tests pass only with the network on/);
+    assert.equal(r.details.checks.find((c) => c.id === "bootstrap.cold_replay")!.ok, false);
+  });
+
+  test("one flaky failure with the network cut never blames the repo: a second run that passes, or none, leaves it undetermined", () => {
+    for (const [audit, why] of [
+      [onlyOnline({ online: ["pass"], confirm: "pass" }), /that failure was flaky rather than a need for the network/],
+      [onlyOnline({ online: ["pass"] }), /the second run with it cut that would settle whether they need it didn't run/],
+      [onlyOnline({ online: ["fail", "pass"] }), /passed only on a second try with it on, so they are flaky/],
+    ] as const) {
+      const s = states(audit)["clean.offline"];
+      assert.equal(s.state, "unknown");
+      assert.match(s.reason, /^undetermined: /);
+      assert.match(s.reason, why);
+      assert.deepEqual(level(audit), { level: 1, couldBe: 2, missing: [], unknown: ["clean.offline"] });
+    }
+  });
+
+  test("a second run with the network cut that this machine blocked reads blocked, never not met", () => {
+    const audit = onlyOnline({ online: ["pass"], confirm: "fail" });
+    const conf = audit.evidence.find((e) => e.id === "ev-090")!;
+    conf.blocked = "the test ran out of memory on this machine";
+    delete conf.attribution;
+    const s = states(audit)["clean.offline"];
+    assert.equal(s.state, "blocked");
+    assert.equal(s.reason, "the second run with the network cut was blocked on this machine (the test ran out of memory on this machine), so whether the tests need the network is unproven here");
+    assert.deepEqual(s.evidence, ["ev-002", "ev-013", "ev-090"]);
+    assert.deepEqual(level(audit), { level: 1, couldBe: 2, missing: [], unknown: ["clean.offline"] });
+  });
+
+  test("a test run that fetched a dependency from a package registry is an install gap, undetermined, not tests that need the network", () => {
+    const audit = onlyOnline({ online: ["pass"], confirm: "fail", fetchFrom: "repo.maven.apache.org" });
+    const s = states(audit)["clean.offline"];
+    assert.equal(s.state, "unknown");
+    assert.match(s.reason, /^undetermined: the test run fetched a dependency or plugin from repo\.maven\.apache\.org with the network cut, which is a gap in the install rather than tests that need the network/);
+  });
+
+  test("where this machine can't cut the network it is blocked, so the component reads Level 1 that could be Level 2", () => {
+    const vm = makeAudit({ components: [{ id: "app", share: 1, faults: "pass", where: "disposable_vm" }] });
+    for (const e of vm.evidence) e.strength = "clean_replay";
+    vm.environment.proofEnv = { kind: "disposable_vm", id: "vm", imageSource: null, network: "on", canary: { ok: true, checks: [] }, proves: true };
+    assert.equal(states(vm)["clean.offline"].state, "blocked");
+    assert.match(states(vm)["clean.offline"].reason, /because this VM couldn't cut it/);
+    assert.deepEqual(level(vm), { level: 1, couldBe: 2, missing: [], unknown: ["clean.offline"] });
+    vm.environment.proofEnv.network = "cut";
+    assert.equal(states(vm)["clean.offline"].state, "met");
+    assert.equal(level(vm).level, 2);
+  });
+
+  test("on a VM that can't cut the network, the headline names the network as what kept Level 2 from being proved, not a container runtime", () => {
+    const vm = makeAudit({ components: [{ id: "app", share: 1, faults: "pass", where: "disposable_vm" }] });
+    for (const e of vm.evidence) e.strength = "clean_replay";
+    vm.environment.containerRuntime = null;
+    vm.environment.proofEnv = { kind: "disposable_vm", id: "vm", imageSource: null, network: "on", canary: { ok: true, checks: [] }, proves: true };
+    const r = reportFor(vm);
+    assert.deepEqual([r.maturity.level, r.maturity.outcome], [1, "blocked"]);
+    assert.match(r.executive.headline, /^Level 2 couldn't be proved for app because the network couldn't be cut for the tests on this machine\./);
+    assert.doesNotMatch(r.executive.headline, /container runtime/);
+  });
+
+  test("it follows the clean test run until that is met", () => {
+    const blocked = makeAudit({ components: [{ id: "app", share: 1, test: "not_run" }] });
+    blocked.evidence.find((e) => e.condition === "clean.test")!.blocked = "no container runtime on this machine";
+    assert.equal(states(blocked)["clean.offline"].state, "blocked");
+    const failing = makeAudit({ components: [{ id: "app", share: 1, test: "fail" }] });
+    assert.equal(states(failing)["clean.offline"].state, "unknown", "never a second accusation beside the failing tests");
+  });
+
+  test("released rubrics don't read it", () => {
+    const audit = onlyOnline({ online: ["pass"], confirm: "fail" });
+    audit.rubric = "2026-11-beta";
+    assert.equal(level(audit, beta).level, 2);
+  });
+});
+
+describe("the replay's second run with the network cut", () => {
+  // pocketbase@7f2773e's OAuth2 test downloads an avatar from pocketbase.io.
+  const run = async (answers: { exitCode: number; output: string }[]) => {
+    const audit = makeAudit({ components: [{ id: "app", share: 1 }] });
+    audit.evidence = [];
+    const testCmd = audit.contract.find((c) => c.kind === "test")!;
+    const network: boolean[] = [];
+    let testRuns = 0;
+    const ex: Executor = {
+      where: "container",
+      strength: "clean_replay",
+      image: "golang:1.27",
+      imageSource: "audit",
+      root: "/work",
+      exec: async (command) => {
+        if (command !== testCmd.command) return { timedOut: false, durationMs: 1, exitCode: 0, output: "" };
+        network.push(ex.networkOff === false);
+        return { timedOut: false, durationMs: 1, ...answers[testRuns++] };
+      },
+      offline: () => (ex.networkOff = true),
+      online: () => ((ex.networkOff = false), true),
+      networkOff: null,
+      close: () => {},
+    };
+    const results = await runContract(ex, audit.contract, { components: new Set(["app"]), budget: newBudget(10, 10), registryValues: [], reruns: ["network"] });
+    for (const r of results) evidenceFromPhase(audit, ex, r, []);
+    for (const r of results) confirmationEvidence(audit, ex, r, []);
+    return { audit, testRuns, network, offline: states(audit)["clean.offline"], clean: states(audit)["clean.test"] };
+  };
+  const cut = { exitCode: 1, output: "--- FAIL: TestRecordAuthWithOAuth2 (0.01s)\n    dial tcp: lookup pocketbase.io: no such host\nFAIL\n" };
+  const pass = { exitCode: 0, output: "--- PASS: TestRecordAuthWithOAuth2 (0.01s)\nok\n" };
+
+  test("runs once more with the network cut after a pass with it on, and a second failure holds Level 2", async () => {
+    const r = await run([cut, pass, cut]);
+    assert.equal(r.testRuns, 3);
+    assert.deepEqual(r.network, [false, true, false], "cut, on, cut again");
+    assert.equal(r.clean.state, "met");
+    assert.equal(r.offline.state, "not_met");
+    const confirm = r.audit.evidence.find((e) => e.condition === "clean.offline")!;
+    assert.deepEqual([confirm.contractId, confirm.kind, confirm.supersededBy], [undefined, undefined, undefined], "it never stands in for the command's own result");
+    assert.match(confirm.summary, /^test failed again with the network cut \(.*\), after passing with it on$/);
+  });
+
+  test("a second run with the network cut that this machine blocked is recorded blocked, with no repo verdict", async () => {
+    const audit = makeAudit({ components: [{ id: "app", share: 1 }] });
+    const cmd = audit.contract.find((c) => c.kind === "test")!;
+    const ex = { where: "container", strength: "clean_replay", image: "golang:1.27" } as Executor;
+    const outcome = { exitCode: 137, timedOut: false, durationMs: 1, output: "Killed" };
+    const row = confirmationEvidence(audit, ex, { cmd, status: "fail", outcome, diagnosis: { cause: "network", detail: "a test tried to reach the network" }, note: "", confirmation: { cmd, status: "fail", outcome, diagnosis: { cause: "resource", detail: "the test ran out of memory", limit: "memory" }, note: "", blocked: "the test ran out of memory on this machine" } }, [])!;
+    assert.deepEqual([row.result, row.blocked, row.attribution], ["fail", "the test ran out of memory on this machine", undefined]);
+    assert.match(row.summary, /^test's second run with the network cut was blocked on this machine \(the test ran out of memory on this machine\)$/);
+  });
+
+  test("a second pass with the network cut is a flaky failure", async () => {
+    const r = await run([cut, pass, pass]);
+    assert.equal(r.offline.state, "unknown");
+  });
+
+  test("a registry fetch with the network cut gets no second run", async () => {
+    const maven = { exitCode: 1, output: "[ERROR] Plugin org.apache.maven.plugins:maven-surefire-plugin:3.5.2 or one of its dependencies could not be resolved:\n[ERROR] \tCould not transfer artifact org.apache.maven.surefire:surefire-junit-platform:jar:3.5.2 from/to central (https://repo.maven.apache.org/maven2): Network is unreachable\n" };
+    const r = await run([maven, pass]);
+    assert.equal(r.testRuns, 2);
+    assert.equal(r.offline.state, "unknown");
+    assert.match(r.offline.reason, /repo\.maven\.apache\.org/);
+  });
+});
+
+describe("a build tool's fetch from a package registry, told apart from tests that call the network", () => {
+  test("names the registry for Maven, Gradle, Go and pip fetches", () => {
+    assert.equal(registryFetch("Could not transfer artifact org.junit:junit-bom:pom:5.11.4 from/to central (https://repo.maven.apache.org/maven2): Network is unreachable"), "repo.maven.apache.org");
+    assert.equal(registryFetch("> Could not GET 'https://plugins.gradle.org/m2/org/jetbrains/kotlin/jvm/x.pom'."), "plugins.gradle.org");
+    assert.equal(registryFetch('go: downloading golang.org/x/text v0.3.0\nGet "https://proxy.golang.org/golang.org/x/text/@v/v0.3.0.zip": dial tcp: lookup proxy.golang.org: no such host'), "proxy.golang.org");
+    assert.equal(registryFetch("Could not fetch URL https://pypi.org/simple/requests/: There was a problem confirming the ssl certificate"), "pypi.org");
+    const d = diagnose("[ERROR] Could not transfer artifact a:b:jar:1 from/to central (https://repo.maven.apache.org/maven2): Network is unreachable", false, "test");
+    assert.deepEqual([d.cause, d.fetchFrom], ["network", "repo.maven.apache.org"]);
+  });
+
+  test("a test's own call to a host, even a registry's, isn't a fetch by a build tool", () => {
+    assert.equal(registryFetch('fetch_test.go:20: Get "https://api.stripe.com/v1": dial tcp: lookup api.stripe.com: Temporary failure in name resolution'), null);
+    const node = "not ok 1 - the package registry answers\n  error: 'fetch failed'\n  cause: Error: getaddrinfo EAI_AGAIN registry.npmjs.org";
+    assert.equal(registryFetch(node), null);
+    assert.equal(diagnose(node, false, "test").fetchFrom, undefined);
+    assert.equal(diagnose(node, false, "test").cause, "network");
+  });
+});
