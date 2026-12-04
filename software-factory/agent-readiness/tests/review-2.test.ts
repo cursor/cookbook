@@ -308,4 +308,21 @@ exit 1
       process.env.PATH = old;
     }
   });
+
+  test("cancelled first CI runs are excluded from first-time CI pass-rate denominators", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "gh-cancelled-"));
+    writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+if [ "$2" = "graphql" ]; then echo '{"data":{"search":{"issueCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"number":8,"headRefName":"cursor/fix","createdAt":"2026-10-20T00:00:00Z","mergedAt":null,"state":"OPEN","author":null,"labels":{"nodes":[]},"changesRequested":{"totalCount":0},"files":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},"commits":{"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"commit":{"oid":"def","message":"x"}}]}}]}}}'; exit 0; fi
+if [ "$2" = "--paginate" ]; then echo 'completed cancelled'; echo 'completed skipped'; exit 0; fi
+exit 1
+`);
+    chmodSync(join(bin, "gh"), 0o755);
+    const old = process.env.PATH;
+    process.env.PATH = `${bin}:${old}`;
+    try {
+      assert.equal((await fetchPrs("example-org/example", 30)).prs[0].firstCheck, null);
+    } finally {
+      process.env.PATH = old;
+    }
+  });
 });

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { loadCases, planJobs, select } from "../support/evals/lib/plan.ts";
 import type { Arm } from "../support/evals/lib/types.ts";
+import { buildRecheckLedgerEntry, evaluateLevel4Ledger, weeklyRecheckStatus } from "../skill/agent-readiness/scripts/lib/session.ts";
 
 const EXAMPLES = join(import.meta.dirname, "..", "support/examples/github-workflows");
 const workflow = readFileSync(join(EXAMPLES, "skill-evals.yml"), "utf8");
@@ -50,6 +51,38 @@ describe("the example workflows that run a pinned accelerator", () => {
     const after = steps.slice(steps.findIndex((s) => s.includes("id: history")) + 1).filter((s) => !s.startsWith("name: Check the pin"));
     assert.ok(after.length >= 4);
     for (const s of after) assert.match(s, /steps\.history\.outputs\.found == 'true'/, `step runs without history: ${s.split("\n")[0]}`);
+  });
+
+  test("weekly ci-attested rechecks anchor Level 4 ledger windows and detect overdue checks", () => {
+    const baseAudit = {
+      id: "aud-1",
+      kind: "audit" as const,
+      date: "2026-10-29",
+      commit: "1234567",
+      rubric: "2027-01",
+      scriptsDigest: "b".repeat(64),
+      result: "sealed" as const,
+      levels: { web: 3 },
+      repoLevel: 3,
+      seedPinned: false,
+      attestation: "ci-attested" as const,
+      outcomes: { window: "2026-10-01 to 2026-10-29", source: "gh" as const },
+    };
+    const rck = buildRecheckLedgerEntry({
+      id: "rck-1",
+      date: "2026-11-04",
+      commit: "1234567",
+      rubric: "2027-01",
+      scriptsDigest: "b".repeat(64),
+      result: "passed",
+      levels: { web: 3 },
+      repoLevel: 3,
+      attestation: "ci-attested",
+      parentAuditId: "aud-1",
+    });
+    assert.equal(weeklyRecheckStatus([baseAudit, rck], { asOf: "2026-11-09" }).current, true);
+    assert.equal(weeklyRecheckStatus([baseAudit, rck], { asOf: "2026-11-20" }).due, true);
+    assert.equal(evaluateLevel4Ledger([baseAudit, rck], "web").anchored, false, "single 28d window is not enough for Level 4");
   });
 });
 

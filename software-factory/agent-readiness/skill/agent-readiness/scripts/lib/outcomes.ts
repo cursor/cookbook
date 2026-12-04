@@ -1,13 +1,21 @@
 import { ghGraphql, ghPagedLines } from "./gh.ts";
+import { wilsonBound } from "./mutate.ts";
 import type { Rubric } from "./rubric.ts";
-import type { Component, OutcomeStats, OutcomesSnapshot, PrRecord, RateValue, RevertsSnapshot } from "./types.ts";
-import { addDays, fail, fmtShortDate, median, readJson, today } from "./util.ts";
+import type { Component, OutcomeStats, OutcomesSnapshot, PrRecord, RateValue, RevertsSnapshot, Targets } from "./types.ts";
+import { addDays, fail, fmtShortDate, median, nowIso, readJson, sha256, stableStringify, today } from "./util.ts";
 
 export interface Filter {
   branchPrefixes: string[];
   labels: string[];
   authors: string[];
   coAuthorTrailers: string[];
+}
+
+export interface ExtendedPrRecord extends PrRecord {
+  isDraft?: boolean;
+  additions?: number;
+  deletions?: number;
+  closedAt?: string | null;
 }
 
 export function isAgentPr(pr: PrRecord, f: Filter): boolean {
@@ -80,8 +88,8 @@ export function componentsTouched(pr: PrRecord, comps: Component[]): string[] {
   return [...out];
 }
 
-// Reverts are reported, never scored. Without a revert field on any PR record nothing was looked
-// for, so the rates are left out rather than shown as zero.
+// Reverts are reported, never scored under 2026-12-beta. Without a revert field on any PR record
+// nothing was looked for, so the rates are left out rather than shown as zero.
 function revertsOf(rubric: Rubric, inWindow: PrRecord[], agent: PrRecord[], to: string, source: "gh" | "file", unavailable?: string, limited?: string): RevertsSnapshot | undefined {
   const days = rubric.outcomes.revertDays;
   if (days === undefined) return undefined;
@@ -153,6 +161,831 @@ export function describeRate(r: RateValue): string {
   return `${Math.round(r.rate * 100)}% (${r.count} of ${r.n})`;
 }
 
+// --- Level 4 statistical PR cohort comparison (Wave 3A) ---
+
+export const ADAPTIVE_LOOKBACK = {
+  primaryDays: 90,
+  fallbackDays: 180,
+  defaultMinCohortPrs: 20,
+} as const;
+
+export const REVERT_WINDOW_DAYS = 14;
+
+export interface Level4Thresholds {
+  minAgentPrs: number;
+  minControlPrs: number;
+  minRateN: number;
+  confidence: number;
+  parityMargin: number;
+  maxRevertRate: number;
+  revertWindowDays: number;
+  maxLatencyRatio: number;
+  maxLatencyExcessDays: number;
+  maxBacklogRatio: number;
+  maxStaleOpenRate: number;
+  maxOpenPrBacklog?: number;
+  defaultP90DaysToMerge: number;
+}
+
+export const DEFAULT_L4_THRESHOLDS: Level4Thresholds = {
+  minAgentPrs: 20,
+  minControlPrs: 20,
+  minRateN: 10,
+  confidence: 0.95,
+  parityMargin: 0.05,
+  maxRevertRate: 0.05,
+  revertWindowDays: REVERT_WINDOW_DAYS,
+  maxLatencyRatio: 1.5,
+  maxLatencyExcessDays: 1.0,
+  maxBacklogRatio: 1.5,
+  maxStaleOpenRate: 0.15,
+  defaultP90DaysToMerge: 14,
+};
+
+export interface CohortFilterResult {
+  kept: ExtendedPrRecord[];
+  excluded: {
+    bots: number;
+    drafts: number;
+    nonCode: number;
+    total: number;
+  };
+}
+
+export interface AdaptiveWindowResult {
+  requestedDays: number;
+  effectiveDays: number;
+  from: string;
+  to: string;
+  widened: boolean;
+  reason: string | null;
+  prs: ExtendedPrRecord[];
+}
+
+export interface CohortSummary {
+  opened: number;
+  merged: number;
+  closedUnmerged: number;
+  staleOpen: number;
+  rightCensored: number;
+  openTotal: number;
+  mergeDenominator: number;
+  mergeRate: number | null;
+  firstTimeCiPass: number;
+  firstTimeCiKnown: number;
+  firstTimeCiRate: number | null;
+  changesRequested: number;
+  changesRequestedRate: number | null;
+  reverted14d: number;
+  revert14dKnown: number;
+  revert14dRate: number | null;
+  medianDaysToMerge: number | null;
+  p90DaysToMerge: number | null;
+  medianDiffSize: number | null;
+  diffSizeKnown: number;
+  medianFilesChanged: number | null;
+}
+
+export interface NewcombeWilsonInterval {
+  agentCount: number;
+  agentN: number;
+  agentRate: number;
+  controlCount: number;
+  controlN: number;
+  controlRate: number;
+  diff: number;
+  lower: number;
+  upper: number;
+  confidence: number;
+}
+
+export interface ParityCheck {
+  metric: "merge_rate" | "first_time_ci" | "changes_requested" | "revert_rate";
+  direction: "higher_better" | "lower_better";
+  margin: number;
+  met: boolean;
+  interval: NewcombeWilsonInterval;
+  reason: string | null;
+}
+
+export interface ReviewCapacityGuard {
+  met: boolean;
+  agentMedianDaysToMerge: number | null;
+  controlMedianDaysToMerge: number | null;
+  latencyRatio: number | null;
+  maxLatencyRatio: number;
+  openPrBacklog: number;
+  baselineOpenPrBacklog: number | null;
+  backlogRatio: number | null;
+  maxBacklogRatio: number;
+  maxOpenPrBacklog: number | null;
+  staleOpenCount: number;
+  staleOpenRate: number;
+  maxStaleOpenRate: number;
+  reasons: string[];
+}
+
+export interface RevertRateGate {
+  met: boolean;
+  measured: boolean;
+  windowDays: number;
+  agentReverted: number;
+  agentKnown: number;
+  agentRate: number | null;
+  controlReverted: number;
+  controlKnown: number;
+  controlRate: number | null;
+  maxRevertRate: number;
+  parity: ParityCheck | null;
+  unavailable?: string;
+  reasons: string[];
+}
+
+export interface SealedTeamTargets {
+  level: 4;
+  targets: Targets;
+  setBy: string;
+  setAt: string;
+  sealDigest: string;
+}
+
+export interface TeamTargetsEvaluation {
+  applied: boolean;
+  validSeal: boolean;
+  setBy: string;
+  setAt: string;
+  sealDigest: string;
+  met: boolean;
+  reasons: string[];
+}
+
+export interface Level4EvaluationInput {
+  prs: readonly ExtendedPrRecord[];
+  filter: Filter;
+  botAuthorPatterns?: readonly string[];
+  asOf?: string;
+  adaptiveLookback?: boolean;
+  windowDays?: number;
+  thresholds?: Partial<Level4Thresholds>;
+  baselineOpenPrBacklog?: number | null;
+  baselineMedianDaysToMerge?: number | null;
+  // Optional sealed team targets evaluated ONLY at Level 4 (never decides Level 3).
+  sealedTeamTargets?: SealedTeamTargets | null;
+  revertsUnavailable?: string;
+}
+
+export interface Level4OutcomeEvaluation {
+  verdict: "met" | "not_met" | "not_measured";
+  teamTargetsApplyToLevel: 4;
+  lookback: Omit<AdaptiveWindowResult, "prs">;
+  filteredOut: CohortFilterResult["excluded"];
+  censoringThresholdDays: number;
+  agent: CohortSummary;
+  control: CohortSummary;
+  parity: {
+    mergeRate: ParityCheck | null;
+    firstTimeCi: ParityCheck | null;
+    changesRequested: ParityCheck | null;
+  };
+  reviewCapacity: ReviewCapacityGuard;
+  revertGate: RevertRateGate;
+  teamTargets: TeamTargetsEvaluation | null;
+  reasons: string[];
+}
+
+// Always-filtered automation bots that pollute both control and agent PR cohorts.
+const AUTOMATION_BOT_PATTERNS = [
+  "dependabot",
+  "renovate",
+  "github-actions",
+  "codecov",
+  "mergify",
+  "snyk-bot",
+  "greenkeeper",
+  "release-please",
+  "changeset-bot",
+  "pre-commit-ci",
+  "allcontributors",
+  "imgbot",
+  "stale",
+  "bors",
+];
+
+const DEFAULT_BOT_PATTERNS = ["[bot]", ...AUTOMATION_BOT_PATTERNS];
+
+const NON_CODE_FILE =
+  /(?:\.(?:md|mdx|rst|txt|adoc|ini|cfg|conf|toml|ya?ml|json|properties|lock|gitignore|gitattributes|editorconfig|npmrc|yarnrc|prettierignore|eslintignore|dockerignore|nvmrc|node-version|python-version|ruby-version|tool-versions|env\.example)$|^(?:docs?|documentation|\.vscode|\.idea|\.husky|\.changeset|\.github\/(?:ISSUE_TEMPLATE|PULL_REQUEST_TEMPLATE))\/|(?:^|\/)(?:README|CHANGELOG|CHANGES|HISTORY|LICENSE|LICENCE|NOTICE|AUTHORS|CONTRIBUTORS|SECURITY|CONTRIBUTING|CODE_OF_CONDUCT|CODEOWNERS|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|go\.sum|poetry\.lock|uv\.lock|Gemfile\.lock|composer\.lock|\.prettierrc(?:\.[^/]+)?|\.eslintrc(?:\.[^/]+)?|\.gitignore|\.editorconfig|renovate\.json|dependabot\.ya?ml)(?:\.[^/]+)?$)/i;
+
+// Code extensions that override generic directory/name patterns (e.g. a script inside docs/).
+const CODE_EXTENSION =
+  /\.(?:[cm]?[jt]sx?|py|go|rs|java|kts?|cs|rb|php|c|cc|cpp|h|hpp|swift|scala|exs?|sh|bash|zsh|sql|graphql|gql|proto|css|scss|less|html|vue|svelte)$/i;
+
+export function isNonCodeFile(path: string): boolean {
+  const norm = path.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (CODE_EXTENSION.test(norm)) return false;
+  return NON_CODE_FILE.test(norm);
+}
+
+export function isNonCodeOnlyPr(pr: Pick<ExtendedPrRecord, "files" | "filesIncomplete">): boolean {
+  if (pr.filesIncomplete || pr.files.length === 0) return false;
+  return pr.files.every(isNonCodeFile);
+}
+
+export function isDraftPr(pr: Pick<ExtendedPrRecord, "isDraft" | "state">): boolean {
+  return pr.isDraft === true || pr.state.toUpperCase() === "DRAFT";
+}
+
+export function isBotPr(
+  pr: Pick<ExtendedPrRecord, "author">,
+  filter: Filter,
+  botAuthorPatterns: readonly string[] = DEFAULT_BOT_PATTERNS,
+): boolean {
+  const author = (pr.author ?? "").trim();
+  if (!author) return false;
+  const lower = author.toLowerCase();
+  if (AUTOMATION_BOT_PATTERNS.some((p) => lower.includes(p))) return true;
+  // If the team explicitly tracks an agent bot identity in filter.authors, keep it as an agent PR.
+  if (filter.authors.some((a) => a.toLowerCase() === lower)) return false;
+  if (/\[bot\]$|^app\//i.test(author)) return true;
+  return botAuthorPatterns.some((p) => lower.includes(p.toLowerCase()));
+}
+
+// Filters bots, draft PRs, and non-code (docs-only / config-only) PRs from both cohorts.
+export function filterCohortPrs(
+  prs: readonly ExtendedPrRecord[],
+  filter: Filter,
+  botAuthorPatterns: readonly string[] = DEFAULT_BOT_PATTERNS,
+): CohortFilterResult {
+  const kept: ExtendedPrRecord[] = [];
+  let bots = 0;
+  let drafts = 0;
+  let nonCode = 0;
+
+  for (const pr of prs) {
+    if (isBotPr(pr, filter, botAuthorPatterns)) {
+      bots++;
+      continue;
+    }
+    if (isDraftPr(pr)) {
+      drafts++;
+      continue;
+    }
+    if (isNonCodeOnlyPr(pr)) {
+      nonCode++;
+      continue;
+    }
+    kept.push(pr);
+  }
+
+  return { kept, excluded: { bots, drafts, nonCode, total: bots + drafts + nonCode } };
+}
+
+export function percentile(values: readonly number[], p: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  if (sorted.length === 1) return sorted[0];
+  const clamped = Math.min(1, Math.max(0, p));
+  const idx = clamped * (sorted.length - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
+// Selects 90-day lookback by default and widens to 180 days when either cohort in the 90-day
+// window is below `minCohortPrs` and older PRs exist within 180 days.
+export function selectAdaptiveWindow(
+  prs: readonly ExtendedPrRecord[],
+  filter: Filter,
+  opts: { asOf?: string; primaryDays?: number; fallbackDays?: number; minCohortPrs?: number; adaptive?: boolean } = {},
+): AdaptiveWindowResult {
+  const to = (opts.asOf ?? today()).slice(0, 10);
+  const primaryDays = opts.primaryDays ?? ADAPTIVE_LOOKBACK.primaryDays;
+  const fallbackDays = opts.fallbackDays ?? ADAPTIVE_LOOKBACK.fallbackDays;
+  const minCohortPrs = opts.minCohortPrs ?? ADAPTIVE_LOOKBACK.defaultMinCohortPrs;
+  const adaptive = opts.adaptive !== false;
+
+  const inRange = (days: number) => {
+    const from = addDays(to, -days);
+    return {
+      from,
+      list: prs.filter((p) => {
+        const created = p.createdAt.slice(0, 10);
+        return created >= from && created <= to;
+      }),
+    };
+  };
+
+  const primary = inRange(primaryDays);
+  const agentPrimary = primary.list.filter((p) => isAgentPr(p, filter)).length;
+  const controlPrimary = primary.list.length - agentPrimary;
+
+  if (!adaptive || (agentPrimary >= minCohortPrs && controlPrimary >= minCohortPrs)) {
+    return {
+      requestedDays: primaryDays,
+      effectiveDays: primaryDays,
+      from: primary.from,
+      to,
+      widened: false,
+      reason: null,
+      prs: primary.list,
+    };
+  }
+
+  const widened = inRange(fallbackDays);
+  if (widened.list.length > primary.list.length) {
+    return {
+      requestedDays: primaryDays,
+      effectiveDays: fallbackDays,
+      from: widened.from,
+      to,
+      widened: true,
+      reason: `${primaryDays}-day volume was thin (${agentPrimary} agent, ${controlPrimary} control; need ${minCohortPrs} each), widened lookback to ${fallbackDays} days`,
+      prs: widened.list,
+    };
+  }
+
+  return {
+    requestedDays: primaryDays,
+    effectiveDays: primaryDays,
+    from: primary.from,
+    to,
+    widened: false,
+    reason: null,
+    prs: primary.list,
+  };
+}
+
+// Summarizes one PR cohort with p90 right-censoring, stale open counting, median diff size,
+// first-time CI pass rate (excluding cancelled/skipped runs), and 14-day revert tracking.
+export function summarizeCohort(
+  prs: readonly ExtendedPrRecord[],
+  opts: { asOfMs: number; p90DaysToMerge: number; revertWindowDays?: number },
+): CohortSummary {
+  const revertWindowDays = opts.revertWindowDays ?? REVERT_WINDOW_DAYS;
+  let opened = 0;
+  let merged = 0;
+  let closedUnmerged = 0;
+  let staleOpen = 0;
+  let rightCensored = 0;
+  let firstTimeCiPass = 0;
+  let firstTimeCiKnown = 0;
+  let changesRequested = 0;
+  let reverted14d = 0;
+  let revert14dKnown = 0;
+  const mergeDays: number[] = [];
+  const diffSizes: number[] = [];
+  const fileCounts: number[] = [];
+
+  for (const pr of prs) {
+    opened++;
+    if (pr.mergedAt) {
+      merged++;
+      const days = (Date.parse(pr.mergedAt) - Date.parse(pr.createdAt)) / 86_400_000;
+      if (Number.isFinite(days) && days >= 0) mergeDays.push(days);
+      if (pr.revertedAt !== undefined) {
+        revert14dKnown++;
+        if (revertedWithin(pr, revertWindowDays)) reverted14d++;
+      }
+    } else if (pr.state.toUpperCase() === "OPEN") {
+      const ageDays = (opts.asOfMs - Date.parse(pr.createdAt)) / 86_400_000;
+      if (Number.isFinite(ageDays) && ageDays < opts.p90DaysToMerge) {
+        rightCensored++;
+      } else {
+        staleOpen++;
+      }
+    } else {
+      closedUnmerged++;
+    }
+
+    if (pr.firstCheck === "success" || pr.firstCheck === "failure") {
+      firstTimeCiKnown++;
+      if (pr.firstCheck === "success") firstTimeCiPass++;
+    }
+    if (pr.changesRequested) changesRequested++;
+    if (typeof pr.additions === "number" || typeof pr.deletions === "number") {
+      diffSizes.push((pr.additions ?? 0) + (pr.deletions ?? 0));
+    }
+    if (!pr.filesIncomplete && pr.files.length > 0) {
+      fileCounts.push(pr.files.length);
+    }
+  }
+
+  const mergeDenominator = merged + closedUnmerged + staleOpen;
+  const medDays = median(mergeDays);
+  const p90 = percentile(mergeDays, 0.9);
+  const medDiff = median(diffSizes);
+  const medFiles = median(fileCounts);
+
+  return {
+    opened,
+    merged,
+    closedUnmerged,
+    staleOpen,
+    rightCensored,
+    openTotal: rightCensored + staleOpen,
+    mergeDenominator,
+    mergeRate: mergeDenominator > 0 ? merged / mergeDenominator : null,
+    firstTimeCiPass,
+    firstTimeCiKnown,
+    firstTimeCiRate: firstTimeCiKnown > 0 ? firstTimeCiPass / firstTimeCiKnown : null,
+    changesRequested,
+    changesRequestedRate: opened > 0 ? changesRequested / opened : null,
+    reverted14d,
+    revert14dKnown,
+    revert14dRate: revert14dKnown > 0 ? reverted14d / revert14dKnown : null,
+    medianDaysToMerge: medDays === null ? null : Math.round(medDays * 100) / 100,
+    p90DaysToMerge: p90 === null ? null : Math.round(p90 * 100) / 100,
+    medianDiffSize: medDiff === null ? null : Math.round(medDiff),
+    diffSizeKnown: diffSizes.length,
+    medianFilesChanged: medFiles === null ? null : Math.round(medFiles * 10) / 10,
+  };
+}
+
+// Newcombe-Wilson (Method 10) two-sided confidence interval for p_agent - p_control.
+export function newcombeWilson(
+  agentCount: number,
+  agentN: number,
+  controlCount: number,
+  controlN: number,
+  confidence = 0.95,
+): NewcombeWilsonInterval {
+  const oneSided = 1 - (1 - confidence) / 2;
+  const p1 = agentN > 0 ? agentCount / agentN : 0;
+  const p2 = controlN > 0 ? controlCount / controlN : 0;
+  const l1 = wilsonBound(agentCount, agentN, oneSided, "low");
+  const u1 = wilsonBound(agentCount, agentN, oneSided, "high");
+  const l2 = wilsonBound(controlCount, controlN, oneSided, "low");
+  const u2 = wilsonBound(controlCount, controlN, oneSided, "high");
+  const diff = p1 - p2;
+  const lower = Math.max(-1, diff - Math.sqrt((p1 - l1) ** 2 + (u2 - p2) ** 2));
+  const upper = Math.min(1, diff + Math.sqrt((u1 - p1) ** 2 + (p2 - l2) ** 2));
+  return {
+    agentCount,
+    agentN,
+    agentRate: p1,
+    controlCount,
+    controlN,
+    controlRate: p2,
+    diff,
+    lower,
+    upper,
+    confidence,
+  };
+}
+
+export function checkParity(
+  metric: ParityCheck["metric"],
+  direction: ParityCheck["direction"],
+  interval: NewcombeWilsonInterval,
+  margin = DEFAULT_L4_THRESHOLDS.parityMargin,
+): ParityCheck {
+  const pct = (x: number) => `${Math.round(x * 1000) / 10}%`;
+  const pp = (x: number) => `${Math.round(x * 1000) / 10}pp`;
+  switch (direction) {
+    case "higher_better": {
+      const met = interval.lower >= -margin - 1e-12;
+      return {
+        metric,
+        direction,
+        margin,
+        met,
+        interval,
+        reason: met
+          ? null
+          : `${metric} parity missed: agent ${pct(interval.agentRate)} vs control ${pct(interval.controlRate)} (Newcombe-Wilson lower bound ${pp(interval.lower)} is below -${pp(margin)})`,
+      };
+    }
+    case "lower_better": {
+      const met = interval.upper <= margin + 1e-12;
+      return {
+        metric,
+        direction,
+        margin,
+        met,
+        interval,
+        reason: met
+          ? null
+          : `${metric} parity missed: agent ${pct(interval.agentRate)} vs control ${pct(interval.controlRate)} (Newcombe-Wilson upper bound +${pp(interval.upper)} exceeds +${pp(margin)})`,
+      };
+    }
+    default: {
+      const never: never = direction;
+      throw new Error(`unhandled parity direction: ${String(never)}`);
+    }
+  }
+}
+
+export function evaluateReviewCapacity(opts: {
+  agent: CohortSummary;
+  control: CohortSummary;
+  baselineOpenPrBacklog?: number | null;
+  baselineMedianDaysToMerge?: number | null;
+  thresholds?: Partial<Level4Thresholds>;
+}): ReviewCapacityGuard {
+  const cfg = { ...DEFAULT_L4_THRESHOLDS, ...(opts.thresholds ?? {}) };
+  const reasons: string[] = [];
+
+  const aMed = opts.agent.medianDaysToMerge;
+  const cMed = opts.control.medianDaysToMerge;
+  let latencyRatio: number | null = null;
+
+  if (aMed !== null && cMed !== null) {
+    if (cMed > 0) {
+      latencyRatio = Math.round((aMed / cMed) * 100) / 100;
+      if (latencyRatio > cfg.maxLatencyRatio) {
+        reasons.push(`agent median merge latency (${aMed}d) is ${latencyRatio}x control (${cMed}d), above the ${cfg.maxLatencyRatio}x review-capacity limit`);
+      }
+    } else if (aMed > cfg.maxLatencyExcessDays) {
+      latencyRatio = Infinity;
+      reasons.push(`agent median merge latency (${aMed}d) exceeds control (${cMed}d) by more than ${cfg.maxLatencyExcessDays}d`);
+    }
+  }
+
+  if (aMed !== null && opts.baselineMedianDaysToMerge !== undefined && opts.baselineMedianDaysToMerge !== null && opts.baselineMedianDaysToMerge > 0) {
+    const baseRatio = Math.round((aMed / opts.baselineMedianDaysToMerge) * 100) / 100;
+    if (baseRatio > cfg.maxLatencyRatio) {
+      reasons.push(`agent median merge latency (${aMed}d) grew ${baseRatio}x over baseline (${opts.baselineMedianDaysToMerge}d), above ${cfg.maxLatencyRatio}x`);
+    }
+  }
+
+  const openPrBacklog = opts.agent.openTotal + opts.control.openTotal;
+  const baselineOpen = opts.baselineOpenPrBacklog ?? null;
+  const backlogRatio = baselineOpen !== null ? Math.round((openPrBacklog / Math.max(1, baselineOpen)) * 100) / 100 : null;
+
+  if (backlogRatio !== null && backlogRatio > cfg.maxBacklogRatio) {
+    reasons.push(`open PR backlog (${openPrBacklog}) grew ${backlogRatio}x over baseline (${baselineOpen}), above the ${cfg.maxBacklogRatio}x capacity guard`);
+  }
+  if (cfg.maxOpenPrBacklog !== undefined && openPrBacklog > cfg.maxOpenPrBacklog) {
+    reasons.push(`open PR backlog (${openPrBacklog}) exceeds ceiling (${cfg.maxOpenPrBacklog})`);
+  }
+
+  const staleOpenCount = opts.agent.staleOpen + opts.control.staleOpen;
+  const totalOpened = opts.agent.opened + opts.control.opened;
+  const staleOpenRate = totalOpened > 0 ? staleOpenCount / totalOpened : 0;
+  if (staleOpenRate > cfg.maxStaleOpenRate) {
+    reasons.push(`stale open PR share (${Math.round(staleOpenRate * 100)}%, ${staleOpenCount} of ${totalOpened}) exceeds ${Math.round(cfg.maxStaleOpenRate * 100)}%`);
+  }
+
+  return {
+    met: reasons.length === 0,
+    agentMedianDaysToMerge: aMed,
+    controlMedianDaysToMerge: cMed,
+    latencyRatio: latencyRatio !== null && Number.isFinite(latencyRatio) ? latencyRatio : null,
+    maxLatencyRatio: cfg.maxLatencyRatio,
+    openPrBacklog,
+    baselineOpenPrBacklog: baselineOpen,
+    backlogRatio,
+    maxBacklogRatio: cfg.maxBacklogRatio,
+    maxOpenPrBacklog: cfg.maxOpenPrBacklog ?? null,
+    staleOpenCount,
+    staleOpenRate,
+    maxStaleOpenRate: cfg.maxStaleOpenRate,
+    reasons,
+  };
+}
+
+export function evaluateRevertGate(
+  agent: CohortSummary,
+  control: CohortSummary,
+  opts: { thresholds?: Partial<Level4Thresholds>; unavailable?: string } = {},
+): RevertRateGate {
+  const cfg = { ...DEFAULT_L4_THRESHOLDS, ...(opts.thresholds ?? {}) };
+  const reasons: string[] = [];
+
+  if (opts.unavailable) {
+    return {
+      met: false,
+      measured: false,
+      windowDays: cfg.revertWindowDays,
+      agentReverted: 0,
+      agentKnown: 0,
+      agentRate: null,
+      controlReverted: 0,
+      controlKnown: 0,
+      controlRate: null,
+      maxRevertRate: cfg.maxRevertRate,
+      parity: null,
+      unavailable: opts.unavailable,
+      reasons: [`14-day revert rate could not be measured: ${opts.unavailable}`],
+    };
+  }
+
+  if (agent.revert14dKnown < cfg.minRateN) {
+    return {
+      met: false,
+      measured: false,
+      windowDays: cfg.revertWindowDays,
+      agentReverted: agent.reverted14d,
+      agentKnown: agent.revert14dKnown,
+      agentRate: agent.revert14dRate,
+      controlReverted: control.reverted14d,
+      controlKnown: control.revert14dKnown,
+      controlRate: control.revert14dRate,
+      maxRevertRate: cfg.maxRevertRate,
+      parity: null,
+      reasons: [`only ${agent.revert14dKnown} merged agent PRs have ${cfg.revertWindowDays}-day revert telemetry; at least ${cfg.minRateN} are needed`],
+    };
+  }
+
+  const agentRate = agent.reverted14d / agent.revert14dKnown;
+  if (agentRate > cfg.maxRevertRate + 1e-12) {
+    reasons.push(
+      `agent ${cfg.revertWindowDays}-day revert rate ${Math.round(agentRate * 1000) / 10}% (${agent.reverted14d} of ${agent.revert14dKnown}) exceeds ceiling ${Math.round(cfg.maxRevertRate * 1000) / 10}%`,
+    );
+  }
+
+  let parity: ParityCheck | null = null;
+  if (control.revert14dKnown >= cfg.minRateN) {
+    const iv = newcombeWilson(agent.reverted14d, agent.revert14dKnown, control.reverted14d, control.revert14dKnown, cfg.confidence);
+    parity = checkParity("revert_rate", "lower_better", iv, cfg.parityMargin);
+    if (!parity.met && parity.reason) reasons.push(parity.reason);
+  }
+
+  return {
+    met: reasons.length === 0,
+    measured: true,
+    windowDays: cfg.revertWindowDays,
+    agentReverted: agent.reverted14d,
+    agentKnown: agent.revert14dKnown,
+    agentRate,
+    controlReverted: control.reverted14d,
+    controlKnown: control.revert14dKnown,
+    controlRate: control.revert14dRate,
+    maxRevertRate: cfg.maxRevertRate,
+    parity,
+    reasons,
+  };
+}
+
+// Seals optional team targets for Level 4 with author/setter provenance.
+// Team targets are strictly Level 4 optional bars and NEVER decide Level 3.
+export function sealTeamTargets(targets: Targets, setBy: string, setAt = nowIso()): SealedTeamTargets {
+  const author = setBy.trim();
+  if (!author) fail("Team targets must record who set them (`setBy`).");
+  const payload = { level: 4 as const, targets, setBy: author, setAt };
+  return { ...payload, sealDigest: sha256(stableStringify(payload)) };
+}
+
+export function verifySealedTeamTargets(sealed: SealedTeamTargets): { valid: boolean; reason: string | null } {
+  if (sealed.level !== 4) return { valid: false, reason: "sealed team targets apply only to Level 4, never Level 3" };
+  if (!sealed.setBy || !sealed.setBy.trim()) return { valid: false, reason: "sealed team targets are missing `setBy` author provenance" };
+  if (!sealed.setAt || !sealed.setAt.trim()) return { valid: false, reason: "sealed team targets are missing `setAt` timestamp" };
+  const expected = sha256(stableStringify({ level: 4, targets: sealed.targets, setBy: sealed.setBy, setAt: sealed.setAt }));
+  if (expected !== sealed.sealDigest) return { valid: false, reason: "sealed team targets digest mismatch (targets or author edited after sealing)" };
+  return { valid: true, reason: null };
+}
+
+function evaluateSealedTeamTargets(sealed: SealedTeamTargets, agent: CohortSummary): TeamTargetsEvaluation {
+  const verified = verifySealedTeamTargets(sealed);
+  if (!verified.valid) {
+    return {
+      applied: true,
+      validSeal: false,
+      setBy: sealed.setBy,
+      setAt: sealed.setAt,
+      sealDigest: sealed.sealDigest,
+      met: false,
+      reasons: [verified.reason ?? "invalid sealed team targets"],
+    };
+  }
+  const reasons: string[] = [];
+  const t = sealed.targets;
+  if (agent.opened < t.minAgentPrs) reasons.push(`agent PR count (${agent.opened}) is below team target (${t.minAgentPrs})`);
+  const merge = agent.mergeRate ?? 0;
+  const ci = agent.firstTimeCiRate ?? 0;
+  const cr = agent.changesRequestedRate ?? 1;
+  if (merge < t.mergeRate) reasons.push(`agent merge rate (${Math.round(merge * 100)}%) is below team target (${Math.round(t.mergeRate * 100)}%)`);
+  if (ci < t.firstPass) reasons.push(`agent first-time CI pass rate (${Math.round(ci * 100)}%) is below team target (${Math.round(t.firstPass * 100)}%)`);
+  if (cr > t.maxChangesRequested) reasons.push(`agent changes-requested rate (${Math.round(cr * 100)}%) exceeds team target (${Math.round(t.maxChangesRequested * 100)}%)`);
+  return {
+    applied: true,
+    validSeal: true,
+    setBy: sealed.setBy,
+    setAt: sealed.setAt,
+    sealDigest: sealed.sealDigest,
+    met: reasons.length === 0,
+    reasons,
+  };
+}
+
+// End-to-end Level 4 statistical cohort evaluation comparing agent PRs against non-agent control
+// PRs with Newcombe-Wilson parity bounds, p90 right-censoring, bot/draft/non-code filtering,
+// adaptive 90d/180d lookback, review-capacity guard, 14-day revert ceiling, and optional sealed L4 targets.
+export function evaluateLevel4Outcomes(input: Level4EvaluationInput): Level4OutcomeEvaluation {
+  const cfg: Level4Thresholds = { ...DEFAULT_L4_THRESHOLDS, ...(input.thresholds ?? {}) };
+  const asOf = input.asOf ?? `${today()}T23:59:59Z`;
+  const asOfMs = Date.parse(asOf);
+
+  const filtered = filterCohortPrs(input.prs, input.filter, input.botAuthorPatterns);
+  const windowed = selectAdaptiveWindow(filtered.kept, input.filter, {
+    asOf,
+    primaryDays: input.windowDays ?? ADAPTIVE_LOOKBACK.primaryDays,
+    fallbackDays: ADAPTIVE_LOOKBACK.fallbackDays,
+    minCohortPrs: Math.min(cfg.minAgentPrs, cfg.minControlPrs),
+    adaptive: input.adaptiveLookback !== false,
+  });
+
+  const agentPrs = windowed.prs.filter((p) => isAgentPr(p, input.filter));
+  const controlPrs = windowed.prs.filter((p) => !isAgentPr(p, input.filter));
+
+  // Compute combined p90 time-to-merge across all merged PRs in the window for right-censoring.
+  const allMergeDays = windowed.prs
+    .filter((p) => Boolean(p.mergedAt))
+    .map((p) => (Date.parse(p.mergedAt!) - Date.parse(p.createdAt)) / 86_400_000)
+    .filter((d) => Number.isFinite(d) && d >= 0);
+  const p90Days = percentile(allMergeDays, 0.9) ?? cfg.defaultP90DaysToMerge;
+
+  const agent = summarizeCohort(agentPrs, { asOfMs, p90DaysToMerge: p90Days, revertWindowDays: cfg.revertWindowDays });
+  const control = summarizeCohort(controlPrs, { asOfMs, p90DaysToMerge: p90Days, revertWindowDays: cfg.revertWindowDays });
+
+  const unmeasuredReasons: string[] = [];
+  if (agent.mergeDenominator < cfg.minAgentPrs) {
+    unmeasuredReasons.push(`only ${agent.mergeDenominator} resolved agent PRs after filtering and right-censoring; at least ${cfg.minAgentPrs} are needed`);
+  }
+  if (control.mergeDenominator < cfg.minControlPrs) {
+    unmeasuredReasons.push(`only ${control.mergeDenominator} resolved control PRs after filtering and right-censoring; at least ${cfg.minControlPrs} are needed for statistical parity`);
+  }
+  if (agent.firstTimeCiKnown < cfg.minRateN) {
+    unmeasuredReasons.push(`only ${agent.firstTimeCiKnown} agent PRs have a non-cancelled finished first CI run; at least ${cfg.minRateN} are needed`);
+  }
+  if (control.firstTimeCiKnown < cfg.minRateN) {
+    unmeasuredReasons.push(`only ${control.firstTimeCiKnown} control PRs have a non-cancelled finished first CI run; at least ${cfg.minRateN} are needed`);
+  }
+
+  const mergeParity =
+    agent.mergeDenominator > 0 && control.mergeDenominator > 0
+      ? checkParity("merge_rate", "higher_better", newcombeWilson(agent.merged, agent.mergeDenominator, control.merged, control.mergeDenominator, cfg.confidence), cfg.parityMargin)
+      : null;
+  const ciParity =
+    agent.firstTimeCiKnown > 0 && control.firstTimeCiKnown > 0
+      ? checkParity("first_time_ci", "higher_better", newcombeWilson(agent.firstTimeCiPass, agent.firstTimeCiKnown, control.firstTimeCiPass, control.firstTimeCiKnown, cfg.confidence), cfg.parityMargin)
+      : null;
+  const crParity =
+    agent.opened > 0 && control.opened > 0
+      ? checkParity("changes_requested", "lower_better", newcombeWilson(agent.changesRequested, agent.opened, control.changesRequested, control.opened, cfg.confidence), cfg.parityMargin)
+      : null;
+
+  const reviewCapacity = evaluateReviewCapacity({
+    agent,
+    control,
+    baselineOpenPrBacklog: input.baselineOpenPrBacklog,
+    baselineMedianDaysToMerge: input.baselineMedianDaysToMerge,
+    thresholds: cfg,
+  });
+
+  const revertGate = evaluateRevertGate(agent, control, {
+    thresholds: cfg,
+    unavailable: input.revertsUnavailable,
+  });
+
+  const teamTargets = input.sealedTeamTargets ? evaluateSealedTeamTargets(input.sealedTeamTargets, agent) : null;
+
+  const { prs: _prs, ...lookbackMeta } = windowed;
+
+  if (unmeasuredReasons.length > 0 || !revertGate.measured) {
+    return {
+      verdict: "not_measured",
+      teamTargetsApplyToLevel: 4,
+      lookback: lookbackMeta,
+      filteredOut: filtered.excluded,
+      censoringThresholdDays: Math.round(p90Days * 100) / 100,
+      agent,
+      control,
+      parity: { mergeRate: mergeParity, firstTimeCi: ciParity, changesRequested: crParity },
+      reviewCapacity,
+      revertGate,
+      teamTargets,
+      reasons: [...unmeasuredReasons, ...(!revertGate.measured ? revertGate.reasons : [])],
+    };
+  }
+
+  const failedReasons: string[] = [];
+  if (mergeParity && !mergeParity.met && mergeParity.reason) failedReasons.push(mergeParity.reason);
+  if (ciParity && !ciParity.met && ciParity.reason) failedReasons.push(ciParity.reason);
+  if (crParity && !crParity.met && crParity.reason) failedReasons.push(crParity.reason);
+  if (!reviewCapacity.met) failedReasons.push(...reviewCapacity.reasons);
+  if (!revertGate.met) failedReasons.push(...revertGate.reasons);
+  if (teamTargets && !teamTargets.met) failedReasons.push(...teamTargets.reasons);
+
+  return {
+    verdict: failedReasons.length === 0 ? "met" : "not_met",
+    teamTargetsApplyToLevel: 4,
+    lookback: lookbackMeta,
+    filteredOut: filtered.excluded,
+    censoringThresholdDays: Math.round(p90Days * 100) / 100,
+    agent,
+    control,
+    parity: { mergeRate: mergeParity, firstTimeCi: ciParity, changesRequested: crParity },
+    reviewCapacity,
+    revertGate,
+    teamTargets,
+    reasons: failedReasons,
+  };
+}
+
+// --- GitHub GraphQL / REST fetching ---
+
 interface Page<T> {
   totalCount: number;
   pageInfo: { hasNextPage: boolean; endCursor: string | null };
@@ -166,6 +999,10 @@ interface GqlPr {
   headRefName: string;
   createdAt: string;
   mergedAt: string | null;
+  closedAt?: string | null;
+  isDraft?: boolean;
+  additions?: number;
+  deletions?: number;
   state: string;
   author: { __typename: string; login: string } | null;
   labels: { nodes: { name: string }[] };
@@ -183,7 +1020,7 @@ const MAX_PR_COMMITS = 250;
 // 500,000-node limit (25 x 100 files + 25 x 100 commits + 25 x 50 labels).
 const PAGE_SIZE = 25;
 
-const PR_FIELDS = `number title headRefName createdAt mergedAt state mergeCommit { oid }
+const PR_FIELDS = `number title headRefName createdAt mergedAt closedAt isDraft additions deletions state mergeCommit { oid }
   author { __typename login }
   labels(first: 50) { nodes { name } }
   changesRequested: reviews(first: 1, states: CHANGES_REQUESTED) { totalCount }
@@ -324,7 +1161,7 @@ function findReverts(slug: string, since: string, targets: RevertTarget[]): { fo
   return { found: matchReverts(slug, targets, revertPrs, commits), ...(limits.length ? { limited: `The revert search was cut short: ${limits.join(", and ")}` } : {}) };
 }
 
-export async function fetchPrs(repoSlug: string, windowDays: number, maxPrs = MAX_PRS, opts: { reverts?: boolean } = {}): Promise<{ prs: PrRecord[]; truncated: boolean; reverts?: { unavailable?: string; limited?: string } }> {
+export async function fetchPrs(repoSlug: string, windowDays: number, maxPrs = MAX_PRS, opts: { reverts?: boolean } = {}): Promise<{ prs: ExtendedPrRecord[]; truncated: boolean; reverts?: { unavailable?: string; limited?: string } }> {
   const since = addDays(today(), -windowDays);
   const q = `repo:${repoSlug} is:pr created:>=${since} sort:created-desc`;
   const list: GqlPr[] = [];
@@ -365,26 +1202,35 @@ export async function fetchPrs(repoSlug: string, windowDays: number, maxPrs = MA
 // One check-runs call per PR, so a few run at once.
 const CHECK_CONCURRENCY = 8;
 
-// Unknown until every run finished, or when every run was skipped, which proves nothing.
+// Conclusions that do not reflect a pass or failure of the commit (cancelled runs from supersede
+// or user abort, skipped jobs, neutral checks, stale runs) are excluded from the denominator.
+const IGNORED_FIRST_CHECK_CONCLUSIONS = new Set(["skipped", "neutral", "cancelled", "stale"]);
+
+export function classifyFirstCheckRuns(runs: readonly { status: string; conclusion: string }[]): PrRecord["firstCheck"] {
+  if (!runs.length || !runs.every((r) => r.status === "completed")) return null;
+  const ran = runs.filter((r) => !IGNORED_FIRST_CHECK_CONCLUSIONS.has(r.conclusion.toLowerCase()));
+  if (!ran.length) return null;
+  return ran.every((r) => r.conclusion.toLowerCase() === "success") ? "success" : "failure";
+}
+
+// Unknown until every run finished, or when every run was skipped/cancelled/neutral, which proves nothing.
 async function firstCheckOf(repoSlug: string, sha: string): Promise<PrRecord["firstCheck"]> {
   try {
     const runs = (await ghPagedLines(`repos/${repoSlug}/commits/${sha}/check-runs?per_page=100`, ".check_runs[] | [.status, (.conclusion // \"\")] | join(\" \")")).map((l) => {
-      const [status, conclusion] = l.split(" ");
+      const [status, conclusion = ""] = l.split(" ");
       return { status, conclusion };
     });
-    const ran = runs.filter((r) => r.conclusion !== "skipped" && r.conclusion !== "neutral");
-    if (!runs.length || !runs.every((r) => r.status === "completed") || !ran.length) return null;
-    return ran.every((r) => r.conclusion === "success") ? "success" : "failure";
+    return classifyFirstCheckRuns(runs);
   } catch {
     return null;
   }
 }
 
-function toRecord(repoSlug: string, p: GqlPr): { pr: PrRecord; firstSha: string | undefined } {
+function toRecord(repoSlug: string, p: GqlPr): { pr: ExtendedPrRecord; firstSha: string | undefined } {
   const files = rest(p.files, repoSlug, p.number, "files", MAX_PR_FILES).map((f) => f.path);
   const commits = rest(p.commits, repoSlug, p.number, "commits", MAX_PR_COMMITS).map((c) => c.commit);
   const coAuthors = commits.flatMap((c) => [...(c.message ?? "").matchAll(/Co-authored-by:\s*([^\n<]+)/gi)].map((m) => m[1].trim()));
-  const pr: PrRecord = {
+  const pr: ExtendedPrRecord = {
     number: p.number,
     ...(p.title !== undefined ? { title: p.title } : {}),
     headRefName: p.headRefName,
@@ -393,6 +1239,10 @@ function toRecord(repoSlug: string, p: GqlPr): { pr: PrRecord; firstSha: string 
     labels: p.labels.nodes.map((l) => l.name),
     createdAt: p.createdAt,
     mergedAt: p.mergedAt,
+    ...(p.closedAt !== undefined ? { closedAt: p.closedAt } : {}),
+    ...(typeof p.isDraft === "boolean" ? { isDraft: p.isDraft } : {}),
+    ...(typeof p.additions === "number" ? { additions: p.additions } : {}),
+    ...(typeof p.deletions === "number" ? { deletions: p.deletions } : {}),
     state: p.state,
     files,
     firstCheck: null,
@@ -403,8 +1253,8 @@ function toRecord(repoSlug: string, p: GqlPr): { pr: PrRecord; firstSha: string 
   return { pr, firstSha: commits[0]?.oid };
 }
 
-export function loadPrsFile(path: string): PrRecord[] {
-  const data = readJson<PrRecord[] | { prs: PrRecord[] }>(path);
+export function loadPrsFile(path: string): ExtendedPrRecord[] {
+  const data = readJson<ExtendedPrRecord[] | { prs: ExtendedPrRecord[] }>(path);
   const prs = Array.isArray(data) ? data : data.prs;
   if (!Array.isArray(prs)) fail(`${path} must hold an array of PR records`);
   return prs;
