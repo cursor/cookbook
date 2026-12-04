@@ -46,7 +46,7 @@ import { onTeardown, removeOrphanedTempDirs, tempDir, tryRemoveTree } from "./te
 import type { TempDir } from "./teardown.ts";
 import { addDays, assertFreeSpace, containedPath, exists, fail, treeBytes, listFiles, randomHex, readJson, readText, sha256, today, writeJson } from "./util.ts";
 import { commandsFor } from "./score.ts";
-import { BUDGET_OUT, CUT_OFF } from "./scope.ts";
+import { BUDGET_OUT, CUT_OFF, componentContract, componentInstructions, needsRepoWideExecutor } from "./scope.ts";
 import { guideFolders, makeRecipe, ownPackageNames } from "./static.ts";
 import { SUPPORTED_DOC, notSupportedReason } from "./support.ts";
 import { HELD_OUT_NETWORK, heldOutBudget, heldOutCheck } from "./heldout.ts";
@@ -1703,11 +1703,11 @@ export function recordNetwork(audit: Audit, exs: Executors): void {
 // reason, so Level 1 is unproven on this machine and the report says why. `repoWide`: whether any
 // repo-wide command runs, which the repo's image is started for even when no component runs in it.
 // budgetTotalMinutes: the replay's whole budget, which bounds how long its containers live.
-export function makeExecutors(audit: Audit, copyDir: string, runtimePref: string, log: (s: string) => void, imageOverride?: string, allowHost?: boolean, repoWide = true, vmDetected?: VmDetection | null, budgetTotalMinutes?: number): Executors {
+export function makeExecutors(audit: Audit, copyDir: string, runtimePref: string, log: (s: string) => void, imageOverride?: string, allowHost?: boolean, repoWide = true, vmDetected?: VmDetection | null, budgetTotalMinutes?: number, onlyComponents?: Set<string>): Executors {
   assertPlatformSupported();
   const vm = vmDetected === undefined ? detectDisposableVm(thisMachine(), audit.environment.disposable ?? null) : vmDetected;
   const lifetimeSec = containerLifetimeSec(budgetTotalMinutes ?? loadRubric(audit.rubric).budgets.totalMinutes);
-  const exs = pickExecutors(audit, copyDir, runtimePref, log, imageOverride, allowHost, repoWide, vm, lifetimeSec);
+  const exs = pickExecutors(audit, copyDir, runtimePref, log, imageOverride, allowHost, repoWide, vm, lifetimeSec, onlyComponents);
   recordProofEnv(audit, exs.repo, vm);
   return exs;
 }
@@ -1742,7 +1742,7 @@ export function isolatedExecutionGroups(profile: Profile, plan: ImageGroup[], re
   return out;
 }
 
-function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: (s: string) => void, imageOverride: string | undefined, allowHost: boolean | undefined, repoWide: boolean, vm: VmDetection | null, lifetimeSec: number): Executors {
+function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: (s: string) => void, imageOverride: string | undefined, allowHost: boolean | undefined, repoWide: boolean, vm: VmDetection | null, lifetimeSec: number, onlyComponents?: Set<string>): Executors {
   const profile = audit.profile!;
   const runtime = detectRuntime(runtimePref);
   let single = imageOverride;
@@ -1772,8 +1772,13 @@ function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: 
   delete audit.environment.userEntryMissing;
   delete audit.environment.toolchains;
   const plan = imagePlan(profile, copyDir, single);
-  const assessed = profile.components.filter((c) => c.assessed);
-  const wanted = isolatedExecutionGroups(profile, plan, repoWide);
+  const assessed = profile.components.filter((c) => c.assessed && (!onlyComponents || onlyComponents.has(c.id)));
+  const wantedRaw = isolatedExecutionGroups(profile, plan, repoWide);
+  const wanted = onlyComponents
+    ? wantedRaw
+        .map((g) => ({ ...g, components: g.components.filter((id) => onlyComponents.has(id)) }))
+        .filter((g) => g.components.length > 0 || (g.repoWide && repoWide))
+    : wantedRaw;
   const allIds = assessed.map((c) => c.id);
   let notStarted: string | null = null;
   const trustedVm = isTrustedDisposableVm(vm, loadRubric(audit.rubric));
@@ -1887,16 +1892,18 @@ export async function replay(audit: Audit, repo: string, tree: string, rubric: R
   const profile = audit.profile;
   const components = new Set(profile.components.filter((c) => c.assessed && (!opts.component || c.id === opts.component)).map((c) => c.id));
   if (opts.component && components.size === 0) fail(`No assessed component named ${opts.component}`);
+  const activeContract = opts.component ? componentContract(audit.contract, opts.component) : audit.contract;
+  const repoWideNeeded = needsRepoWideExecutor(audit.contract, opts.component);
   for (const gone of reapOrphans(opts.runtime)) opts.log(`Removed ${gone}, left by an audit that was stopped before it could clean up.`);
   refreshTree(repo, audit.repo.commit, tree);
   // Everything from the copy on is undone in the finally, and on a signal or crash by teardown.ts.
   if (opts.image) audit.environment.imageOverride = opts.image;
   const before = new Map<string, string>();
-  for (const f of lockfilesToCompare(profile, tree, audit.contract)) before.set(f, sha256(readText(join(tree, f))));
+  for (const f of lockfilesToCompare(profile, tree, activeContract)) before.set(f, sha256(readText(join(tree, f))));
   const bytes = treeBytes(repo, audit.repo.commit);
   assertFreeSpace(tmpdir(), bytes === null ? null : 2 * bytes, "the replay's copy of the tree and the dependencies it installs there");
   const { exs, scratch, copyDir } = await openWithMountRetry(audit, tree, opts.log, (dir, hint) =>
-    checkExecutors(audit, makeExecutors(audit, dir, opts.runtime, opts.log, opts.image ?? audit.environment.imageOverride, opts.allowHost, audit.contract.some((c) => c.component === "*"), opts.vm, opts.budgetTotalMinutes), profile, opts.log, hint),
+    checkExecutors(audit, makeExecutors(audit, dir, opts.runtime, opts.log, opts.image ?? audit.environment.imageOverride, opts.allowHost, repoWideNeeded, opts.vm, opts.budgetTotalMinutes, opts.component ? components : undefined), profile, opts.log, hint),
   );
   try {
     recordHostConsent(audit, repo);
@@ -2129,9 +2136,11 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
   const progress = new Progress(opts.log);
   for (const g of exs.groups) progress.watch(g.ex);
   const registryValues = registryValuesOf(audit);
-  const budget = newBudget(opts.budgetComponentMinutes, opts.budgetTotalMinutes, budgetFloors(profile));
+  const activeContract = opts.component ? componentContract(audit.contract, opts.component) : audit.contract;
+  const floors = opts.component ? Object.fromEntries(Object.entries(budgetFloors(profile)).filter(([id]) => id === opts.component)) : budgetFloors(profile);
+  const budget = newBudget(opts.budgetComponentMinutes, opts.budgetTotalMinutes, floors);
   const firstRow = audit.evidence.length;
-  const results = await runContracts(exs, audit.contract, {
+  const results = await runContracts(exs, activeContract, {
     components,
     reruns: rubric.attribution?.reruns ?? [],
     ground: (rex, r) => groundContext(audit, rex, r),
@@ -2287,7 +2296,13 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
   }
   if (opts.instructions) {
     const blocked = installs.find((r) => r.blocked)?.blocked;
-    await replayInstructions(audit, (cwd, command) => instructionExecutor(exs, profile, copyDir, cwd, command), copyDir, budget, registryValues, installed ? null : { blocked }, { made: guideFolders(tree, profile), own: ownPackageNames(tree, profile) });
+    const allInstructions = audit.instructions;
+    if (opts.component) audit.instructions = componentInstructions(allInstructions, profile, opts.component);
+    try {
+      await replayInstructions(audit, (cwd, command) => instructionExecutor(exs, profile, copyDir, cwd, command), copyDir, budget, registryValues, installed ? null : { blocked }, { made: guideFolders(tree, profile), own: ownPackageNames(tree, profile) });
+    } finally {
+      if (opts.component) audit.instructions = allInstructions;
+    }
   }
   if (opts.heldOut) {
     const inputs = [...components].map((comp) => heldOutInput(audit, exs, results, comp));

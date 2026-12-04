@@ -40,6 +40,20 @@ describe("the skill's docs agree with the code", () => {
     const supported = LANGUAGES.flatMap((l) => l.stacks).filter((s) => s.tier === "supported").map((s) => s.label);
     for (const label of supported.filter((l) => !/\s/.test(l))) assert.ok(!example.includes(label), `levels.md says ${label} can't be assessed`);
   });
+
+  test("SKILL.md and remediate.md make readiness check the unsealed inner loop and reserve sealed audits for milestones/CI", () => {
+    const skill = read("SKILL.md");
+    assert.match(skill, /readiness check/);
+    assert.match(skill, /never writes `\.agent-readiness\/`|Never writes `\.agent-readiness\/`/i);
+    assert.match(skill, /never awards a readiness level/i);
+    assert.match(skill, /scripts\/readiness <command>/);
+
+    const remediate = read("remediate.md");
+    assert.match(remediate, /readiness check/);
+    assert.match(remediate, /readiness check --layer 0/);
+    assert.match(remediate, /strictly unsealed/i);
+    assert.match(remediate, /one final sealed audit/i);
+  });
 });
 
 const guard = guards(import.meta.url);

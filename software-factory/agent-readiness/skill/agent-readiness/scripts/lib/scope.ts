@@ -1,4 +1,5 @@
-import type { Audit } from "./types.ts";
+import { codesOfTool } from "./languages/index.ts";
+import type { Audit, CommandKind, ContractCommand, InstructionItem, Profile } from "./types.ts";
 
 // The scan's default time bound (--budget-scan). A 25,000-file monorepo scans in well under it;
 // what runs past it is sampled, and the report says so.
@@ -49,3 +50,79 @@ export function sampledScope(audit: Pick<Audit, "profile" | "evidence" | "instru
   if (instructions) parts.push(`${instructions} documented ${instructions === 1 ? "command wasn't" : "commands weren't"} run before the time budget ran out`);
   return parts.length ? parts.join("; ") : null;
 }
+
+// Contract commands needed for a single targeted component (`replay --component <id>`):
+// keeps the component's own commands, drops other components' commands, and keeps repo-wide (`*`)
+// commands only when the component actually depends on them (`start`, or a kind the component
+// doesn't define itself — ignoring fallback installs that only trigger if `*` blocks).
+export function componentContract(contract: ContractCommand[], componentId: string): ContractCommand[] {
+  const hasOwn = (kind: CommandKind) =>
+    contract.some((c) => c.component === componentId && c.kind === kind && (kind !== "install" || !c.fallbackFor));
+  return contract.filter((c) => {
+    if (c.component === componentId) return true;
+    if (c.component !== "*") return false;
+    if (c.kind === "start") return true;
+    return !hasOwn(c.kind);
+  });
+}
+
+// Whether a replay needs the repo-wide executor group started.
+export function needsRepoWideExecutor(contract: ContractCommand[], componentId?: string): boolean {
+  const active = componentId ? componentContract(contract, componentId) : contract;
+  return active.some((c) => c.component === "*");
+}
+
+function insideFolder(path: string, dir: string): boolean {
+  if (dir === ".") return true;
+  const clean = path.replace(/^\.\//, "");
+  return clean === dir || clean.startsWith(`${dir}/`);
+}
+
+function leadingCommandTool(command: string): string {
+  const first = command.split(/\s*(?:&&|;|\|\|)\s*/).map((p) => p.trim()).find((p) => p && !/^cd\s/.test(p)) ?? "";
+  return first.split(/\s+/).find((w) => !/^[A-Za-z_]\w*=/.test(w)) ?? "";
+}
+
+// Instruction items relevant to a single targeted component (`replay --component <id>`),
+// excluding instructions owned by other components, explicitly targeting other components' folders,
+// or invoking tools for an unrelated language.
+export function componentInstructions(items: InstructionItem[], profile: Profile, componentId: string): InstructionItem[] {
+  const target = profile.components.find((c) => c.id === componentId);
+  if (!target) return items;
+  const nested = profile.components.filter((c) => c.path !== ".").sort((a, b) => b.path.length - a.path.length);
+  const ownerOf = (p: string) => nested.find((c) => insideFolder(p, c.path)) ?? null;
+  const others = nested.filter((c) => c.id !== componentId);
+
+  return items.filter((item) => {
+    if (item.cwd && item.cwd !== ".") {
+      const cwdOwner = ownerOf(item.cwd);
+      if (cwdOwner && cwdOwner.id !== componentId) return false;
+    }
+    const sourceOwner = ownerOf(item.source);
+    if (sourceOwner && sourceOwner.id !== componentId) return false;
+    if (target.path !== "." && (insideFolder(item.source, target.path) || (item.cwd && insideFolder(item.cwd, target.path)))) {
+      return true;
+    }
+    if (item.kind === "command") {
+      const cdMatch = item.text.match(/(?:^|[\s;&|])cd\s+["']?([^\s"';&|]+)["']?/);
+      if (cdMatch) {
+        const cdDir = cdMatch[1].replace(/^\.\//, "").replace(/\/+$/, "");
+        const cdOwner = ownerOf(cdDir);
+        if (cdOwner && cdOwner.id !== componentId) return false;
+      }
+      for (const other of others) {
+        const escPath = other.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const escId = other.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const mentionsOther = new RegExp(`(?:^|\\s)(?:--filter(?:=|\\s+)|-w\\s+|--workspace(?:=|\\s+)|--cwd(?:=|\\s+)|-p\\s+|--package(?:=|\\s+))["']?(?:${escPath}|${escId})["']?(?:\\s|$)`).test(item.text);
+        if (mentionsOther) return false;
+      }
+      if (target.language !== "other") {
+        const tool = leadingCommandTool(item.text);
+        const codes = codesOfTool(tool);
+        if (codes.length > 0 && !codes.includes(target.language)) return false;
+      }
+    }
+    return true;
+  });
+}
+

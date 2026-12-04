@@ -345,7 +345,7 @@ describe("a sealed report of an older tree says it doesn't describe HEAD", () =>
 
 const LAUNCHER = join(SKILL, "scripts", "readiness");
 const ALL_COMMANDS = [
-  "init", "scan", "contract", "scenario", "run", "replay", "record", "outcomes", "narrate",
+  "check", "init", "scan", "contract", "scenario", "run", "replay", "record", "outcomes", "narrate",
   "status", "seal", "audit", "verify-seal", "recheck", "diff", "history", "roadmap",
   "draft-skill", "draft-env", "assets", "feedback", "version", "validate",
   "session", "allow-host", "disposable", "guard", "cleanup",
@@ -491,6 +491,15 @@ describe("layered per-subcommand --help and actionable missing-flag errors", () 
     assert.notEqual(missingFile.code, 0);
     assert.match(missingFile.out, /Missing <file> for `readiness validate`/);
     assert.match(missingFile.out, /Example: `readiness validate /);
+
+    const badLayer = readiness(repo, ["check", "--layer", "9"]);
+    assert.notEqual(badLayer.code, 0);
+    assert.match(badLayer.out, /--layer must be 0, 1 or all/);
+    assert.match(badLayer.out, /readiness check --help/);
+
+    const badBudget = readiness(repo, ["check", "--budget", "0"]);
+    assert.notEqual(badBudget.code, 0);
+    assert.match(badBudget.out, /--budget takes a positive number of seconds/);
   });
 });
 

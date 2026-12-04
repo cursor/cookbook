@@ -10,6 +10,18 @@ import type { EvalCase, Trajectory, Workspace } from "../support/evals/lib/types
 import { prepare } from "../support/evals/lib/workspace.ts";
 import { detectRuntime } from "../skill/agent-readiness/scripts/lib/container.ts";
 import { diagnose } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
+import {
+  buildCoveragePlan,
+  formatLineSpans,
+  groupLineSpans,
+  intersectDiffWithCoverage,
+  parseCoberturaXml,
+  parseCoverageJson,
+  parseDiffAddedLines,
+  parseGoCoverProfile,
+  parseLcov,
+  parseNodeTextCoverage,
+} from "../skill/agent-readiness/scripts/lib/languages/coverage.ts";
 import { composeServices } from "../skill/agent-readiness/scripts/lib/skill.ts";
 import type { HistoryLine } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { ACCELERATOR, FIXTURES, SKILL, materialize, readiness } from "../support/tools/fixture.ts";
@@ -210,4 +222,106 @@ describe("scripted controls in a container", { concurrency: 3, skip: runtime ? f
       assert.deepEqual(gates.filter((g) => !g.pass), [], JSON.stringify(gates, null, 1));
     });
   }
+});
+
+describe("diff-scoped untested-line spans and native coverage parsers", () => {
+  test("parseDiffAddedLines parses unified -U0 hunks across modified, added, and deleted files", () => {
+    const diff = [
+      "diff --git a/src/auth.ts b/src/auth.ts",
+      "--- a/src/auth.ts",
+      "+++ b/src/auth.ts",
+      "@@ -10,0 +11,3 @@",
+      "+if (!token) {",
+      "+  return false;",
+      "+}",
+      "@@ -25,2 +28 @@",
+      "-old1",
+      "-old2",
+      "+newLine",
+      "diff --git a/src/removed.ts b/src/removed.ts",
+      "--- a/src/removed.ts",
+      "+++ /dev/null",
+      "@@ -1,2 +0,0 @@",
+      "-gone1",
+      "-gone2",
+    ].join("\n");
+    const added = parseDiffAddedLines(diff);
+    assert.deepEqual([...added.keys()], ["src/auth.ts"]);
+    assert.deepEqual([...(added.get("src/auth.ts") ?? [])].sort((a, b) => a - b), [11, 12, 13, 28]);
+    assert.deepEqual(groupLineSpans([13, 11, 12, 28, 28]), [{ start: 11, end: 13 }, { start: 28, end: 28 }]);
+    assert.deepEqual(formatLineSpans("src/auth.ts", [11, 12, 13, 28]), ["src/auth.ts:11-13", "src/auth.ts:28"]);
+  });
+
+  test("parseLcov, parseGoCoverProfile, parseCoberturaXml, parseCoverageJson, and parseNodeTextCoverage intersect cleanly with diff lines", () => {
+    const diff = parseDiffAddedLines([
+      "diff --git a/src/a.ts b/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -1,0 +2,4 @@",
+      "+line2",
+      "+line3",
+      "+line4",
+      "+line5",
+    ].join("\n"));
+
+    const lcov = parseLcov("TN:\nSF:/repo/src/a.ts\nDA:2,1\nDA:3,0\nDA:4,0\nDA:5,2\nend_of_record\n", "/repo");
+    const lcovSpans = intersectDiffWithCoverage(diff, lcov);
+    assert.deepEqual(lcovSpans.map((s) => s.formatted), [["src/a.ts:3-4"]]);
+
+    const goCov = parseGoCoverProfile("mode: set\nexample.com/mod/pkg/calc.go:10.1,12.2 2 0\nexample.com/mod/pkg/calc.go:13.1,14.2 1 1\n", "example.com/mod");
+    const goDiff = new Map([["pkg/calc.go", new Set([10, 11, 12, 13, 14])]]);
+    assert.deepEqual(intersectDiffWithCoverage(goDiff, goCov).map((s) => s.formatted), [["pkg/calc.go:10-12"]]);
+
+    const xml = '<coverage><sources><source>/repo</source></sources><packages><package><classes><class filename="src/a.ts"><lines><line number="2" hits="1"/><line number="3" hits="0"/><line number="4" hits="0"/><line number="5" hits="1"/></lines></class></classes></package></packages></coverage>';
+    assert.deepEqual(intersectDiffWithCoverage(diff, parseCoberturaXml(xml, "/repo")).map((s) => s.formatted), [["src/a.ts:3-4"]]);
+
+    const pyJson = JSON.stringify({ files: { "src/a.ts": { executed_lines: [2, 5], missing_lines: [3, 4] } } });
+    assert.deepEqual(intersectDiffWithCoverage(diff, parseCoverageJson(pyJson)).map((s) => s.formatted), [["src/a.ts:3-4"]]);
+
+    const istanbulJson = JSON.stringify({
+      "/repo/src/a.ts": {
+        statementMap: { "0": { start: { line: 2 }, end: { line: 2 } }, "1": { start: { line: 3 }, end: { line: 4 } } },
+        s: { "0": 1, "1": 0 },
+      },
+    });
+    assert.deepEqual(intersectDiffWithCoverage(diff, parseCoverageJson(istanbulJson, "/repo")).map((s) => s.formatted), [["src/a.ts:3-4"]]);
+
+    const nodeText = [
+      "# file          | line % | branch % | funcs % | uncovered lines",
+      "# src           |        |          |         |",
+      "#   a.ts        |  50.00 |    50.00 |  100.00 | 3-4",
+      "# all files     |  50.00 |    50.00 |  100.00 |",
+    ].join("\n");
+    assert.deepEqual(intersectDiffWithCoverage(diff, parseNodeTextCoverage(nodeText)).map((s) => s.formatted), [["src/a.ts:3-4"]]);
+  });
+
+  test("buildCoveragePlan generates native coverage commands for supported runners and returns null when unavailable", () => {
+    const outDir = "/tmp/cov-out";
+    const nodePlan = buildCoveragePlan("node --test test/a.test.js", ".", outDir);
+    assert.equal(nodePlan?.runner, "node-test");
+    assert.equal(nodePlan?.format, "lcov");
+    assert.match(nodePlan?.command ?? "", /--experimental-test-coverage/);
+
+    const pytestPlan = buildCoveragePlan("pytest tests/test_a.py", ".", outDir);
+    assert.equal(pytestPlan?.runner, "pytest");
+    assert.equal(pytestPlan?.format, "cobertura");
+    assert.match(pytestPlan?.command ?? "", /--cov=\./);
+
+    const goPlan = buildCoveragePlan("go test ./pkg/a", ".", outDir, { modulePath: "example.com/a" });
+    assert.equal(goPlan?.runner, "go");
+    assert.equal(goPlan?.format, "go-cover");
+    assert.match(goPlan?.command ?? "", /-coverprofile=/);
+
+    const cargoMissing = buildCoveragePlan("cargo test -p core", ".", outDir, { checkAvailable: () => false });
+    assert.equal(cargoMissing, null);
+    const cargoPresent = buildCoveragePlan("cargo test -p core", ".", outDir, { checkAvailable: () => true });
+    assert.equal(cargoPresent?.runner, "cargo");
+    assert.equal(cargoPresent?.format, "lcov");
+
+    const dotnetPlan = buildCoveragePlan("dotnet test --filter Foo", ".", outDir);
+    assert.equal(dotnetPlan?.runner, "dotnet");
+    assert.equal(dotnetPlan?.format, "cobertura");
+    assert.match(dotnetPlan?.command ?? "", /XPlat Code Coverage/);
+
+    assert.equal(buildCoveragePlan("node run-custom.mjs", ".", outDir), null);
+  });
 });

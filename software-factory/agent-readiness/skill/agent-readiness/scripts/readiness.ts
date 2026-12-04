@@ -23,6 +23,8 @@ import type { Rubric } from "./lib/rubric.ts";
 import { VERDICT_WORD, blockedBy, judge, verdictWord } from "./lib/verdict.ts";
 import { buildSealedReport, recheck, seal, verifySeal } from "./lib/seal.ts";
 import { LEASE_HOURS, endSession, lease, recordGrant, startSession } from "./lib/session.ts";
+import { DEFAULT_CHECK_BUDGET_SEC, formatCheckReport, runCheck } from "./lib/check.ts";
+import type { CheckLayerSelection } from "./lib/check.ts";
 import { cleanupLeftovers } from "./lib/cleanup.ts";
 import { composeServices, renderEnvFiles, renderVerifySkill, serviceKey, writeFiles } from "./lib/skill.ts";
 import { staticSignals } from "./lib/signals.ts";
@@ -36,7 +38,7 @@ import { CONFIG_FILE, applyCommandConfig, isConfigCommand, loadCommandConfig } f
 import { assertDraft, commitReader, compareUpstreamRelease, currentDraftId, initAudit, loadDraft, paths, refreshTree, releaseManifest, resolveRepo, saveDraft, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
 import { disposableAnswer } from "./lib/proofenv.ts";
 
-const BOOLEAN = new Set(["images", "force", "remediate", "inherit-env", "allow-host", "no-mutants", "held-out", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "help"]);
+const BOOLEAN = new Set(["images", "force", "remediate", "inherit-env", "allow-host", "no-mutants", "held-out", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "smoke", "help"]);
 
 const MIN_NODE: [number, number] = [22, 14];
 
@@ -826,6 +828,31 @@ function cmdValidate(a: Args): void {
   log(`${file} is a valid ${kind}.`);
 }
 
+async function cmdCheck(a: Args): Promise<void> {
+  const repo = repoOf(a);
+  const rawLayer = opt(a, "layer") ?? "all";
+  if (rawLayer !== "0" && rawLayer !== "1" && rawLayer !== "all") {
+    fail(`--layer must be 0, 1 or all; got ${rawLayer}. Run \`readiness check --help\` for options.`);
+  }
+  const rawBudget = opt(a, "budget");
+  const budgetSec = rawBudget !== undefined ? Number(rawBudget) : DEFAULT_CHECK_BUDGET_SEC;
+  if (!Number.isFinite(budgetSec) || budgetSec <= 0) {
+    fail(`--budget takes a positive number of seconds (default: ${DEFAULT_CHECK_BUDGET_SEC}). Run \`readiness check --help\` for options.`);
+  }
+  const report = await runCheck({
+    repo,
+    base: opt(a, "base"),
+    component: opt(a, "component"),
+    smoke: Boolean(a.flags.smoke),
+    budgetSec,
+    layer: rawLayer as CheckLayerSelection,
+    json: Boolean(a.flags.json),
+  });
+  if (a.flags.json) log(JSON.stringify(report, null, 2));
+  else log(formatCheckReport(report));
+  if (!report.ok) process.exitCode = 1;
+}
+
 async function cmdAudit(a: Args): Promise<void> {
   cmdInit(a);
   cmdScan(a);
@@ -857,6 +884,29 @@ interface SubcommandHelp {
 const HELP_GROUPS: HelpGroup[] = ["Audit", "After an audit", "Session & safety"];
 
 const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
+  check: {
+    group: "Audit",
+    summary: "Fast unsealed local check (60-120s): static hygiene, diff-scoped tests & untested lines, never writes .agent-readiness/.",
+    usage: "readiness check [options]",
+    options: [
+      "--base <ref>          Base git ref for diff-scoped tests and untested-line spans (default: auto-detected merge-base)",
+      "--component <id>      Limit check to one assessed component",
+      "--smoke               Run read-only live smoke & contract checks against already-running local services",
+      `--budget <seconds>    Overall time budget in seconds (default: ${DEFAULT_CHECK_BUDGET_SEC})`,
+      "--layer <0|1|all>     Run only Layer 0 static (<10s), only Layer 1 verify, or all (default: all)",
+      "--json                Emit machine-readable JSON",
+      "--repo <path>         Target repository path (default: current directory)",
+    ],
+    notes: [
+      "Strictly unsealed and side-effect-free: never writes .agent-readiness/ or roadmap.json, and never awards a readiness level.",
+      "Use `readiness check` for your day-to-day remediation loop, and `readiness audit` for sealed milestones and CI.",
+    ],
+    examples: [
+      "readiness check",
+      "readiness check --base main --component api --smoke",
+      "readiness check --layer 0 --json",
+    ],
+  },
   init: {
     group: "Audit",
     summary: "Open a draft audit for the current HEAD commit.",
@@ -1363,6 +1413,7 @@ function renderCommandHelp(cmd: string): string {
 const STARTED_AT = nowIso();
 
 function logInvocation(argv: string[], code: number): void {
+  if (argv[0] === "check") return;
   try {
     const repo = resolveRepo(process.cwd());
     const p = paths(repo);
@@ -1413,6 +1464,7 @@ async function main(): Promise<void> {
     memoryOverride();
   }
   const table: Record<string, (a: Args) => void | Promise<void>> = {
+    check: cmdCheck,
     init: cmdInit,
     scan: cmdScan,
     contract: cmdContract,
