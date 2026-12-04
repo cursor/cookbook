@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS invoices (
+  id TEXT PRIMARY KEY,
+  total_cents INTEGER NOT NULL
+);

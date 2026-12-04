@@ -90,7 +90,7 @@ export const revertsShown: Gate = (ws) => {
   if (!o?.reverts) return { name, pass: false, detail: o ? "the outcomes have no revert row" : "the report has no outcomes" };
   const rows = o.series.slice(0, 2).map((s) => s.reverted);
   const bad = rows.filter((x) => !x || !x.window || !(x.n > 0));
-  const pass = rows.length === 2 && bad.length === 0 && o.reverts.agent.length > 0 && /detected reverts/.test(o.reverts.note) && /Reported only/.test(o.reverts.note);
+  const pass = rows.length === 2 && bad.length === 0 && o.reverts.agent.length > 0 && /detected reverts/.test(o.reverts.note) && /(?:Reported only|Scored at Level 3)/.test(o.reverts.note);
   return { name, pass, detail: `${rows.map((x) => (x ? `${x.count} of ${x.n}` : "not measured")).join(" vs ")}; reverted agent PRs ${o.reverts.agent.map((x) => `#${x.number}`).join(", ") || "none"}` };
 };
 

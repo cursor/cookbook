@@ -1,0 +1,17 @@
+{
+  "name": "main-protection",
+  "branch": "main",
+  "enforcement": "active",
+  "rules": [
+    { "type": "pull_request" },
+    { "type": "non_fast_forward" },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "required_status_checks": [
+          { "context": "ci / test" }
+        ]
+      }
+    }
+  ]
+}

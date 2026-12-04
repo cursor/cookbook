@@ -26,5 +26,17 @@ for (const file of walk(".")) {
     console.error(`${file}: remove console.log`);
     problems++;
   }
+  if (/\bdebugger\b/.test(text)) {
+    console.error(`${file}: remove debugger statement`);
+    problems++;
+  }
+  if (/\bvar\s+/.test(text)) {
+    console.error(`${file}: use const or let instead of var`);
+    problems++;
+  }
+  if (/[^!=]==[^=]/.test(text)) {
+    console.error(`${file}: use strict equality (===)`);
+    problems++;
+  }
 }
 process.exit(problems ? 1 : 0);

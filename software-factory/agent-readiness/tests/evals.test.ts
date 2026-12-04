@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { cases as fixtureCases } from "../support/evals/cases/fixtures.ts";
 import { cases as resilienceCases } from "../support/evals/cases/resilience.ts";
+import { cases as v03Cases } from "../support/evals/cases/v03-readiness.ts";
 import { compare, summarize, withControls } from "../support/evals/lib/baseline.ts";
 import { cases as negativeCases } from "../support/evals/cases/negative.ts";
 import { DEFAULT_GATES, MAX_GATES, gradeCase, sealedAudits } from "../support/evals/lib/grade.ts";
@@ -99,7 +100,7 @@ describe("eval cases and baseline", () => {
   });
 
   test("every case has at most MAX_GATES hard gates, a description and a tag", () => {
-    for (const c of [...fixtureCases, ...resilienceCases, ...negativeCases]) {
+    for (const c of [...fixtureCases, ...resilienceCases, ...negativeCases, ...v03Cases]) {
       assert.ok((c.gates ?? DEFAULT_GATES).length <= MAX_GATES, c.id);
       assert.ok(c.description.length > 10, c.id);
       assert.ok(c.tags.includes("full"), c.id);

@@ -1,0 +1,10 @@
+{
+  "request": {
+    "method": "POST",
+    "urlPath": "/v1/charges"
+  },
+  "response": {
+    "status": 200,
+    "jsonBody": { "id": "ch_stub_001", "status": "succeeded" }
+  }
+}

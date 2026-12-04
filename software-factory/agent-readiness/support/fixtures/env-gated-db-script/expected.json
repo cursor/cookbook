@@ -1,0 +1,18 @@
+{
+  "purpose": "Field-test regression: AGENTS.md documents database migration and seed scripts (npm run db:migrate and npm run db:seed) whose targets require DATABASE_URL. The audit verifies them statically as env-gated (needs_access) without false instruction failures.",
+  "runs": [
+    {
+      "name": "default",
+      "level": 2,
+      "levels": {
+        "env-gated-db-script": 2
+      },
+      "top": [
+        "targets"
+      ],
+      "startNow": "delegate:env-gated-db-script",
+      "noBlocker": true,
+      "safety": "pass"
+    }
+  ]
+}

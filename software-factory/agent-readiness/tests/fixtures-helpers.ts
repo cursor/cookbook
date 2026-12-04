@@ -77,8 +77,12 @@ export function runDisposableVmFixtures(): void {
             const places = [...new Set(a.audit.evidence.map((e: { where: string }) => e.where))].sort();
             assert.deepEqual(places, ["disposable_vm", "static"], "every executed row ran on the VM");
             assert.equal(a.report.maturity.provenIn, "disposable_vm");
-            assert.notEqual(a.report.maturity.confidence.level, "high", "a VM proof is capped at medium confidence");
-            if (cut) assert.match(a.report.maturity.confidence.reasons.join(" "), /disposable VM/);
+            if (pe.id === "declared") {
+              assert.notEqual(a.report.maturity.confidence.level, "high", "a user-declared VM proof is capped at medium confidence");
+              if (cut) assert.match(a.report.maturity.confidence.reasons.join(" "), /disposable VM/);
+            } else if (cut) {
+              assert.equal(a.report.maturity.confidence.level, "high", "an auto-detected disposable cloud VM proof reaches high confidence when network is cut");
+            }
             assert.doesNotMatch(a.markdown, /ran in a clean container(?! or on a disposable VM)/, "no row says it ran in a clean container");
           } finally {
             cleanupFixtureAudit(a);

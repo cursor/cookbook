@@ -1,0 +1,8 @@
+{
+  "purpose": "Service component with mocked-only unit tests under 2027-01 D3=A: installs, builds, and passes unit tests offline, but has no local emulation config or boot/smoke readiness probe, so it fails service.emulated_deps and service.boot_smoke and stays at Level 1.",
+  "archetype": "service",
+  "backingStores": ["postgres"],
+  "expectedLevel": 1,
+  "expectedCouldBe": null,
+  "expectedMissing": ["service.emulated_deps", "service.boot_smoke"]
+}

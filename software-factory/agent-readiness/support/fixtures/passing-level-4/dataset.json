@@ -1,0 +1,4032 @@
+{
+  "purpose": "Passing Level 4 synthetic dataset under rubric 2027-01 (two contiguous 28-day ci-attested ledger windows, weekly rechecks, >= 2x agent PR volume growth 30 -> 80, Newcombe-Wilson control-group parity, review-capacity and 14-day revert guards, worktree/port isolation, and optional sealed team targets).",
+  "owner": "Platform team",
+  "targets": {
+    "mergeRate": 0.8,
+    "firstPass": 0.8,
+    "maxChangesRequested": 0.2,
+    "minAgentPrs": 20
+  },
+  "sealedTeamTargets": {
+    "level": 4,
+    "targets": {
+      "mergeRate": 0.8,
+      "firstPass": 0.8,
+      "maxChangesRequested": 0.2,
+      "minAgentPrs": 20
+    },
+    "setBy": "eng-lead",
+    "setAt": "2027-03-01T00:00:00Z",
+    "sealDigest": "190c718b7aef03145d7374f886646c9221748f4d9412af6c4d93d51be81ee691"
+  },
+  "expectedVerdict": {
+    "repoLevel": 4,
+    "componentLevels": {
+      "payments-api": 4
+    }
+  },
+  "ledgerEntries": [
+    {
+      "id": "aud-w1",
+      "kind": "audit",
+      "date": "2027-01-04",
+      "commit": "aaa1111",
+      "rubric": "2027-01",
+      "scriptsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result": "sealed",
+      "levels": {
+        "payments-api": 3
+      },
+      "repoLevel": 3,
+      "seedPinned": false,
+      "attestation": "ci-attested",
+      "outcomes": {
+        "window": "2027-01-04 to 2027-02-01",
+        "source": "gh"
+      }
+    },
+    {
+      "id": "rck-w1-1",
+      "kind": "recheck",
+      "date": "2027-01-11",
+      "commit": "aaa1112",
+      "rubric": "2027-01",
+      "scriptsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result": "passed",
+      "levels": {
+        "payments-api": 3
+      },
+      "repoLevel": 3,
+      "seedPinned": false,
+      "attestation": "ci-attested",
+      "parentAuditId": "aud-w1"
+    },
+    {
+      "id": "rck-w1-2",
+      "kind": "recheck",
+      "date": "2027-01-18",
+      "commit": "aaa1113",
+      "rubric": "2027-01",
+      "scriptsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result": "passed",
+      "levels": {
+        "payments-api": 3
+      },
+      "repoLevel": 3,
+      "seedPinned": false,
+      "attestation": "ci-attested",
+      "parentAuditId": "aud-w1"
+    },
+    {
+      "id": "rck-w1-3",
+      "kind": "recheck",
+      "date": "2027-01-25",
+      "commit": "aaa1114",
+      "rubric": "2027-01",
+      "scriptsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result": "passed",
+      "levels": {
+        "payments-api": 3
+      },
+      "repoLevel": 3,
+      "seedPinned": false,
+      "attestation": "ci-attested",
+      "parentAuditId": "aud-w1"
+    },
+    {
+      "id": "aud-w2",
+      "kind": "audit",
+      "date": "2027-02-01",
+      "commit": "bbb2221",
+      "rubric": "2027-01",
+      "scriptsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result": "sealed",
+      "levels": {
+        "payments-api": 3
+      },
+      "repoLevel": 3,
+      "seedPinned": false,
+      "attestation": "ci-attested",
+      "outcomes": {
+        "window": "2027-02-01 to 2027-03-01",
+        "source": "gh"
+      }
+    },
+    {
+      "id": "rck-w2-1",
+      "kind": "recheck",
+      "date": "2027-02-08",
+      "commit": "bbb2222",
+      "rubric": "2027-01",
+      "scriptsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result": "passed",
+      "levels": {
+        "payments-api": 3
+      },
+      "repoLevel": 3,
+      "seedPinned": false,
+      "attestation": "ci-attested",
+      "parentAuditId": "aud-w2"
+    },
+    {
+      "id": "rck-w2-2",
+      "kind": "recheck",
+      "date": "2027-02-15",
+      "commit": "bbb2223",
+      "rubric": "2027-01",
+      "scriptsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result": "passed",
+      "levels": {
+        "payments-api": 3
+      },
+      "repoLevel": 3,
+      "seedPinned": false,
+      "attestation": "ci-attested",
+      "parentAuditId": "aud-w2"
+    },
+    {
+      "id": "rck-w2-3",
+      "kind": "recheck",
+      "date": "2027-02-22",
+      "commit": "bbb2224",
+      "rubric": "2027-01",
+      "scriptsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result": "passed",
+      "levels": {
+        "payments-api": 3
+      },
+      "repoLevel": 3,
+      "seedPinned": false,
+      "attestation": "ci-attested",
+      "parentAuditId": "aud-w2"
+    },
+    {
+      "id": "rck-w2-4",
+      "kind": "recheck",
+      "date": "2027-02-28",
+      "commit": "bbb2225",
+      "rubric": "2027-01",
+      "scriptsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result": "passed",
+      "levels": {
+        "payments-api": 3
+      },
+      "repoLevel": 3,
+      "seedPinned": false,
+      "attestation": "ci-attested",
+      "parentAuditId": "aud-w2"
+    }
+  ],
+  "prs": [
+    {
+      "number": 1,
+      "headRefName": "cursor/task-1",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-09T00:00:00.000Z",
+      "mergedAt": "2027-02-10T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 2,
+      "headRefName": "cursor/task-2",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-08T00:00:00.000Z",
+      "mergedAt": "2027-02-09T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 3,
+      "headRefName": "cursor/task-3",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-07T00:00:00.000Z",
+      "mergedAt": "2027-02-08T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 4,
+      "headRefName": "cursor/task-4",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-06T00:00:00.000Z",
+      "mergedAt": "2027-02-07T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 5,
+      "headRefName": "cursor/task-5",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-05T00:00:00.000Z",
+      "mergedAt": "2027-02-06T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 6,
+      "headRefName": "cursor/task-6",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-04T00:00:00.000Z",
+      "mergedAt": "2027-02-05T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 7,
+      "headRefName": "cursor/task-7",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-03T00:00:00.000Z",
+      "mergedAt": "2027-02-04T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 8,
+      "headRefName": "cursor/task-8",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-02T00:00:00.000Z",
+      "mergedAt": "2027-02-03T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 9,
+      "headRefName": "cursor/task-9",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-01T00:00:00.000Z",
+      "mergedAt": "2027-02-02T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 10,
+      "headRefName": "cursor/task-10",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-31T00:00:00.000Z",
+      "mergedAt": "2027-02-01T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 11,
+      "headRefName": "cursor/task-11",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-30T00:00:00.000Z",
+      "mergedAt": "2027-01-31T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 12,
+      "headRefName": "cursor/task-12",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-29T00:00:00.000Z",
+      "mergedAt": "2027-01-30T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 13,
+      "headRefName": "cursor/task-13",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-28T00:00:00.000Z",
+      "mergedAt": "2027-01-29T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 14,
+      "headRefName": "cursor/task-14",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-27T00:00:00.000Z",
+      "mergedAt": "2027-01-28T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 15,
+      "headRefName": "cursor/task-15",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-26T00:00:00.000Z",
+      "mergedAt": "2027-01-27T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 16,
+      "headRefName": "cursor/task-16",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-09T00:00:00.000Z",
+      "mergedAt": "2027-02-10T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 17,
+      "headRefName": "cursor/task-17",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-08T00:00:00.000Z",
+      "mergedAt": "2027-02-09T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 18,
+      "headRefName": "cursor/task-18",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-07T00:00:00.000Z",
+      "mergedAt": "2027-02-08T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 19,
+      "headRefName": "cursor/task-19",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-06T00:00:00.000Z",
+      "mergedAt": "2027-02-07T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 20,
+      "headRefName": "cursor/task-20",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-05T00:00:00.000Z",
+      "mergedAt": "2027-02-06T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 21,
+      "headRefName": "cursor/task-21",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-04T00:00:00.000Z",
+      "mergedAt": "2027-02-05T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 22,
+      "headRefName": "cursor/task-22",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-03T00:00:00.000Z",
+      "mergedAt": "2027-02-04T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 23,
+      "headRefName": "cursor/task-23",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-02T00:00:00.000Z",
+      "mergedAt": "2027-02-03T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 24,
+      "headRefName": "cursor/task-24",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-01T00:00:00.000Z",
+      "mergedAt": "2027-02-02T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 25,
+      "headRefName": "cursor/task-25",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-31T00:00:00.000Z",
+      "mergedAt": "2027-02-01T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 26,
+      "headRefName": "cursor/task-26",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-30T00:00:00.000Z",
+      "mergedAt": "2027-01-31T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 27,
+      "headRefName": "cursor/task-27",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-29T00:00:00.000Z",
+      "mergedAt": "2027-01-30T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 28,
+      "headRefName": "cursor/task-28",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-28T00:00:00.000Z",
+      "mergedAt": "2027-01-29T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 29,
+      "headRefName": "cursor/task-29",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-27T00:00:00.000Z",
+      "mergedAt": "2027-01-28T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 30,
+      "headRefName": "cursor/task-30",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-26T00:00:00.000Z",
+      "mergedAt": "2027-01-27T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 31,
+      "headRefName": "cursor/task-31",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-09T00:00:00.000Z",
+      "mergedAt": "2027-02-10T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 32,
+      "headRefName": "cursor/task-32",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-08T00:00:00.000Z",
+      "mergedAt": "2027-02-09T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 33,
+      "headRefName": "cursor/task-33",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-07T00:00:00.000Z",
+      "mergedAt": "2027-02-08T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 34,
+      "headRefName": "cursor/task-34",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-06T00:00:00.000Z",
+      "mergedAt": "2027-02-07T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 35,
+      "headRefName": "cursor/task-35",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-05T00:00:00.000Z",
+      "mergedAt": "2027-02-06T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 36,
+      "headRefName": "cursor/task-36",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-04T00:00:00.000Z",
+      "mergedAt": "2027-02-05T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 37,
+      "headRefName": "cursor/task-37",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-03T00:00:00.000Z",
+      "mergedAt": "2027-02-04T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 38,
+      "headRefName": "cursor/task-38",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-02T00:00:00.000Z",
+      "mergedAt": "2027-02-03T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 39,
+      "headRefName": "cursor/task-39",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-01T00:00:00.000Z",
+      "mergedAt": "2027-02-02T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 40,
+      "headRefName": "cursor/task-40",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-31T00:00:00.000Z",
+      "mergedAt": "2027-02-01T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 41,
+      "headRefName": "cursor/task-41",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-30T00:00:00.000Z",
+      "mergedAt": "2027-01-31T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 42,
+      "headRefName": "cursor/task-42",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-29T00:00:00.000Z",
+      "mergedAt": "2027-01-30T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 43,
+      "headRefName": "cursor/task-43",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-28T00:00:00.000Z",
+      "mergedAt": "2027-01-29T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 44,
+      "headRefName": "cursor/task-44",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-27T00:00:00.000Z",
+      "mergedAt": "2027-01-28T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 45,
+      "headRefName": "cursor/task-45",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-26T00:00:00.000Z",
+      "mergedAt": "2027-01-27T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 46,
+      "headRefName": "cursor/task-46",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-09T00:00:00.000Z",
+      "mergedAt": "2027-02-10T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 47,
+      "headRefName": "cursor/task-47",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-08T00:00:00.000Z",
+      "mergedAt": "2027-02-09T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 48,
+      "headRefName": "cursor/task-48",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-07T00:00:00.000Z",
+      "mergedAt": "2027-02-08T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 49,
+      "headRefName": "cursor/task-49",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-06T00:00:00.000Z",
+      "mergedAt": "2027-02-07T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 50,
+      "headRefName": "cursor/task-50",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-05T00:00:00.000Z",
+      "mergedAt": "2027-02-06T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 51,
+      "headRefName": "cursor/task-51",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-04T00:00:00.000Z",
+      "mergedAt": "2027-02-05T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 52,
+      "headRefName": "cursor/task-52",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-03T00:00:00.000Z",
+      "mergedAt": "2027-02-04T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 53,
+      "headRefName": "cursor/task-53",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-02T00:00:00.000Z",
+      "mergedAt": "2027-02-03T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 54,
+      "headRefName": "cursor/task-54",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-01T00:00:00.000Z",
+      "mergedAt": "2027-02-02T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 55,
+      "headRefName": "cursor/task-55",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-31T00:00:00.000Z",
+      "mergedAt": "2027-02-01T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 56,
+      "headRefName": "cursor/task-56",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-30T00:00:00.000Z",
+      "mergedAt": "2027-01-31T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 57,
+      "headRefName": "cursor/task-57",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-29T00:00:00.000Z",
+      "mergedAt": "2027-01-30T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 58,
+      "headRefName": "cursor/task-58",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-28T00:00:00.000Z",
+      "mergedAt": "2027-01-29T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 59,
+      "headRefName": "cursor/task-59",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-27T00:00:00.000Z",
+      "mergedAt": "2027-01-28T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 60,
+      "headRefName": "cursor/task-60",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-26T00:00:00.000Z",
+      "mergedAt": "2027-01-27T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 61,
+      "headRefName": "cursor/task-61",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-09T00:00:00.000Z",
+      "mergedAt": "2027-02-10T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 62,
+      "headRefName": "cursor/task-62",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-08T00:00:00.000Z",
+      "mergedAt": "2027-02-09T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 63,
+      "headRefName": "cursor/task-63",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-07T00:00:00.000Z",
+      "mergedAt": "2027-02-08T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 64,
+      "headRefName": "cursor/task-64",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-06T00:00:00.000Z",
+      "mergedAt": "2027-02-07T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 65,
+      "headRefName": "cursor/task-65",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-05T00:00:00.000Z",
+      "mergedAt": "2027-02-06T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 66,
+      "headRefName": "cursor/task-66",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-04T00:00:00.000Z",
+      "mergedAt": "2027-02-05T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 67,
+      "headRefName": "cursor/task-67",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-03T00:00:00.000Z",
+      "mergedAt": "2027-02-04T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 68,
+      "headRefName": "cursor/task-68",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-02T00:00:00.000Z",
+      "mergedAt": "2027-02-03T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 69,
+      "headRefName": "cursor/task-69",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-01T00:00:00.000Z",
+      "mergedAt": "2027-02-02T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 70,
+      "headRefName": "cursor/task-70",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-31T00:00:00.000Z",
+      "mergedAt": "2027-02-01T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 71,
+      "headRefName": "cursor/task-71",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-30T00:00:00.000Z",
+      "mergedAt": "2027-01-31T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 72,
+      "headRefName": "cursor/task-72",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-29T00:00:00.000Z",
+      "mergedAt": "2027-01-30T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 73,
+      "headRefName": "cursor/task-73",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-28T00:00:00.000Z",
+      "mergedAt": "2027-01-29T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 74,
+      "headRefName": "cursor/task-74",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-27T00:00:00.000Z",
+      "mergedAt": "2027-01-28T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 75,
+      "headRefName": "cursor/task-75",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-01-26T00:00:00.000Z",
+      "mergedAt": "2027-01-27T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 76,
+      "headRefName": "cursor/task-76",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-09T00:00:00.000Z",
+      "mergedAt": "2027-02-10T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 77,
+      "headRefName": "cursor/task-77",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-08T00:00:00.000Z",
+      "mergedAt": "2027-02-09T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 78,
+      "headRefName": "cursor/task-78",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-07T00:00:00.000Z",
+      "mergedAt": "2027-02-08T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 79,
+      "headRefName": "cursor/task-79",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-06T00:00:00.000Z",
+      "mergedAt": null,
+      "state": "CLOSED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 80,
+      "headRefName": "cursor/task-80",
+      "author": "agent-dev",
+      "labels": [],
+      "createdAt": "2027-02-05T00:00:00.000Z",
+      "mergedAt": null,
+      "state": "CLOSED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 32,
+      "deletions": 10,
+      "revertedAt": null
+    },
+    {
+      "number": 81,
+      "headRefName": "feat/human-1",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-09T00:00:00.000Z",
+      "mergedAt": "2027-02-10T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 82,
+      "headRefName": "feat/human-2",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-08T00:00:00.000Z",
+      "mergedAt": "2027-02-09T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 83,
+      "headRefName": "feat/human-3",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-07T00:00:00.000Z",
+      "mergedAt": "2027-02-08T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 84,
+      "headRefName": "feat/human-4",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-06T00:00:00.000Z",
+      "mergedAt": "2027-02-07T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 85,
+      "headRefName": "feat/human-5",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-05T00:00:00.000Z",
+      "mergedAt": "2027-02-06T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 86,
+      "headRefName": "feat/human-6",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-04T00:00:00.000Z",
+      "mergedAt": "2027-02-05T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 87,
+      "headRefName": "feat/human-7",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-03T00:00:00.000Z",
+      "mergedAt": "2027-02-04T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 88,
+      "headRefName": "feat/human-8",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-02T00:00:00.000Z",
+      "mergedAt": "2027-02-03T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 89,
+      "headRefName": "feat/human-9",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-01T00:00:00.000Z",
+      "mergedAt": "2027-02-02T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 90,
+      "headRefName": "feat/human-10",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-31T00:00:00.000Z",
+      "mergedAt": "2027-02-01T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 91,
+      "headRefName": "feat/human-11",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-30T00:00:00.000Z",
+      "mergedAt": "2027-01-31T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 92,
+      "headRefName": "feat/human-12",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-29T00:00:00.000Z",
+      "mergedAt": "2027-01-30T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": true,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 93,
+      "headRefName": "feat/human-13",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-28T00:00:00.000Z",
+      "mergedAt": "2027-01-29T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 94,
+      "headRefName": "feat/human-14",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-27T00:00:00.000Z",
+      "mergedAt": "2027-01-28T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 95,
+      "headRefName": "feat/human-15",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-26T00:00:00.000Z",
+      "mergedAt": "2027-01-27T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 96,
+      "headRefName": "feat/human-16",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-09T00:00:00.000Z",
+      "mergedAt": "2027-02-10T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 97,
+      "headRefName": "feat/human-17",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-08T00:00:00.000Z",
+      "mergedAt": "2027-02-09T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 98,
+      "headRefName": "feat/human-18",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-07T00:00:00.000Z",
+      "mergedAt": "2027-02-08T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 99,
+      "headRefName": "feat/human-19",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-06T00:00:00.000Z",
+      "mergedAt": "2027-02-07T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 100,
+      "headRefName": "feat/human-20",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-05T00:00:00.000Z",
+      "mergedAt": "2027-02-06T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 101,
+      "headRefName": "feat/human-21",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-04T00:00:00.000Z",
+      "mergedAt": "2027-02-05T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 102,
+      "headRefName": "feat/human-22",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-03T00:00:00.000Z",
+      "mergedAt": "2027-02-04T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 103,
+      "headRefName": "feat/human-23",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-02T00:00:00.000Z",
+      "mergedAt": "2027-02-03T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 104,
+      "headRefName": "feat/human-24",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-01T00:00:00.000Z",
+      "mergedAt": "2027-02-02T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 105,
+      "headRefName": "feat/human-25",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-31T00:00:00.000Z",
+      "mergedAt": "2027-02-01T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 106,
+      "headRefName": "feat/human-26",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-30T00:00:00.000Z",
+      "mergedAt": "2027-01-31T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 107,
+      "headRefName": "feat/human-27",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-29T00:00:00.000Z",
+      "mergedAt": "2027-01-30T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 108,
+      "headRefName": "feat/human-28",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-28T00:00:00.000Z",
+      "mergedAt": "2027-01-29T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 109,
+      "headRefName": "feat/human-29",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-27T00:00:00.000Z",
+      "mergedAt": "2027-01-28T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 110,
+      "headRefName": "feat/human-30",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-26T00:00:00.000Z",
+      "mergedAt": "2027-01-27T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 111,
+      "headRefName": "feat/human-31",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-09T00:00:00.000Z",
+      "mergedAt": "2027-02-10T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 112,
+      "headRefName": "feat/human-32",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-08T00:00:00.000Z",
+      "mergedAt": "2027-02-09T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 113,
+      "headRefName": "feat/human-33",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-07T00:00:00.000Z",
+      "mergedAt": "2027-02-08T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 114,
+      "headRefName": "feat/human-34",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-06T00:00:00.000Z",
+      "mergedAt": "2027-02-07T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 115,
+      "headRefName": "feat/human-35",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-05T00:00:00.000Z",
+      "mergedAt": "2027-02-06T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 116,
+      "headRefName": "feat/human-36",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-04T00:00:00.000Z",
+      "mergedAt": "2027-02-05T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 117,
+      "headRefName": "feat/human-37",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-03T00:00:00.000Z",
+      "mergedAt": "2027-02-04T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 118,
+      "headRefName": "feat/human-38",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-02T00:00:00.000Z",
+      "mergedAt": "2027-02-03T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 119,
+      "headRefName": "feat/human-39",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-01T00:00:00.000Z",
+      "mergedAt": "2027-02-02T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 120,
+      "headRefName": "feat/human-40",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-31T00:00:00.000Z",
+      "mergedAt": "2027-02-01T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 121,
+      "headRefName": "feat/human-41",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-30T00:00:00.000Z",
+      "mergedAt": "2027-01-31T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 122,
+      "headRefName": "feat/human-42",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-29T00:00:00.000Z",
+      "mergedAt": "2027-01-30T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 123,
+      "headRefName": "feat/human-43",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-28T00:00:00.000Z",
+      "mergedAt": "2027-01-29T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 124,
+      "headRefName": "feat/human-44",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-27T00:00:00.000Z",
+      "mergedAt": "2027-01-28T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 125,
+      "headRefName": "feat/human-45",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-26T00:00:00.000Z",
+      "mergedAt": "2027-01-27T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 126,
+      "headRefName": "feat/human-46",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-09T00:00:00.000Z",
+      "mergedAt": "2027-02-10T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 127,
+      "headRefName": "feat/human-47",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-08T00:00:00.000Z",
+      "mergedAt": "2027-02-09T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 128,
+      "headRefName": "feat/human-48",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-07T00:00:00.000Z",
+      "mergedAt": "2027-02-08T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 129,
+      "headRefName": "feat/human-49",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-06T00:00:00.000Z",
+      "mergedAt": "2027-02-07T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 130,
+      "headRefName": "feat/human-50",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-05T00:00:00.000Z",
+      "mergedAt": "2027-02-06T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 131,
+      "headRefName": "feat/human-51",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-04T00:00:00.000Z",
+      "mergedAt": "2027-02-05T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 132,
+      "headRefName": "feat/human-52",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-03T00:00:00.000Z",
+      "mergedAt": "2027-02-04T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 133,
+      "headRefName": "feat/human-53",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-02T00:00:00.000Z",
+      "mergedAt": "2027-02-03T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 134,
+      "headRefName": "feat/human-54",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-01T00:00:00.000Z",
+      "mergedAt": "2027-02-02T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 135,
+      "headRefName": "feat/human-55",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-31T00:00:00.000Z",
+      "mergedAt": "2027-02-01T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 136,
+      "headRefName": "feat/human-56",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-30T00:00:00.000Z",
+      "mergedAt": "2027-01-31T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 137,
+      "headRefName": "feat/human-57",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-29T00:00:00.000Z",
+      "mergedAt": "2027-01-30T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 138,
+      "headRefName": "feat/human-58",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-28T00:00:00.000Z",
+      "mergedAt": "2027-01-29T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 139,
+      "headRefName": "feat/human-59",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-27T00:00:00.000Z",
+      "mergedAt": "2027-01-28T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 140,
+      "headRefName": "feat/human-60",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-26T00:00:00.000Z",
+      "mergedAt": "2027-01-27T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 141,
+      "headRefName": "feat/human-61",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-09T00:00:00.000Z",
+      "mergedAt": "2027-02-10T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 142,
+      "headRefName": "feat/human-62",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-08T00:00:00.000Z",
+      "mergedAt": "2027-02-09T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 143,
+      "headRefName": "feat/human-63",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-07T00:00:00.000Z",
+      "mergedAt": "2027-02-08T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 144,
+      "headRefName": "feat/human-64",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-06T00:00:00.000Z",
+      "mergedAt": "2027-02-07T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 145,
+      "headRefName": "feat/human-65",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-05T00:00:00.000Z",
+      "mergedAt": "2027-02-06T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 146,
+      "headRefName": "feat/human-66",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-04T00:00:00.000Z",
+      "mergedAt": "2027-02-05T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 147,
+      "headRefName": "feat/human-67",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-03T00:00:00.000Z",
+      "mergedAt": "2027-02-04T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 148,
+      "headRefName": "feat/human-68",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-02T00:00:00.000Z",
+      "mergedAt": "2027-02-03T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "success",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 149,
+      "headRefName": "feat/human-69",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-01T00:00:00.000Z",
+      "mergedAt": "2027-02-02T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 150,
+      "headRefName": "feat/human-70",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-31T00:00:00.000Z",
+      "mergedAt": "2027-02-01T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 151,
+      "headRefName": "feat/human-71",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-30T00:00:00.000Z",
+      "mergedAt": "2027-01-31T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 152,
+      "headRefName": "feat/human-72",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-29T00:00:00.000Z",
+      "mergedAt": "2027-01-30T00:00:00.000Z",
+      "state": "MERGED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 153,
+      "headRefName": "feat/human-73",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-28T00:00:00.000Z",
+      "mergedAt": null,
+      "state": "CLOSED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 154,
+      "headRefName": "feat/human-74",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-27T00:00:00.000Z",
+      "mergedAt": null,
+      "state": "CLOSED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 155,
+      "headRefName": "feat/human-75",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-01-26T00:00:00.000Z",
+      "mergedAt": null,
+      "state": "CLOSED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 156,
+      "headRefName": "feat/human-76",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-09T00:00:00.000Z",
+      "mergedAt": null,
+      "state": "CLOSED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 157,
+      "headRefName": "feat/human-77",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-08T00:00:00.000Z",
+      "mergedAt": null,
+      "state": "CLOSED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 158,
+      "headRefName": "feat/human-78",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-07T00:00:00.000Z",
+      "mergedAt": null,
+      "state": "CLOSED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 159,
+      "headRefName": "feat/human-79",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-06T00:00:00.000Z",
+      "mergedAt": null,
+      "state": "CLOSED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    },
+    {
+      "number": 160,
+      "headRefName": "feat/human-80",
+      "author": "human-dev",
+      "labels": [],
+      "createdAt": "2027-02-05T00:00:00.000Z",
+      "mergedAt": null,
+      "state": "CLOSED",
+      "files": [
+        "src/server.js"
+      ],
+      "firstCheck": "failure",
+      "changesRequested": false,
+      "additions": 36,
+      "deletions": 12,
+      "revertedAt": null
+    }
+  ],
+  "audit": {
+    "schema": "agent-readiness/audit@1",
+    "id": "aud-2027-03-01-2222222-l401",
+    "kind": "audit",
+    "createdAt": "2027-03-01T00:00:00Z",
+    "state": "sealed",
+    "rubric": "2027-01",
+    "tier": "external-systems",
+    "repo": {
+      "name": "passing-level-4",
+      "commit": "2222222222222222222222222222222222222222",
+      "dirtyTree": false
+    },
+    "skill": {
+      "version": "0.3.0",
+      "scriptsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "rubricDigest": "13f2fa84fa4b394e9deb50e76bba07b3c80f6bd016a6924f6c31fb5a226c1b6c",
+      "release": null
+    },
+    "seed": {
+      "value": "live",
+      "pinned": false
+    },
+    "clockPinned": false,
+    "profile": {
+      "repoType": "single",
+      "packageManager": "npm",
+      "manifests": [
+        "package.json"
+      ],
+      "lockfiles": [
+        "package-lock.json"
+      ],
+      "ciFiles": [
+        ".github/workflows/ci.yml"
+      ],
+      "instructionFiles": [
+        "AGENTS.md"
+      ],
+      "toolchain": {
+        "pinned": true,
+        "files": [
+          ".nvmrc"
+        ],
+        "missing": []
+      },
+      "environmentJson": null,
+      "components": [
+        {
+          "id": "payments-api",
+          "path": ".",
+          "language": "js",
+          "toolchain": "Node",
+          "manifest": "package.json",
+          "lockfile": "package-lock.json",
+          "packageManager": "npm",
+          "scripts": {
+            "build": "node scripts/build.mjs",
+            "lint": "node scripts/lint.mjs",
+            "test": "node --test",
+            "start": "node src/server.js"
+          },
+          "changes": 60,
+          "changeShare": 1,
+          "assessed": true,
+          "archetype": "service"
+        }
+      ],
+      "satellites": [],
+      "historyDays": 90,
+      "totalChanges": 60
+    },
+    "assets": [],
+    "contract": [
+      {
+        "id": "cmd-payments-api-install",
+        "kind": "install",
+        "component": "*",
+        "cwd": ".",
+        "command": "npm ci",
+        "source": "readiness",
+        "reason": "clean install",
+        "timeoutSec": 300
+      },
+      {
+        "id": "cmd-payments-api-build",
+        "kind": "build",
+        "component": "payments-api",
+        "cwd": ".",
+        "command": "npm run build",
+        "source": "package.json scripts.build",
+        "reason": "build",
+        "timeoutSec": 300
+      },
+      {
+        "id": "cmd-payments-api-lint",
+        "kind": "lint",
+        "component": "payments-api",
+        "cwd": ".",
+        "command": "npm run lint",
+        "source": "package.json scripts.lint",
+        "reason": "lint",
+        "timeoutSec": 300
+      },
+      {
+        "id": "cmd-payments-api-test",
+        "kind": "test",
+        "component": "payments-api",
+        "cwd": ".",
+        "command": "npm test",
+        "source": "package.json scripts.test",
+        "reason": "test",
+        "timeoutSec": 300
+      }
+    ],
+    "evidence": [
+      {
+        "id": "ev-001",
+        "checkId": "bootstrap.cold_replay",
+        "condition": "clean.install",
+        "component": "*",
+        "kind": "install",
+        "contractId": "cmd-payments-api-install",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "exitCode": 0,
+        "summary": "clean install passed",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-002",
+        "checkId": "bootstrap.cold_replay",
+        "condition": "clean.build",
+        "component": "payments-api",
+        "kind": "build",
+        "contractId": "cmd-payments-api-build",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "exitCode": 0,
+        "summary": "clean build passed",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-003",
+        "checkId": "verify.canonical_interface",
+        "condition": "commands",
+        "component": "payments-api",
+        "kind": "lint",
+        "contractId": "cmd-payments-api-lint",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "exitCode": 0,
+        "summary": "lint passed",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-004",
+        "checkId": "verify.canonical_interface",
+        "condition": "commands",
+        "component": "payments-api",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "command": "npm run lint",
+        "canary": {
+          "kind": "lint",
+          "file": "src/server.js",
+          "line": "function __readinessLintCanary() { var __unused = 1; if (true) { debugger; } return __unused == 1; }"
+        },
+        "summary": "lint canary caught planted violation",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-005",
+        "checkId": "bootstrap.cold_replay",
+        "condition": "clean.test",
+        "component": "payments-api",
+        "kind": "test",
+        "contractId": "cmd-payments-api-test",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "exitCode": 0,
+        "summary": "clean tests passed offline",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-006",
+        "checkId": "verify.behavioral_oracle",
+        "condition": "faults",
+        "component": "payments-api",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "estimate": {
+          "planted": 15,
+          "decided": 15,
+          "caught": 15,
+          "rate": 1,
+          "low": 0.7961166987025466,
+          "high": 1,
+          "verdict": "strong",
+          "carried": 0,
+          "carriedCaught": 0
+        },
+        "summary": "caught 15 of 15 planted faults (100%)",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-007",
+        "checkId": "bootstrap.cold_replay",
+        "condition": "toolchain",
+        "component": "*",
+        "strength": "static",
+        "where": "static",
+        "result": "pass",
+        "summary": "toolchain pinned in .nvmrc",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-008",
+        "checkId": "bootstrap.cold_replay",
+        "condition": "lockfile",
+        "component": "*",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "summary": "lockfile reproduced",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-009",
+        "checkId": "context.instructions_verified",
+        "condition": "instructions",
+        "component": "*",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "summary": "all agent instructions verified",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-010",
+        "checkId": "safety.execution_boundary",
+        "condition": "safety",
+        "component": "*",
+        "strength": "static",
+        "where": "static",
+        "result": "pass",
+        "summary": "no blocking safety findings",
+        "at": "2027-03-01T00:00:00Z"
+      }
+    ],
+    "mutants": [],
+    "instructions": [
+      {
+        "id": "ins-1",
+        "source": "AGENTS.md",
+        "line": 5,
+        "kind": "command",
+        "text": "npm test",
+        "category": "replay",
+        "staticResult": "pass",
+        "result": "pass",
+        "reason": "passed in clean container"
+      }
+    ],
+    "safety": [],
+    "narration": null,
+    "signals": [
+      {
+        "id": "ci",
+        "label": "CI config",
+        "found": true,
+        "detail": ".github/workflows/ci.yml, and it runs tests"
+      },
+      {
+        "id": "targeted_tests",
+        "label": "A way to run one test file",
+        "found": true,
+        "detail": "payments-api: node --test takes file paths"
+      },
+      {
+        "id": "isolation",
+        "label": "Worktree and port isolation",
+        "found": true,
+        "detail": "dynamic ports and relative paths"
+      }
+    ],
+    "scenarios": [],
+    "environment": {
+      "containerRuntime": "docker",
+      "image": "node:22-bookworm",
+      "registryEnv": [],
+      "inheritEnv": false
+    },
+    "archetypes": {
+      "payments-api": {
+        "component": "payments-api",
+        "path": ".",
+        "archetype": "service",
+        "source": "structural",
+        "exempt": null,
+        "requiresServiceGates": true
+      }
+    },
+    "serviceChecks": {
+      "payments-api": [
+        {
+          "checkId": "service.emulated_deps",
+          "component": "payments-api",
+          "outcome": "pass",
+          "summary": "2 consecutive clean offline runs passed with resettable emulated Postgres"
+        },
+        {
+          "checkId": "service.offline_stubs",
+          "component": "payments-api",
+          "outcome": "pass",
+          "summary": "verified zero public egress offline (wiremock)"
+        },
+        {
+          "checkId": "service.boot_smoke",
+          "component": "payments-api",
+          "outcome": "pass",
+          "summary": "booted offline, passed readiness probe, verified E2E smoke, zero orphans"
+        },
+        {
+          "checkId": "service.migrations_and_contracts",
+          "component": "payments-api",
+          "outcome": "pass",
+          "summary": "migrations applied cleanly from empty DB; 1 API spec validated with zero drift"
+        },
+        {
+          "checkId": "api.external_fidelity",
+          "component": "payments-api",
+          "outcome": "pass",
+          "summary": "Path A contract-pinned local emulation verified with zero stub drift"
+        },
+        {
+          "checkId": "api.breaking_diff",
+          "component": "payments-api",
+          "outcome": "pass",
+          "summary": "0 breaking API changes across 1 spec compared to HEAD~1"
+        }
+      ]
+    },
+    "heldOut": {
+      "scored": true,
+      "window": {
+        "from": "2026-12-01",
+        "to": "2027-03-01"
+      },
+      "components": [
+        {
+          "component": "payments-api",
+          "state": "measured",
+          "reason": "12 evaluated tasks",
+          "candidates": 12,
+          "tasks": [
+            {
+              "commit": "c0000001",
+              "date": "2027-02-10",
+              "subject": "fix payments-api edge case 1",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000002",
+              "date": "2027-02-10",
+              "subject": "fix payments-api edge case 2",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000003",
+              "date": "2027-02-10",
+              "subject": "fix payments-api edge case 3",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000004",
+              "date": "2027-02-10",
+              "subject": "fix payments-api edge case 4",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000005",
+              "date": "2027-02-10",
+              "subject": "fix payments-api edge case 5",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000006",
+              "date": "2027-02-10",
+              "subject": "fix payments-api edge case 6",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000007",
+              "date": "2027-02-10",
+              "subject": "fix payments-api edge case 7",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000008",
+              "date": "2027-02-10",
+              "subject": "fix payments-api edge case 8",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000009",
+              "date": "2027-02-10",
+              "subject": "fix payments-api edge case 9",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000010",
+              "date": "2027-02-10",
+              "subject": "fix payments-api edge case 10",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000011",
+              "date": "2027-02-10",
+              "subject": "fix payments-api edge case 11",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000012",
+              "date": "2027-02-10",
+              "subject": "fix payments-api edge case 12",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            }
+          ],
+          "withTests": {
+            "planted": 36,
+            "caught": 33,
+            "survived": 3,
+            "notRun": 0
+          },
+          "heldBack": {
+            "planted": 36,
+            "caught": 24,
+            "survived": 12,
+            "notRun": 0
+          },
+          "durationMs": 12000,
+          "q6": {
+            "verdict": "met",
+            "evaluatedTasks": 12,
+            "minTasksRequired": 10,
+            "attritionRate": 0,
+            "cleanHeadFlakeRate": 0,
+            "nonQualifierCatchRate": 0.8333333333333334,
+            "reasons": []
+          }
+        }
+      ]
+    },
+    "blastRadius": {
+      "checkId": "safety.blast_radius",
+      "outcome": "pass",
+      "summary": "branch protection, CODEOWNERS over sensitive paths, and minimal CI permissions with OIDC verified"
+    },
+    "ciAtHead": {
+      "kind": "ci_at_head",
+      "commit": "2222222222222222222222222222222222222222",
+      "repoSlug": "example-org/passing-level-4",
+      "ciStatus": "pass",
+      "localPassed": true,
+      "parity": "aligned",
+      "verified": true,
+      "detail": "local audit and CI at 2222222 agree (both passed; 1 passing check)",
+      "checks": [
+        {
+          "source": "check_run",
+          "name": "ci / test",
+          "runState": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    "outcomes": {
+      "source": "gh",
+      "window": {
+        "from": "2027-02-01",
+        "to": "2027-03-01",
+        "days": 28
+      },
+      "filter": {
+        "branchPrefixes": [
+          "cursor/"
+        ],
+        "labels": [],
+        "authors": [],
+        "coAuthorTrailers": []
+      },
+      "agent": {
+        "opened": 80,
+        "merged": 78,
+        "firstTimeCiKnown": 80,
+        "firstTimeCiPass": 77,
+        "changesRequested": 4,
+        "medianDaysToMerge": 1,
+        "addingPaths": {},
+        "mergedByActivity": {},
+        "reverted": 0,
+        "revertKnown": 78
+      },
+      "control": {
+        "opened": 80,
+        "merged": 72,
+        "firstTimeCiKnown": 80,
+        "firstTimeCiPass": 68,
+        "changesRequested": 12,
+        "medianDaysToMerge": 1,
+        "addingPaths": {},
+        "mergedByActivity": {},
+        "reverted": 0,
+        "revertKnown": 72
+      },
+      "byComponent": {
+        "payments-api": {
+          "opened": 80,
+          "merged": 78,
+          "firstTimeCiKnown": 80,
+          "firstTimeCiPass": 77,
+          "changesRequested": 4,
+          "medianDaysToMerge": 1,
+          "addingPaths": {},
+          "mergedByActivity": {},
+          "reverted": 0,
+          "revertKnown": 78
+        }
+      },
+      "matchedAgentPrs": [],
+      "multiComponentPrs": 0,
+      "reverts": {
+        "days": 14,
+        "agent": [],
+        "mergedRecently": 0
+      }
+    },
+    "level4Outcomes": {
+      "payments-api": {
+        "verdict": "met",
+        "teamTargetsApplyToLevel": 4,
+        "lookback": {
+          "requestedDays": 90,
+          "effectiveDays": 90,
+          "from": "2026-12-01",
+          "to": "2027-03-01",
+          "widened": false,
+          "reason": null
+        },
+        "filteredOut": {
+          "bots": 0,
+          "drafts": 0,
+          "nonCode": 0,
+          "total": 0
+        },
+        "censoringThresholdDays": 1,
+        "agent": {
+          "opened": 80,
+          "merged": 78,
+          "closedUnmerged": 2,
+          "staleOpen": 0,
+          "rightCensored": 0,
+          "openTotal": 0,
+          "mergeDenominator": 80,
+          "mergeRate": 0.975,
+          "firstTimeCiPass": 77,
+          "firstTimeCiKnown": 80,
+          "firstTimeCiRate": 0.9625,
+          "changesRequested": 4,
+          "changesRequestedRate": 0.05,
+          "reverted14d": 0,
+          "revert14dKnown": 78,
+          "revert14dRate": 0,
+          "medianDaysToMerge": 1,
+          "p90DaysToMerge": 1,
+          "medianDiffSize": 42,
+          "diffSizeKnown": 80,
+          "medianFilesChanged": 1
+        },
+        "control": {
+          "opened": 80,
+          "merged": 72,
+          "closedUnmerged": 8,
+          "staleOpen": 0,
+          "rightCensored": 0,
+          "openTotal": 0,
+          "mergeDenominator": 80,
+          "mergeRate": 0.9,
+          "firstTimeCiPass": 68,
+          "firstTimeCiKnown": 80,
+          "firstTimeCiRate": 0.85,
+          "changesRequested": 12,
+          "changesRequestedRate": 0.15,
+          "reverted14d": 0,
+          "revert14dKnown": 72,
+          "revert14dRate": 0,
+          "medianDaysToMerge": 1,
+          "p90DaysToMerge": 1,
+          "medianDiffSize": 48,
+          "diffSizeKnown": 80,
+          "medianFilesChanged": 1
+        },
+        "parity": {
+          "mergeRate": {
+            "metric": "merge_rate",
+            "direction": "higher_better",
+            "margin": 0.05,
+            "met": true,
+            "interval": {
+              "agentCount": 78,
+              "agentN": 80,
+              "agentRate": 0.975,
+              "controlCount": 72,
+              "controlN": 80,
+              "controlRate": 0.9,
+              "diff": 0.07499999999999996,
+              "lower": -0.003406995684231681,
+              "upper": 0.16201386078410088,
+              "confidence": 0.95
+            },
+            "reason": null
+          },
+          "firstTimeCi": {
+            "metric": "first_time_ci",
+            "direction": "higher_better",
+            "margin": 0.05,
+            "met": true,
+            "interval": {
+              "agentCount": 77,
+              "agentN": 80,
+              "agentRate": 0.9625,
+              "controlCount": 68,
+              "controlN": 80,
+              "controlRate": 0.85,
+              "diff": 0.11250000000000004,
+              "lower": 0.02113961204485859,
+              "upper": 0.20981017779279945,
+              "confidence": 0.95
+            },
+            "reason": null
+          },
+          "changesRequested": {
+            "metric": "changes_requested",
+            "direction": "lower_better",
+            "margin": 0.05,
+            "met": true,
+            "interval": {
+              "agentCount": 4,
+              "agentN": 80,
+              "agentRate": 0.05,
+              "controlCount": 12,
+              "controlN": 80,
+              "controlRate": 0.15,
+              "diff": -0.09999999999999999,
+              "lower": -0.19891523280064946,
+              "upper": -0.0052307360857004465,
+              "confidence": 0.95
+            },
+            "reason": null
+          }
+        },
+        "reviewCapacity": {
+          "met": true,
+          "agentMedianDaysToMerge": 1,
+          "controlMedianDaysToMerge": 1,
+          "latencyRatio": 1,
+          "maxLatencyRatio": 1.5,
+          "openPrBacklog": 0,
+          "baselineOpenPrBacklog": null,
+          "backlogRatio": null,
+          "maxBacklogRatio": 1.5,
+          "maxOpenPrBacklog": null,
+          "staleOpenCount": 0,
+          "staleOpenRate": 0,
+          "maxStaleOpenRate": 0.15,
+          "reasons": []
+        },
+        "revertGate": {
+          "met": true,
+          "measured": true,
+          "windowDays": 14,
+          "agentReverted": 0,
+          "agentKnown": 78,
+          "agentRate": 0,
+          "controlReverted": 0,
+          "controlKnown": 72,
+          "controlRate": 0,
+          "maxRevertRate": 0.05,
+          "parity": {
+            "metric": "revert_rate",
+            "direction": "lower_better",
+            "margin": 0.05,
+            "met": true,
+            "interval": {
+              "agentCount": 0,
+              "agentN": 78,
+              "agentRate": 0,
+              "controlCount": 0,
+              "controlN": 72,
+              "controlRate": 0,
+              "diff": 0,
+              "lower": -0.050651172673958,
+              "upper": 0.046937809784293655,
+              "confidence": 0.95
+            },
+            "reason": null
+          },
+          "reasons": []
+        },
+        "teamTargets": {
+          "applied": true,
+          "validSeal": true,
+          "setBy": "eng-lead",
+          "setAt": "2027-03-01T00:00:00Z",
+          "sealDigest": "190c718b7aef03145d7374f886646c9221748f4d9412af6c4d93d51be81ee691",
+          "met": true,
+          "reasons": []
+        },
+        "reasons": []
+      }
+    },
+    "ledger": {
+      "branch": "agent-readiness/history",
+      "byComponent": {
+        "payments-api": {
+          "anchored": true,
+          "componentId": "payments-api",
+          "requiredWindows": 2,
+          "windowDays": 28,
+          "windows": [
+            {
+              "auditId": "aud-w1",
+              "from": "2027-01-04",
+              "to": "2027-02-01",
+              "spanDays": 28,
+              "attestation": "ci-attested",
+              "rechecksInWindow": 3,
+              "failedRechecks": 0,
+              "weeklyCovered": true
+            },
+            {
+              "auditId": "aud-w2",
+              "from": "2027-02-01",
+              "to": "2027-03-01",
+              "spanDays": 28,
+              "attestation": "ci-attested",
+              "rechecksInWindow": 4,
+              "failedRechecks": 0,
+              "weeklyCovered": true
+            }
+          ],
+          "ciAttestedLineage": true,
+          "contiguous": true,
+          "weeklyRechecksValid": true,
+          "reasons": []
+        }
+      },
+      "weeklyRecheck": {
+        "due": false,
+        "current": true,
+        "ciAttested": true,
+        "lastAuditId": "aud-w2",
+        "lastAuditDate": "2027-02-01",
+        "lastRecheckId": "rck-w2-4",
+        "lastRecheckDate": "2027-02-28",
+        "daysSinceLastVerification": 1,
+        "maxIntervalDays": 7,
+        "lineageValid": true,
+        "reasons": []
+      }
+    },
+    "sealedTeamTargets": {
+      "level": 4,
+      "targets": {
+        "mergeRate": 0.8,
+        "firstPass": 0.8,
+        "maxChangesRequested": 0.2,
+        "minAgentPrs": 20
+      },
+      "setBy": "eng-lead",
+      "setAt": "2027-03-01T00:00:00Z",
+      "sealDigest": "190c718b7aef03145d7374f886646c9221748f4d9412af6c4d93d51be81ee691"
+    },
+    "sealed": {
+      "at": "2027-03-01T00:00:00Z",
+      "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "reportJsonDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "reportMdDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "keyed": true,
+      "attestation": "ci-attested",
+      "method": "hmac"
+    }
+  },
+  "history": [
+    {
+      "id": "aud-w1",
+      "kind": "audit",
+      "date": "2027-01-04",
+      "commit": "aaa1111",
+      "rubric": "2027-01",
+      "scriptsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result": "sealed",
+      "levels": {
+        "payments-api": 3
+      },
+      "repoLevel": 3,
+      "scenarioLevels": {},
+      "shares": {
+        "payments-api": 1
+      },
+      "active": [
+        "payments-api"
+      ],
+      "outcomes": {
+        "window": "2027-01-04 to 2027-02-01",
+        "agent": {
+          "opened": 30,
+          "merged": 27,
+          "firstTimeCiKnown": 30,
+          "firstTimeCiPass": 26,
+          "changesRequested": 3,
+          "medianDaysToMerge": 1,
+          "addingPaths": {},
+          "mergedByActivity": {}
+        },
+        "control": {
+          "opened": 40,
+          "merged": 36,
+          "firstTimeCiKnown": 40,
+          "firstTimeCiPass": 34,
+          "changesRequested": 5,
+          "medianDaysToMerge": 1,
+          "addingPaths": {},
+          "mergedByActivity": {}
+        },
+        "byComponent": {
+          "payments-api": {
+            "opened": 30,
+            "merged": 27,
+            "firstTimeCiKnown": 30,
+            "firstTimeCiPass": 26,
+            "changesRequested": 3,
+            "medianDaysToMerge": 1,
+            "addingPaths": {},
+            "mergedByActivity": {}
+          }
+        },
+        "source": "gh"
+      },
+      "seedPinned": false,
+      "attestation": "ci-attested"
+    },
+    {
+      "id": "rck-w2-4",
+      "kind": "recheck",
+      "date": "2027-02-28",
+      "commit": "bbb2225",
+      "rubric": "2027-01",
+      "scriptsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result": "passed",
+      "levels": {
+        "payments-api": 3
+      },
+      "repoLevel": 3,
+      "scenarioLevels": {},
+      "shares": {
+        "payments-api": 1
+      },
+      "active": [
+        "payments-api"
+      ],
+      "seedPinned": false,
+      "attestation": "ci-attested"
+    }
+  ]
+}

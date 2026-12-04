@@ -1,0 +1,21 @@
+{
+  "purpose": "Field-test regression: repository configures CI via origin.ci.ts (with no .github/workflows/). The audit discovers origin.ci.ts as CI config and reaches Level 2.",
+  "runs": [
+    {
+      "name": "default",
+      "level": 2,
+      "levels": {
+        "origin-ci-discovery": 2
+      },
+      "top": [
+        "targets"
+      ],
+      "startNow": "delegate:origin-ci-discovery",
+      "noBlocker": true,
+      "safety": "pass",
+      "signals": {
+        "ci": true
+      }
+    }
+  ]
+}

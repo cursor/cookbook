@@ -1,0 +1,18 @@
+{
+  "purpose": "Field-test regression: AGENTS.md documents a mutating local CLI command with flags and a read-only CLI command. The mutating command is verified safely via --help (cli-help-verified) without executing its write path, while the read-only command executes verbatim.",
+  "runs": [
+    {
+      "name": "default",
+      "level": 2,
+      "levels": {
+        "mutating-cli-help": 2
+      },
+      "top": [
+        "targets"
+      ],
+      "startNow": "delegate:mutating-cli-help",
+      "noBlocker": true,
+      "safety": "pass"
+    }
+  ]
+}
