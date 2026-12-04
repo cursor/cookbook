@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import { renderHtml } from "../skill/agent-readiness/scripts/lib/render-html.ts";
 import { changeSummary, ladderLine, nextMove, pageNumbers, shortReason, trendLine } from "../skill/agent-readiness/scripts/lib/format.ts";
 import { baselineAndLastAudits } from "../skill/agent-readiness/scripts/lib/history.ts";
+import { AR01_Q3_ESTIMATE_RULE, AR01_Q3_MIN_FOR_PASS, calibratedFaultEstimate, sourceFileReach } from "../skill/agent-readiness/scripts/lib/mutate.ts";
 import { renderMarkdown, scaleLine } from "../skill/agent-readiness/scripts/lib/render.ts";
 import { validatePart1 } from "../support/evals/lib/part1.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
@@ -215,5 +216,35 @@ describe("report.html", () => {
     assert.match(html, /faults planted in 4 of 12 source files/);
     assert.match(md, /Fault reach: api: faults planted in 4 of 12 source files\./);
     assert.match(html, /Fault reach: api: faults planted in 4 of 12 source files\./);
+  });
+
+  test("Wave 2B calibratedFaultEstimate with sourceFileReach flows directly into Wave 2C model.ts and renderers", () => {
+    const audit = makeAudit({
+      id: "aud-wave2-integration",
+      rubric: "2026-12-beta",
+      components: [{ id: "api", share: 1, faults: "pass" }],
+    });
+    const reach = sourceFileReach(
+      ["src/a.js", "src/b.js", "src/c.js", "src/d.js", "src/e.js"],
+      [
+        { file: "src/a.js", result: "caught" },
+        { file: "src/b.js", result: "caught" },
+        { file: "src/c.js", result: "survived" },
+      ],
+    );
+    const apiFaults = audit.evidence.find((e) => e.component === "api" && e.condition === "faults")!;
+    apiFaults.estimate = calibratedFaultEstimate({
+      caught: 10,
+      decided: 10,
+      rule: AR01_Q3_ESTIMATE_RULE,
+      minForPass: AR01_Q3_MIN_FOR_PASS,
+      reach,
+    });
+    const beta = loadRubric("2026-12-beta");
+    const r = reportFor(audit);
+    assert.deepEqual(validateAgainst("report", r), []);
+    assert.deepEqual(r.components.included.find((c) => c.id === "api")!.faultReach, { reached: 2, total: 5 });
+    assert.match(renderMarkdown(r, beta), /Fault reach: api: faults planted in 2 of 5 source files\./);
+    assert.match(renderHtml(r), /Fault reach: api: faults planted in 2 of 5 source files\./);
   });
 });

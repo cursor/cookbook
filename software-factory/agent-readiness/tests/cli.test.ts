@@ -325,6 +325,48 @@ describe("CLI", { concurrency: 4 }, () => {
     assert.equal(none.code, 0, none.out);
     assert.match(none.out, /No agent-readiness release tags in example\/cookbook\./);
   });
+
+  test("roadmap risk prints deterministic risk ratings and supports --all and --json", () => {
+    const repo = hostAudit("healthy-node", ["--no-mutants"]);
+    const help = readiness(repo, ["roadmap", "--help"]);
+    assert.equal(help.code, 0, help.out);
+    assert.match(help.out, /risk \[--all\] \[--json\]/);
+    assert.match(help.out, /--all\s+Include completed items \(with risk\)/);
+
+    const open = readiness(repo, ["roadmap", "risk"]);
+    assert.equal(open.code, 0, open.out);
+    assert.match(open.out, /^Roadmap risk: \d+ open items? \(/);
+    assert.match(open.out, /\[LOW\] Step \d+/);
+
+    const openJson = readiness(repo, ["roadmap", "risk", "--json"]);
+    assert.equal(openJson.code, 0, openJson.out);
+    const parsedOpen = JSON.parse(openJson.out) as { schema: string; owner: string | null; counts: Record<string, number>; items: { id: string; status: string; risk: string }[] };
+    assert.equal(parsedOpen.schema, "agent-readiness/roadmap-risk@1");
+    assert.ok(parsedOpen.items.length > 0);
+    assert.ok(parsedOpen.items.every((i) => i.status !== "done"));
+
+    // Mark an item done in roadmap.json to verify default excludes done and --all includes it.
+    const rmPath = join(repo, ".agent-readiness/roadmap.json");
+    const rm = JSON.parse(readFileSync(rmPath, "utf8")) as { owner: string | null; items: { id: string; status: string }[] };
+    rm.owner = "Platform team";
+    rm.items[0].status = "done";
+    const doneId = rm.items[0].id;
+    writeFileSync(rmPath, JSON.stringify(rm, null, 2) + "\n");
+
+    const withoutAll = JSON.parse(readiness(repo, ["roadmap", "risk", "--json"]).out) as { owner: string | null; items: { id: string; status: string }[] };
+    assert.equal(withoutAll.owner, "Platform team");
+    assert.ok(!withoutAll.items.some((i) => i.id === doneId), "default excludes done items");
+
+    const withAll = readiness(repo, ["roadmap", "risk", "--all", "--json"]);
+    assert.equal(withAll.code, 0, withAll.out);
+    const parsedAll = JSON.parse(withAll.out) as { items: { id: string; status: string }[] };
+    assert.ok(parsedAll.items.some((i) => i.id === doneId && i.status === "done"), "--all includes done items");
+
+    const emptyRepo = materialize("healthy-node");
+    const emptyRisk = readiness(emptyRepo, ["roadmap", "risk"]);
+    assert.equal(emptyRisk.code, 0, emptyRisk.out);
+    assert.equal(emptyRisk.out.trim(), "Roadmap risk: no open items.");
+  });
 });
 
 describe("a sealed report of an older tree says it doesn't describe HEAD", () => {

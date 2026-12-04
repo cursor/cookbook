@@ -15,6 +15,7 @@ import { buildProfile } from "./lib/profile.ts";
 import { redact } from "./lib/redact.ts";
 import { MEMORY_ENV, memoryOverride } from "./lib/container.ts";
 import { ALLOW_HOST_ENV, HOST_NOT_ALLOWED, assertPlatformSupported, evidenceFromPhase, hostAllowed, hostExecutor, newBudget, reapOrphans, recordHostConsent, registryValuesOf, replay, runContract } from "./lib/replay.ts";
+import { renderRoadmapRisk } from "./lib/roadmap.ts";
 import { latestRubricVersion, loadRubric } from "./lib/rubric.ts";
 import { SCAN_BOUND_MINUTES, capCutFolders, sampledScope } from "./lib/scope.ts";
 import { validateAgainst } from "./lib/schema.ts";
@@ -38,7 +39,7 @@ import { CONFIG_FILE, applyCommandConfig, isConfigCommand, loadCommandConfig } f
 import { assertDraft, commitReader, compareUpstreamRelease, currentDraftId, initAudit, loadDraft, paths, refreshTree, releaseManifest, resolveRepo, saveDraft, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
 import { disposableAnswer } from "./lib/proofenv.ts";
 
-const BOOLEAN = new Set(["images", "force", "remediate", "inherit-env", "allow-host", "no-mutants", "held-out", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "smoke", "help"]);
+const BOOLEAN = new Set(["images", "force", "remediate", "inherit-env", "allow-host", "no-mutants", "held-out", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "smoke", "all", "help"]);
 
 const MIN_NODE: [number, number] = [22, 14];
 
@@ -627,6 +628,10 @@ function cmdRoadmap(a: Args): void {
     log(`Level 3 targets recorded: ${JSON.stringify(rm.targets)}.`);
     return;
   }
+  if (sub === "risk") {
+    log(renderRoadmapRisk(rm, { includeDone: Boolean(a.flags.all), json: Boolean(a.flags.json) }));
+    return;
+  }
   if (a.flags.json) log(JSON.stringify(rm, null, 2));
   else for (const i of rm.items) log(`${String(i.order).padStart(2)}. [${i.status}] ${i.title} (${i.unlocks})`);
 }
@@ -1199,18 +1204,19 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
   },
   roadmap: {
     group: "After an audit",
-    summary: "Show the roadmap, set its owner, or record Level 3 outcome targets.",
-    usage: "readiness roadmap [show [--json] | owner \"<team>\" | targets --merge-rate <R> --first-pass <R> --max-changes-requested <R> [--min-prs <N>]]",
+    summary: "Show the roadmap, inspect per-gap risk ratings, set its owner, or record Level 3 outcome targets.",
+    usage: "readiness roadmap [show [--json] | risk [--all] [--json] | owner \"<team>\" | targets --merge-rate <R> --first-pass <R> --max-changes-requested <R> [--min-prs <N>]]",
     options: [
+      "--all                            Include completed items (with risk)",
       "--merge-rate <0..1>              Target agent PR merge rate (required for targets)",
       "--first-pass <0..1>              Target first-time CI pass rate (required for targets)",
       "--max-changes-requested <0..1>   Maximum changes-requested rate (required for targets)",
       "--min-prs <N>                    Minimum agent PRs in window (default: 20, min: 10)",
-      "--json                           Emit machine-readable JSON (with show)",
+      "--json                           Emit machine-readable JSON (with show or risk)",
       "--repo <path>                    Target repository path (default: current directory)",
     ],
     examples: [
-      "readiness roadmap",
+      "readiness roadmap risk",
       "readiness roadmap owner \"Platform team\"",
       "readiness roadmap targets --merge-rate 0.8 --first-pass 0.7 --max-changes-requested 0.2 --min-prs 20",
     ],

@@ -29,6 +29,7 @@ const RULES: { name: string; re: RegExp; allowed: Record<string, { count: number
       "lib/waivers.ts": { count: 1, why: "instruction items" },
       "lib/assets.ts": { count: 1, why: "instruction items" },
       "lib/skill.ts": { count: 1, why: "remediation drafts read every failure's diagnosis; they set no result" },
+      "lib/check.ts": { count: 5, why: "unsealed local check: instruction items, whose result is their verdict, and Layer 1 command status in formatCheckReport" },
     },
   },
   {
