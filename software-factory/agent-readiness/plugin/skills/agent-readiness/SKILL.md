@@ -5,7 +5,7 @@ description: Audit whether coding agents can work in this repository, from evide
 
 # Agent readiness audit
 
-> Preview: agent-readiness 0.2 is pre-1.0; results and scoring may change.
+> Preview: agent-readiness 0.3 is pre-1.0; results and scoring may change.
 
 ## Two modes: fast check vs. sealed audit
 

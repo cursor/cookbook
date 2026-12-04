@@ -517,6 +517,10 @@ describe("rubric 2027-01 scored Level 3 & statistical Level 4", () => {
 
     assert.deepEqual(validateAgainst("audit", full2027), []);
 
+    const fullReport = reportFor(full2027);
+    assert.equal(fullReport.details.heldOut?.scored, true);
+    assert.deepEqual(validateAgainst("report", fullReport), []);
+
     const prevLine = {
       id: "aud-w1",
       kind: "audit" as const,

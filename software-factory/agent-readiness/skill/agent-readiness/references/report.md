@@ -1,6 +1,6 @@
 # The report
 
-> Preview: agent-readiness 0.2 is pre-1.0; results and scoring may change.
+> Preview: agent-readiness 0.3 is pre-1.0; results and scoring may change.
 
 `readiness seal` writes `report.json` (schema `agent-readiness/report@1`), the view model, and two views of it: `report.md` and `report.html`, a self-contained page with inline CSS and SVG and no scripts. The seal covers all three. Every number comes from computed fields. Any other renderer, such as a dashboard or a canvas, reads `report.json` and hardcodes nothing, not even component names.
 

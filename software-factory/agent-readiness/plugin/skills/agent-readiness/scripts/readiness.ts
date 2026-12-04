@@ -1151,7 +1151,7 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
     ],
     examples: [
       "readiness verify-seal",
-      "readiness verify-seal latest --release-repo cursor/cookbook --release-ref agent-readiness-v0.2.1 --tier external-systems",
+      "readiness verify-seal latest --release-repo cursor/cookbook --release-ref agent-readiness-v0.3.0 --tier external-systems",
       "readiness verify-seal --allow-eval --allow-unkeyed",
     ],
   },

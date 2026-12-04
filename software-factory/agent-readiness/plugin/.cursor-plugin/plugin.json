@@ -1,7 +1,7 @@
 {
   "name": "agent-readiness",
   "displayName": "Agent Readiness",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Audit repositories for coding agent readiness with clean-container execution, planted faults, sealed rubric levels, and fast unsealed local checks.",
   "author": {
     "name": "Cursor"

@@ -1,6 +1,6 @@
 # The checks (rubric 2027-01)
 
-> Preview: agent-readiness 0.2 is pre-1.0; results and scoring may change.
+> Preview: agent-readiness 0.3 is pre-1.0; results and scoring may change.
 
 Rubric `2027-01` builds on `2026-12-beta` via the versioned base-plus-delta rubric store (frozen rubrics `2026-10-alpha` through `2026-12-beta` remain untouched with identical digests). In addition to the core checks from `2026-12-beta`, `2027-01` gates per-component lockfiles at standard Level 2 (D2=A), adds archetype-scoped Level 2 local service verification (`service.emulated_deps`, `service.offline_stubs`, `service.boot_smoke`, `service.migrations_and_contracts`, with `exempt: library_component` for pure libraries — D3=A), calibrates AR-01 Q3 with batch-only stops, a 25% fresh-salt slice, stratified file sampling (D4=B), a lint canary and 3-directory type-check canary, scores Level 3 (`verify.held_out_changes` Q6, Path A `api.external_fidelity`, `api.breaking_diff`, `safety.blast_radius`, `verify.ci_parity`, `ci-attested` seal, and 14-day revert ceiling), and scores Level 4 via two contiguous 28-day `ci-attested` ledger windows, Newcombe-Wilson control-group statistical parity, review-capacity and revert guards, worktree/port isolation, and optional sealed team targets. What the audit supports, stack by stack, is in [supported.md](supported.md). Each check lists what it runs, when it passes, the evidence strength it needs, why it matters, and the usual fixes.
 
