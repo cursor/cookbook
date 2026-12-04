@@ -9,7 +9,10 @@ import { chmodSync } from "node:fs";
 import { commandTimeout, discoverContract, imagePlan } from "../skill/agent-readiness/scripts/lib/contract.ts";
 import { IMAGE_DIGESTS } from "../skill/agent-readiness/scripts/lib/images.ts";
 import { inComponent, namedAfter, sameFolder, withInlineTests } from "../skill/agent-readiness/scripts/lib/languages/coverage.ts";
-import { ECOSYSTEMS, LANGUAGES, ecosystemOf, languageOf, notCheckedFor } from "../skill/agent-readiness/scripts/lib/languages/index.ts";
+import { ECOSYSTEMS, LANGUAGES, diffLockfileNames, ecosystemOf, isLanguageTestFile, languageOf, notCheckedFor } from "../skill/agent-readiness/scripts/lib/languages/index.ts";
+import { node } from "../skill/agent-readiness/scripts/lib/languages/node.ts";
+import { isNodeTestFile, isPythonTestFile } from "../skill/agent-readiness/scripts/lib/languages/test-paths.ts";
+import { componentTestFiles, isComponentTestFile } from "../skill/agent-readiness/scripts/lib/plan/test-files.ts";
 import type { CheckName } from "../skill/agent-readiness/scripts/lib/languages/index.ts";
 import type { ManifestScripts, MutationHooks, ReplayHooks } from "../skill/agent-readiness/scripts/lib/languages/language.ts";
 import { php } from "../skill/agent-readiness/scripts/lib/languages/php.ts";
@@ -209,11 +212,36 @@ describe("Level 1 per ecosystem: what counts as a reproducible install", () => {
     assert.equal(install("gradle", { "build.gradle.kts": 'dependencies { implementation("com.google.guava:guava:33.2.1-jre") }\n' }).frozen, true);
   });
 
-  test("NuGet: a packages.lock.json next to every project that references packages, restored in locked mode", () => {
-    const proj = '<Project><ItemGroup><PackageReference Include="Serilog" Version="4.0.0" /></ItemGroup></Project>';
-    assert.equal(install("nuget", { "src/Api/Api.csproj": proj, "src/Api/packages.lock.json": "{}" }).command, "dotnet restore --locked-mode");
-    assert.equal(install("nuget", { "src/Api/Api.csproj": proj, "src/Api/packages.lock.json": "{}", "tests/Api.Tests/Api.Tests.csproj": proj }).unpinned, "1 of 2 projects that reference packages have no packages.lock.json");
+  test("NuGet: packages.lock.json OR exact pinned PackageReference / Directory.Packages.props (D2 = A), rejecting floating *", () => {
+    const exact = '<Project><ItemGroup><PackageReference Include="Serilog" Version="4.0.0" /></ItemGroup></Project>';
+    const floating = '<Project><ItemGroup><PackageReference Include="Serilog" Version="4.*" /></ItemGroup></Project>';
+    assert.equal(install("nuget", { "src/Api/Api.csproj": exact, "src/Api/packages.lock.json": "{}" }).command, "dotnet restore --locked-mode");
+    assert.equal(install("nuget", { "src/Api/Api.csproj": exact, "src/Api/packages.lock.json": "{}", "tests/Api.Tests/Api.Tests.csproj": exact }).unpinned, null);
+    assert.match(install("nuget", { "src/Api/Api.csproj": exact, "src/Api/packages.lock.json": "{}", "tests/Api.Tests/Api.Tests.csproj": floating }).unpinned ?? "", /1 of 2 projects.*floating or unpinned/);
     assert.equal(install("nuget", { "Tool.csproj": "<Project></Project>" }).unpinned, null, "a project with no packages has nothing to lock");
+  });
+
+  test("Node uses one unified canonical test-file rule across mutation, weakening, and plan counting", () => {
+    assert.equal(node.checks.weakening.isTest, isNodeTestFile);
+    assert.equal(node.checks.countedTests, isNodeTestFile);
+    assert.equal(node.mutation!.isTest, isNodeTestFile);
+    for (const f of ["test.js", "test.ts", "tests.mts", "packages/a/test.mjs", "src/a.test.ts", "src/a.spec.jsx", "__tests__/App.tsx", "tests/b.cts"]) {
+      assert.equal(isNodeTestFile(f), true, f);
+      assert.equal(isComponentTestFile({ language: "ts" }, f), true, f);
+    }
+    for (const f of ["index.js", "src/testing-utils.ts", "contest.js", "node_modules/pkg/a.test.js", "src/a.test.d.ts", "tests/README.md"]) {
+      assert.equal(isNodeTestFile(f), false, f);
+    }
+    assert.equal(isPythonTestFile("tests/test_api.py"), true);
+    assert.equal(isPythonTestFile(".venv/lib/test_api.py"), false);
+    assert.equal(isLanguageTestFile("pkg/store_test.go", "go"), true);
+    assert.equal(isLanguageTestFile("src/foo_test.rs", "rust"), true);
+    assert.ok(diffLockfileNames().includes("Directory.Packages.props"));
+    assert.ok(diffLockfileNames().includes("go.work.sum"));
+    assert.ok(diffLockfileNames().includes("libs.versions.toml"));
+    assert.ok(diffLockfileNames().includes("pdm.lock"));
+    const comp = { id: "web", path: "web", language: "ts", manifest: null, scripts: {}, changes: 1, changeShare: 1, assessed: true } as never;
+    assert.deepEqual(componentTestFiles(["web/src/a.test.tsx", "web/src/a.ts", "web/node_modules/x/b.test.js"], { components: [comp], satellites: [] }, comp), ["web/src/a.test.tsx"]);
   });
 
   test("Composer: a committed composer.lock, unless only PHP and its extensions are required", () => {

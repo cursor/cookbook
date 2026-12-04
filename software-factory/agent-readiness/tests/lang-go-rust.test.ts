@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { discoverContract, imagePlan, toolSetup } from "../skill/agent-readiness/scripts/lib/contract.ts";
-import { go, goImage } from "../skill/agent-readiness/scripts/lib/languages/go.ts";
-import { cfgActive, defaultFeatures, lockRoot, rust, rustCovered, rustImage, workspaceMembers } from "../skill/agent-readiness/scripts/lib/languages/rust.ts";
+import { go, goImage, matchCiGoTest } from "../skill/agent-readiness/scripts/lib/languages/go.ts";
+import { cfgActive, defaultFeatures, lockRoot, matchCiRustTest, rust, rustCovered, rustImage, workspaceMembers } from "../skill/agent-readiness/scripts/lib/languages/rust.ts";
 import { mirroredFolder, namedAfter } from "../skill/agent-readiness/scripts/lib/languages/coverage.ts";
 import { allSites, targetFiles } from "../skill/agent-readiness/scripts/lib/mutate.ts";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
@@ -270,5 +270,44 @@ describe("fault targets for tests that don't sit in or name their source (final 
     assert.deepEqual(namedAfter(["tests/Unit/Http/RetryTest.php", "tests/Unit/CacheTest.php"], php, isSource), ["src/Cache.php"], "CacheTest names Cache.php, so RetryTest adds no folder");
     assert.deepEqual(namedAfter(["spec/order_spec.rb"], ["app/models/order.rb", "app/models/cart.rb"], isSource), ["app/models/order.rb"]);
     assert.deepEqual(namedAfter(["spec/jwt_spec.rb"], ["lib/jwt.rb", "lib/jwt/encode.rb"], isSource), ["lib/jwt.rb"]);
+  });
+});
+
+describe("Go and Rust CI test-command, test-file, and lockfile-diff detection", () => {
+  const ctxWith = (steps: { file: string; line: number; cwd: string; command: string; env?: Record<string, string>; nonLinux?: boolean }[]) =>
+    ({ ci: () => steps.map((s) => ({ env: {}, ...s })) }) as never;
+
+  test("Go checks.ciTest detects go test, gotestsum, and make test, preferring primary hermetic workflows", () => {
+    assert.equal(matchCiGoTest("CGO_ENABLED=0 go test -race ./..."), "CGO_ENABLED=0 go test -race ./...");
+    assert.equal(matchCiGoTest("gotestsum --format testname ./..."), "gotestsum --format testname ./...");
+    assert.equal(matchCiGoTest("make test"), "make test");
+    assert.equal(matchCiGoTest("go vet ./..."), null);
+
+    const comp = { id: "api", path: "." } as never;
+    const hit = go.checks.ciTest!(comp, ctxWith([
+      { file: ".github/workflows/release.yml", line: 10, cwd: ".", command: "go test ./..." },
+      { file: ".github/workflows/ci.yml", line: 15, cwd: ".", command: "go test -tags=integration ./..." },
+      { file: ".github/workflows/ci.yml", line: 22, cwd: ".", command: "go test -race ./..." },
+    ]));
+    assert.deepEqual(hit, { command: "go test -race ./...", source: ".github/workflows/ci.yml:22" });
+    assert.ok(go.checks.lockfiles.diff?.includes("go.sum"));
+    assert.ok(go.checks.lockfiles.diff?.includes("go.work.sum"));
+  });
+
+  test("Rust checks.ciTest detects cargo test, cargo nextest run, and make test, ignoring --no-run", () => {
+    assert.equal(matchCiRustTest("cargo test --workspace"), "cargo test --workspace");
+    assert.equal(matchCiRustTest("cargo +nightly nextest run --all-features"), "cargo +nightly nextest run --all-features");
+    assert.equal(matchCiRustTest("cargo test --no-run"), null);
+    assert.equal(matchCiRustTest("cargo clippy --workspace"), null);
+
+    const comp = { id: "core", path: "." } as never;
+    const hit = rust.checks.ciTest!(comp, ctxWith([
+      { file: ".github/workflows/ci.yml", line: 12, cwd: ".", command: "cargo test --no-run" },
+      { file: ".github/workflows/ci.yml", line: 18, cwd: ".", command: "cargo nextest run --workspace" },
+    ]));
+    assert.deepEqual(hit, { command: "cargo nextest run --workspace", source: ".github/workflows/ci.yml:18" });
+    assert.equal(rust.checks.countedTests!("src/parser_test.rs"), true);
+    assert.equal(rust.checks.countedTests!("src/sub/tests.rs"), true);
+    assert.equal(rust.checks.countedTests!("target/debug/tests/x.rs"), false);
   });
 });

@@ -73,6 +73,89 @@ export function releaseManifest(): ReleaseManifest | null {
   return exists(p) ? readJson<ReleaseManifest>(p) : null;
 }
 
+export interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: (string | number)[];
+  build: string | null;
+}
+
+const SEMVER_RE = /^(?:(?:[a-z0-9._-]+-)?v)?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/;
+const PRE_IDENT_RE = /^[0-9A-Za-z-]+$/;
+
+export function parseSemver(input: string): ParsedSemver | null {
+  const m = input.trim().match(SEMVER_RE);
+  if (!m) return null;
+  const prerelease: (string | number)[] = [];
+  if (m[4] !== undefined) {
+    for (const part of m[4].split(".")) {
+      if (!part || !PRE_IDENT_RE.test(part)) return null;
+      if (/^\d+$/.test(part)) {
+        if (part.length > 1 && part.startsWith("0")) return null;
+        prerelease.push(Number(part));
+      } else {
+        prerelease.push(part);
+      }
+    }
+  }
+  if (m[5] !== undefined) {
+    for (const part of m[5].split(".")) {
+      if (!part || !PRE_IDENT_RE.test(part)) return null;
+    }
+  }
+  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), prerelease, build: m[5] ?? null };
+}
+
+export function compareSemver(a: string, b: string): number {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa && !pb) return a < b ? -1 : a > b ? 1 : 0;
+  if (!pa) return -1;
+  if (!pb) return 1;
+  if (pa.major !== pb.major) return pa.major - pb.major;
+  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
+  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
+  if (pa.prerelease.length === 0 && pb.prerelease.length === 0) return 0;
+  if (pa.prerelease.length === 0) return 1;
+  if (pb.prerelease.length === 0) return -1;
+  const len = Math.max(pa.prerelease.length, pb.prerelease.length);
+  for (let i = 0; i < len; i++) {
+    const ia = pa.prerelease[i];
+    const ib = pb.prerelease[i];
+    if (ia === undefined) return -1;
+    if (ib === undefined) return 1;
+    if (typeof ia === "number" && typeof ib === "number") {
+      if (ia !== ib) return ia - ib;
+    } else if (typeof ia === "number" || typeof ib === "number") {
+      return typeof ia === "number" ? -1 : 1;
+    } else if (ia !== ib) {
+      return ia < ib ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+export function latestReleaseTag(tags: string[], prefix = "agent-readiness-v"): string | null {
+  const valid = tags.filter((t) => t.startsWith(prefix) && parseSemver(t.slice(prefix.length)) !== null);
+  if (valid.length === 0) return null;
+  valid.sort(compareSemver);
+  return valid[valid.length - 1];
+}
+
+export function compareUpstreamRelease(
+  localTag: string,
+  upstreamTags: string[],
+  prefix = "agent-readiness-v",
+): { status: "no_tags" | "stale" | "up_to_date" | "ahead"; latest: string | null } {
+  const latest = latestReleaseTag(upstreamTags, prefix);
+  if (!latest) return { status: "no_tags", latest: null };
+  const cmp = compareSemver(localTag, latest);
+  if (cmp < 0) return { status: "stale", latest };
+  if (cmp > 0) return { status: "ahead", latest };
+  return { status: "up_to_date", latest };
+}
+
 export interface LocalInfo {
   tree: string;
   createdAt: string;

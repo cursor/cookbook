@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 import type { Component } from "../types.ts";
 import { exists, readText, shellQuote, workspaceDirs } from "../util.ts";
+import { isMakeTestInvocation, isNonHermeticCommand, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { withInlineTests } from "./coverage.ts";
 import { braceSites, declaredBy, ownedFiles } from "./go.ts";
 import type { BraceSyntax } from "./go.ts";
@@ -489,9 +490,9 @@ export function rustTestLines(text: string): Set<number> {
 }
 
 const GENERATED_PATH = /(^|\/)(target|tests|benches|examples)\//;
-// Integration tests under tests/, and a test module kept in its own file (`#[cfg(test)] mod tests;`
-// loads src/tests.rs or src/foo/tests.rs).
-const isRustTest = (f: string) => (/(^|\/)tests\/.+\.rs$/.test(f) || /(^|\/)src\/(.+\/)?tests\.rs$/.test(f)) && !/(^|\/)target\//.test(f);
+// Integration tests under tests/, and test modules kept in their own files (`#[cfg(test)] mod tests;`
+// loads src/tests.rs, src/foo/tests.rs, or src/foo_test.rs).
+const isRustTest = (f: string) => (/(^|\/)tests\/.+\.rs$/.test(f) || /(^|\/)src\/(.+\/)?(?:tests?|[^/]+_tests?)\.rs$/.test(f)) && !/(^|\/)target\//.test(f);
 const isRustSource = (f: string) => f.endsWith(".rs") && !GENERATED_PATH.test(f) && !/(^|\/)build\.rs$/.test(f) && !isRustTest(f);
 
 // The folder of the nearest Cargo.toml above a file: the crate it belongs to.
@@ -550,6 +551,15 @@ function compiledModules(tree: string, sources: string[]): (f: string) => boolea
   return (f) => !off.some((m) => f === `${m}.rs` || f.startsWith(`${m}/`) || f === m);
 }
 const INLINE_TESTS = /#\[cfg\(test\)\]/;
+const CARGO_TEST_CI = /^cargo(?:\s+\+[\w.-]+)?\s+(?:test|nextest\s+run)(?:\s|$)/;
+
+export function matchCiRustTest(cmd: string): string | null {
+  if (!isRunnableCiCommand(cmd)) return null;
+  const { body } = splitLeadingEnv(cmd);
+  if (CARGO_TEST_CI.test(body) && !/(?:^|\s)--no-run(?:\s|$)/.test(body)) return cmd.trim();
+  if (isMakeTestInvocation(body)) return cmd.trim();
+  return null;
+}
 
 export const rust: LanguageDef = {
   id: "rust",
@@ -570,11 +580,19 @@ export const rust: LanguageDef = {
   ecosystems: [cargo],
   checks: {
     weakening: { isTest: isRustTest, markers: null },
-    lockfiles: { diff: ["Cargo.lock"], secretScanSkips: [], foreign: null },
+    lockfiles: { diff: ["Cargo.lock"], secretScanSkips: ["Cargo.lock"], foreign: null },
     manifestScripts: null,
     tool: /^(cargo|rustc|rustup)$/,
     countedTests: isRustTest,
-    ciTest: null,
+    ciTest: (comp, ctx) => {
+      const hits = ctx
+        .ci()
+        .filter((c) => c.cwd === comp.path && !c.nonLinux && workflowRank(c.file) < 3)
+        .map((c, index) => ({ c, index, cmd: matchCiRustTest(c.command) }))
+        .filter((x): x is { c: typeof x.c; index: number; cmd: string } => x.cmd !== null)
+        .sort((a, b) => workflowRank(a.c.file) - workflowRank(b.c.file) || Number(isNonHermeticCommand(a.cmd)) - Number(isNonHermeticCommand(b.cmd)) || a.index - b.index);
+      return hits[0] ? { command: hits[0].cmd, source: `${hits[0].c.file}:${hits[0].c.line}` } : null;
+    },
   },
   mutation: {
     isTest: isRustTest,

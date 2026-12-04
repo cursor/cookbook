@@ -114,28 +114,134 @@ export function rubricDir(): string {
   return join(SKILL_ROOT, "rubric");
 }
 
-export function latestRubricVersion(): string {
-  const versions = readdirSync(rubricDir())
+const PRE_CHANNEL_RANK: Record<string, number> = { alpha: 0, beta: 1, rc: 2 };
+
+interface ParsedRubricVersion {
+  parts: [number, number, number];
+  pre: { rank: number; label: string; tokens: (string | number)[] } | null;
+}
+
+function parseRubricVersion(v: string): ParsedRubricVersion | null {
+  const m = v.trim().match(/^(\d+)-(\d+)(?:-(\d+))?(?:-(.+))?$/);
+  if (!m) return null;
+  const parts: [number, number, number] = [Number(m[1]), Number(m[2]), m[3] !== undefined ? Number(m[3]) : 0];
+  const rawPre = m[4];
+  if (!rawPre) return { parts, pre: null };
+  const pm = rawPre.match(/^([A-Za-z]+)(?:[.-]?(.+))?$/);
+  const label = (pm?.[1] ?? rawPre).toLowerCase();
+  const rank = label in PRE_CHANNEL_RANK ? PRE_CHANNEL_RANK[label] : 3;
+  const rest = pm?.[2] ?? "";
+  const tokens = rest
+    ? rest.split(/[.-]/).filter(Boolean).map((t) => (/^\d+$/.test(t) ? Number(t) : t.toLowerCase()))
+    : [];
+  return { parts, pre: { rank, label, tokens } };
+}
+
+export function compareRubricVersions(a: string, b: string): number {
+  if (a === b) return 0;
+  const pa = parseRubricVersion(a);
+  const pb = parseRubricVersion(b);
+  if (!pa || !pb) return a < b ? -1 : 1;
+  for (let i = 0; i < 3; i++) {
+    if (pa.parts[i] !== pb.parts[i]) return pa.parts[i] - pb.parts[i];
+  }
+  if (pa.pre === null && pb.pre === null) return 0;
+  if (pa.pre === null) return 1;
+  if (pb.pre === null) return -1;
+  if (pa.pre.rank !== pb.pre.rank) return pa.pre.rank - pb.pre.rank;
+  if (pa.pre.label !== pb.pre.label) return pa.pre.label < pb.pre.label ? -1 : 1;
+  const len = Math.max(pa.pre.tokens.length, pb.pre.tokens.length);
+  for (let i = 0; i < len; i++) {
+    const ta = pa.pre.tokens[i];
+    const tb = pb.pre.tokens[i];
+    if (ta === undefined) return -1;
+    if (tb === undefined) return 1;
+    if (typeof ta === "number" && typeof tb === "number") {
+      if (ta !== tb) return ta - tb;
+    } else if (typeof ta === "number" || typeof tb === "number") {
+      return typeof ta === "number" ? -1 : 1;
+    } else if (ta !== tb) {
+      return ta < tb ? -1 : 1;
+    }
+  }
+  return a < b ? -1 : 1;
+}
+
+export function listRubricVersions(dir = rubricDir()): string[] {
+  return readdirSync(dir)
     .filter((f) => f.endsWith(".json"))
     .map((f) => f.replace(/\.json$/, ""))
-    .sort();
+    .sort(compareRubricVersions);
+}
+
+export function latestRubricVersion(dir = rubricDir()): string {
+  const versions = listRubricVersions(dir);
   if (versions.length === 0) throw new Error("No rubric files found");
   return versions[versions.length - 1];
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function isDeleteMarker(v: unknown): boolean {
+  return isPlainObject(v) && Object.keys(v).length === 1 && v.$delete === true;
+}
+
+function applyDelta(base: Record<string, unknown>, delta: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = structuredClone(base);
+  for (const [key, value] of Object.entries(delta)) {
+    if (key === "extends") continue;
+    if (isDeleteMarker(value)) {
+      delete out[key];
+    } else if (isPlainObject(value) && isPlainObject(out[key])) {
+      out[key] = applyDelta(out[key] as Record<string, unknown>, value);
+    } else {
+      out[key] = structuredClone(value);
+    }
+  }
+  return out;
+}
+
+export function resolveRubricDelta(base: Rubric, delta: Record<string, unknown>): Rubric {
+  return applyDelta(base as unknown as Record<string, unknown>, delta) as unknown as Rubric;
+}
+
 const cache = new Map<string, Rubric>();
 
-export function loadRubric(version?: string): Rubric {
-  const v = version ?? latestRubricVersion();
-  const hit = cache.get(v);
-  if (hit) return hit;
-  const rubric = readJson<Rubric>(join(rubricDir(), `${v}.json`));
-  cache.set(v, rubric);
+function loadRubricInternal(v: string, dir: string, seen: Set<string>): Rubric {
+  if (seen.has(v)) throw new Error(`Circular rubric inheritance: ${[...seen, v].join(" -> ")}`);
+  const isDefault = dir === rubricDir();
+  if (isDefault) {
+    const hit = cache.get(v);
+    if (hit) return hit;
+  }
+  const raw = readJson<Record<string, unknown>>(join(dir, `${v}.json`));
+  let rubric: Rubric;
+  if (typeof raw.extends === "string") {
+    const nextSeen = new Set(seen);
+    nextSeen.add(v);
+    const base = loadRubricInternal(raw.extends, dir, nextSeen);
+    rubric = resolveRubricDelta(base, raw);
+  } else {
+    rubric = raw as unknown as Rubric;
+  }
+  if (isDefault) cache.set(v, rubric);
   return rubric;
 }
 
-export function rubricDigest(version: string): string {
-  return sha256(readText(join(rubricDir(), `${version}.json`)));
+export function loadRubric(version?: string, dir = rubricDir()): Rubric {
+  const v = version ?? latestRubricVersion(dir);
+  return loadRubricInternal(v, dir, new Set());
+}
+
+export function rubricDigest(version: string, dir = rubricDir()): string {
+  const text = readText(join(dir, `${version}.json`));
+  const raw = JSON.parse(text) as Record<string, unknown>;
+  if (typeof raw.extends === "string") {
+    return sha256(JSON.stringify(loadRubric(version, dir), null, 2) + "\n");
+  }
+  return sha256(text);
 }
 
 // Where a pass proves Level 1, in words for the report.

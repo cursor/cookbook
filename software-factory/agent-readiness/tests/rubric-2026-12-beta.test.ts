@@ -12,7 +12,8 @@ import { computeOutcomes, matchReverts, stats } from "../skill/agent-readiness/s
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { renderMarkdown } from "../skill/agent-readiness/scripts/lib/render.ts";
 import { updateRoadmap, watchFor } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
-import { latestRubricVersion, loadRubric, rubricDir } from "../skill/agent-readiness/scripts/lib/rubric.ts";
+import { compareRubricVersions, latestRubricVersion, listRubricVersions, loadRubric, resolveRubricDelta, rubricDigest, rubricDir } from "../skill/agent-readiness/scripts/lib/rubric.ts";
+import { compareSemver, compareUpstreamRelease, latestReleaseTag, parseSemver } from "../skill/agent-readiness/scripts/lib/workspace.ts";
 import { CANARY_MISSING, componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import { compute } from "../skill/agent-readiness/scripts/lib/seal.ts";
 import { staticSignals } from "../skill/agent-readiness/scripts/lib/signals.ts";
@@ -334,5 +335,126 @@ describe("a scripted way to drive the app (informational)", () => {
     assert.equal(first.items.find((i) => i.id === "drive:app")?.status, "later");
     const second = updateRoadmap(first, ctx([{ id: "drive_app", label: "A scripted way to drive the app", found: true, detail: "Playwright config (playwright.config.ts)" }])).roadmap;
     assert.equal(second.items.find((i) => i.id === "drive:app")?.status, "done");
+  });
+});
+
+describe("version-ordered rubric loader and base-plus-delta store", () => {
+  test("released rubrics keep exact byte digests untouched", () => {
+    const expected: Record<string, string> = {
+      "2026-10-alpha": "31fa515a4a6534af355c6eff1cee4265631560acf72705c6f7f3a2b13b8e903b",
+      "2026-11-alpha": "a294a6f6484e43165327514a06f8ef4db3a01e97f4b01a0c1a31950822e7d302",
+      "2026-11-beta": "94ab585ab38c8238bce13b4131db8ba1e9752ea1a56821619856a533b72d294a",
+      "2026-12-beta": "1e5a8c061f7c064c5d0e0492a3103172d055cc6a3d04d7f545f32e3c8acdc917",
+    };
+    assert.deepEqual(listRubricVersions(), Object.keys(expected));
+    for (const [v, digest] of Object.entries(expected)) {
+      assert.equal(rubricDigest(v), digest, `${v} digest must remain frozen`);
+    }
+  });
+
+  test("orders final releases after prereleases and compares numeric suffixes numerically", () => {
+    const ordered = [
+      "2026-10-alpha",
+      "2026-11-alpha",
+      "2026-11-beta",
+      "2026-12-beta",
+      "2026-12",
+      "2027-01-alpha",
+      "2027-01-beta",
+      "2027-01-beta.2",
+      "2027-01-beta.10",
+      "2027-01-rc1",
+      "2027-01-rc2",
+      "2027-01-rc10",
+      "2027-01",
+    ];
+    const shuffled = [...ordered].reverse();
+    assert.deepEqual(shuffled.sort(compareRubricVersions), ordered);
+    assert.ok(compareRubricVersions("2026-12-beta", "2026-12") < 0, "final release beats beta (unlike string sort)");
+
+    const dir = mkdtempSync(join(tmpdir(), "ar-rubric-order-"));
+    for (const v of ["2026-12-beta", "2026-12"]) {
+      writeFileSync(join(dir, `${v}.json`), JSON.stringify({ ...next, version: v }, null, 2) + "\n");
+    }
+    assert.equal(latestRubricVersion(dir), "2026-12");
+  });
+
+  test("resolves base-plus-delta rubrics with nested merges, array replacement, $delete, and cycle detection", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ar-rubric-delta-"));
+    writeFileSync(join(dir, "2026-12-beta.json"), readFileSync(join(rubricDir(), "2026-12-beta.json"), "utf8"));
+    const delta = {
+      version: "2027-01",
+      extends: "2026-12-beta",
+      changes: ["First 0.3 rubric cut"],
+      level2: [...next.level2, "lockfile"],
+      outcomes: { windowDays: 28 },
+      part1: { maxHeadlineWords: 45 },
+      canary: { typecheck: { $delete: true } },
+    };
+    writeFileSync(join(dir, "2027-01.json"), JSON.stringify(delta, null, 2) + "\n");
+
+    assert.equal(latestRubricVersion(dir), "2027-01");
+    const resolved = loadRubric("2027-01", dir);
+    assert.equal(resolved.version, "2027-01");
+    assert.equal((resolved as unknown as Record<string, unknown>).extends, undefined);
+    assert.deepEqual(resolved.changes, ["First 0.3 rubric cut"]);
+    assert.ok(resolved.level2.includes("lockfile"));
+    assert.equal(resolved.outcomes.windowDays, 28);
+    assert.equal(resolved.outcomes.minRateN, next.outcomes.minRateN, "inherited sibling keys stay intact");
+    assert.equal(resolved.part1.maxHeadlineWords, 45);
+    assert.deepEqual(resolved.part1.bannedTerms, next.part1.bannedTerms);
+    assert.equal(resolved.canary?.typecheck, undefined, "$delete removes an inherited optional key");
+
+    const manual = resolveRubricDelta(next, delta);
+    assert.deepEqual(resolved, manual);
+    assert.equal(rubricDigest("2026-12-beta", dir), rubricDigest("2026-12-beta"));
+    const d1 = rubricDigest("2027-01", dir);
+    assert.equal(d1.length, 64);
+
+    // Chained delta and cycle detection
+    writeFileSync(join(dir, "2027-02.json"), JSON.stringify({ version: "2027-02", extends: "2027-01", outcomes: { revertDays: 21 } }, null, 2) + "\n");
+    assert.equal(loadRubric("2027-02", dir).outcomes.windowDays, 28);
+    assert.equal(loadRubric("2027-02", dir).outcomes.revertDays, 21);
+
+    writeFileSync(join(dir, "2027-03.json"), JSON.stringify({ version: "2027-03", extends: "2027-04" }));
+    writeFileSync(join(dir, "2027-04.json"), JSON.stringify({ version: "2027-04", extends: "2027-03" }));
+    assert.throws(() => loadRubric("2027-03", dir), /Circular rubric inheritance/);
+  });
+});
+
+describe("semver comparison helper for version --upstream", () => {
+  test("parses plain versions and release tags and rejects malformed strings", () => {
+    assert.deepEqual(parseSemver("0.2.1"), { major: 0, minor: 2, patch: 1, prerelease: [], build: null });
+    assert.deepEqual(parseSemver("agent-readiness-v0.10.0-rc.2+abc"), { major: 0, minor: 10, patch: 0, prerelease: ["rc", 2], build: "abc" });
+    for (const bad of ["", "1.2", "1.2.3.4", "01.2.3", "agent-readiness-vnext", "0.2.1-", "0.2.1-01"]) {
+      assert.equal(parseSemver(bad), null, bad);
+    }
+  });
+
+  test("orders release tags by SemVer 2.0.0 precedence instead of string sort", () => {
+    const ordered = [
+      "agent-readiness-v0.2.1",
+      "agent-readiness-v0.3.0-alpha",
+      "agent-readiness-v0.3.0-alpha.1",
+      "agent-readiness-v0.3.0-alpha.beta",
+      "agent-readiness-v0.3.0-beta",
+      "agent-readiness-v0.3.0-beta.2",
+      "agent-readiness-v0.3.0-beta.11",
+      "agent-readiness-v0.3.0-rc.1",
+      "agent-readiness-v0.3.0",
+      "agent-readiness-v0.10.0",
+      "agent-readiness-v1.0.0",
+    ];
+    assert.deepEqual([...ordered].reverse().sort(compareSemver), ordered);
+    assert.equal(compareSemver("0.3.0+build.1", "0.3.0+build.2"), 0, "build metadata never affects precedence");
+  });
+
+  test("latestReleaseTag and compareUpstreamRelease report stale, up_to_date, ahead, and no_tags accurately", () => {
+    const tags = ["agent-readiness-v0.2.1", "agent-readiness-v0.10.0", "agent-readiness-v0.3.0-rc.1", "agent-readiness-vnext", "other-v9.9.9"];
+    assert.equal(latestReleaseTag(tags), "agent-readiness-v0.10.0");
+    assert.deepEqual(compareUpstreamRelease("agent-readiness-v0.2.1", tags), { status: "stale", latest: "agent-readiness-v0.10.0" });
+    assert.deepEqual(compareUpstreamRelease("agent-readiness-v0.10.0", tags), { status: "up_to_date", latest: "agent-readiness-v0.10.0" });
+    assert.deepEqual(compareUpstreamRelease("agent-readiness-v0.11.0", tags), { status: "ahead", latest: "agent-readiness-v0.10.0" });
+    assert.deepEqual(compareUpstreamRelease("agent-readiness-v0.3.0", ["other-v1.0.0"]), { status: "no_tags", latest: null });
   });
 });

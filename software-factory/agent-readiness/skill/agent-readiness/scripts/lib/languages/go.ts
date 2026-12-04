@@ -2,6 +2,7 @@ import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Site } from "../mutate.ts";
 import { exists, readText } from "../util.ts";
+import { isMakeTestInvocation, isNonHermeticCommand, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { sameFolder } from "./coverage.ts";
 import type { Ecosystem, LanguageDef } from "./language.ts";
 
@@ -240,6 +241,15 @@ const outsideModule = (f: string) => /(^|\/)(vendor|testdata)\//.test(f);
 const isGoTest = (f: string) => f.endsWith("_test.go") && !outsideModule(f);
 const isGoSource = (f: string) => f.endsWith(".go") && !f.endsWith("_test.go") && !outsideModule(f) && !GENERATED.test(f);
 
+const GO_TEST_CI = /^(?:go\s+test|gotestsum)(?:\s|$)/;
+
+export function matchCiGoTest(cmd: string): string | null {
+  if (!isRunnableCiCommand(cmd)) return null;
+  const { body } = splitLeadingEnv(cmd);
+  if (GO_TEST_CI.test(body) || isMakeTestInvocation(body)) return cmd.trim();
+  return null;
+}
+
 export const go: LanguageDef = {
   id: "go",
   label: "Go",
@@ -250,7 +260,7 @@ export const go: LanguageDef = {
     sources: [{ ext: /\.go$/, stack: "go", rank: 20 }],
     rootApp: { names: ["go.mod"], stack: "go", toolchain: "Go", suffix: "go", rank: 30 },
     runners: /\bgo\s+test\b|\bgotestsum\b/,
-    lockfiles: ["go.sum"],
+    lockfiles: ["go.sum", "go.work.sum"],
     projectName: (_tree, manifest, text) => (manifest === "go.mod" ? text.match(/^module\s+(\S+)/m)?.[1]?.split("/").pop() : undefined),
     // `go test ./...` stops at a nested go.mod: that folder is another module, built and tested apart.
     // One with no Go source, such as assets/ holding only a logo, only keeps its folder out of the module.
@@ -259,11 +269,19 @@ export const go: LanguageDef = {
   ecosystems: [goModules],
   checks: {
     weakening: { isTest: isGoTest, markers: null },
-    lockfiles: { diff: ["go.sum"], secretScanSkips: [], foreign: null },
+    lockfiles: { diff: ["go.sum", "go.work.sum"], secretScanSkips: [], foreign: null },
     manifestScripts: null,
-    tool: /^(go|gofmt|golangci-lint)$/,
+    tool: /^(go|gofmt|golangci-lint|gotestsum)$/,
     countedTests: isGoTest,
-    ciTest: null,
+    ciTest: (comp, ctx) => {
+      const hits = ctx
+        .ci()
+        .filter((c) => c.cwd === comp.path && !c.nonLinux && workflowRank(c.file) < 3)
+        .map((c, index) => ({ c, index, cmd: matchCiGoTest(c.command) }))
+        .filter((x): x is { c: typeof x.c; index: number; cmd: string } => x.cmd !== null)
+        .sort((a, b) => workflowRank(a.c.file) - workflowRank(b.c.file) || Number(isNonHermeticCommand(a.cmd)) - Number(isNonHermeticCommand(b.cmd)) || a.index - b.index);
+      return hits[0] ? { command: hits[0].cmd, source: `${hits[0].c.file}:${hits[0].c.line}` } : null;
+    },
   },
   mutation: {
     isTest: isGoTest,

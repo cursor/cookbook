@@ -6,7 +6,7 @@ import { quotedLines, sitesForLine } from "./fault-sites.ts";
 import { importedFiles, plantable, reachingTests } from "./imports.ts";
 import type { ContractContext, Ecosystem, LanguageDef, ToolSetup } from "./language.ts";
 import { typecheckProbe } from "./probes.ts";
-import { isTestFile } from "./test-paths.ts";
+import { isNodeTestFile } from "./test-paths.ts";
 
 export interface PackageJson {
   name?: string;
@@ -208,10 +208,8 @@ export function rootTestRunner(tree: string): { script: string; runner: string }
   return m ? { script: "test", runner: m[1] } : null;
 }
 
-const TEST_FILE = /(^|\/)(__tests__\/.+|[^/]+\.(test|spec)\.[cm]?[jt]sx?)$/;
-
 function hasTestFiles(dir: string): boolean {
-  return exists(dir) && listFiles(dir).some((f) => !f.includes("node_modules/") && TEST_FILE.test(f));
+  return exists(dir) && listFiles(dir).some(isNodeTestFile);
 }
 
 function scopedRun(pm: string | null, script: string, path: string): string {
@@ -412,10 +410,6 @@ function nodeTestCounts(raw: string): { passed: number; failed: number; total: n
 
 const nodeCode = (c: Component) => c.language === "ts" || c.language === "js";
 
-const JS_TEST = /\.(ts|tsx|js|mjs|cjs|mts|cts)$/;
-const JS_COUNTED = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
-const isJsTest = (f: string) => isTestFile(f) && JS_TEST.test(f);
-
 export const node: LanguageDef = {
   id: "node",
   label: "Node",
@@ -433,11 +427,11 @@ export const node: LanguageDef = {
   ecosystems: [npm, pnpm, yarn, bun],
   checks: {
     weakening: {
-      isTest: isTestFile,
+      isTest: isNodeTestFile,
       markers: { skip: /\b(it|test|describe)\.(skip|only|todo)\(|\bx(it|describe|test)\(/, testCase: /\b(it|test)\(\s*['"`]/ },
     },
     lockfiles: {
-      diff: ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"],
+      diff: ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"],
       secretScanSkips: ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"],
       foreign: { npm: "package-lock.json", yarn: "yarn.lock", pnpm: "pnpm-lock.yaml" },
     },
@@ -447,12 +441,11 @@ export const node: LanguageDef = {
       installHook: /^(pre|post)?install$|^prepare$|^prepublish$/,
     },
     tool: /^(npm|npx|pnpm|pnpx|yarn|node|bun|bunx|corepack|tsc|vitest|jest)$/,
-    // Unlike the fault hooks' rule, .jsx tests count, and nothing under node_modules does.
-    countedTests: (f) => JS_COUNTED.test(f) && isTestFile(f) && !f.includes("node_modules/"),
+    countedTests: isNodeTestFile,
     ciTest,
   },
   mutation: {
-    isTest: isJsTest,
+    isTest: isNodeTestFile,
     isSource: plantable,
     covered: (tree, comp, tests) => importedFiles(tree, comp, tests, "js"),
     sites: (line) => sitesForLine(line, "ts"),

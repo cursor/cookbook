@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import { basename, dirname, join, posix } from "node:path";
 import { exists, listFiles, readText } from "../util.ts";
-import { ciForPath, ciMakeTest, ciTaskRunnerTest, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
+import { ciForPath, ciMakeTest, ciTaskRunnerTest, isMakeTestInvocation, isNonHermeticCommand, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { namedAfter } from "./coverage.ts";
 import { cLikeQuoted, cLikeSites } from "./jvm.ts";
 import type { ContractContext, DraftCommand, Ecosystem, LanguageDef, ToolSetup } from "./language.ts";
@@ -62,6 +62,179 @@ function projects(tree: string, path: string): { file: string; locked: boolean }
     .map((f) => ({ file: f, locked: exists(join(tree, path, dirname(f), "packages.lock.json")) }));
 }
 
+const XML_COMMENT = /<!--[\s\S]*?-->/g;
+const EXACT_NUGET_VERSION = /^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+// Exact pinned NuGet version: 2..4 numeric segments with optional prerelease/build metadata, or
+// NuGet's exact-match bracket form `[1.2.3]`. Rejects floating `*`, ranges, and unresolved props.
+export function isExactNugetVersion(raw: string): boolean {
+  const v = raw.trim();
+  if (!v || v.includes("*") || v.includes(",") || v.includes("$(")) return false;
+  if (v.startsWith("[") || v.startsWith("(") || v.endsWith("]") || v.endsWith(")")) {
+    if (!v.startsWith("[") || !v.endsWith("]")) return false;
+    return EXACT_NUGET_VERSION.test(v.slice(1, -1).trim());
+  }
+  return EXACT_NUGET_VERSION.test(v);
+}
+
+function stripXmlComments(text: string): string {
+  return text.replace(XML_COMMENT, "");
+}
+
+function xmlAttr(attrs: string, name: string): string | null {
+  const m = attrs.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"));
+  return m ? (m[1] ?? m[2] ?? "").trim() : null;
+}
+
+function xmlChild(body: string, name: string): string | null {
+  const m = body.match(new RegExp(`<${name}\\b[^>]*>([^<]*)</${name}>`, "i"));
+  return m ? m[1].trim() : null;
+}
+
+function collectMsbuildProps(text: string, props: Map<string, string>): void {
+  const clean = stripXmlComments(text);
+  for (const pg of clean.matchAll(/<PropertyGroup\b[^>]*>([\s\S]*?)<\/PropertyGroup>/gi)) {
+    for (const m of pg[1].matchAll(/<([A-Za-z_][\w.-]*)\b[^>]*>([^<]*)<\/\1>/g)) {
+      const val = m[2].trim();
+      if (val) props.set(m[1].toLowerCase(), val);
+    }
+  }
+}
+
+function parseXmlItems(text: string, tag: string): { include: string | null; update: string | null; remove: string | null; version: string | null; versionOverride: string | null }[] {
+  const clean = stripXmlComments(text);
+  const re = new RegExp(`<${tag}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${tag}>)`, "gi");
+  const out: { include: string | null; update: string | null; remove: string | null; version: string | null; versionOverride: string | null }[] = [];
+  for (const m of clean.matchAll(re)) {
+    const attrs = m[1] ?? "";
+    const body = m[2] ?? "";
+    out.push({
+      include: xmlAttr(attrs, "Include"),
+      update: xmlAttr(attrs, "Update"),
+      remove: xmlAttr(attrs, "Remove"),
+      version: xmlAttr(attrs, "Version") ?? (body ? xmlChild(body, "Version") : null),
+      versionOverride: xmlAttr(attrs, "VersionOverride") ?? (body ? xmlChild(body, "VersionOverride") : null),
+    });
+  }
+  return out;
+}
+
+function resolveMsbuildProp(raw: string, props: Map<string, string>): string {
+  let cur = raw.trim();
+  for (let i = 0; i < 8; i++) {
+    const next = cur.replace(/\$\(([A-Za-z_][\w.-]*)\)/g, (full, name: string) => props.get(name.toLowerCase()) ?? full);
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur.trim();
+}
+
+function ancestorDirs(path: string, projFile: string): string[] {
+  const combined = posix.normalize(posix.join(path === "." ? "" : path, dirname(projFile)));
+  if (!combined || combined === ".") return ["."];
+  const parts = combined.split("/").filter(Boolean);
+  const out = ["."];
+  for (let i = 0; i < parts.length; i++) out.push(parts.slice(0, i + 1).join("/"));
+  return out;
+}
+
+export interface DotnetPinStatus {
+  locked: boolean;
+  exactPinned: boolean;
+  usesCpm: boolean;
+  unpinned: { project: string; packageId: string; version: string }[];
+}
+
+// D2 = A: a .NET component is reproducibly pinned when every portable project referencing packages
+// either has a committed packages.lock.json or pins every PackageReference (inline or via Central
+// Package Management in Directory.Packages.props / MSBuild version props) to an exact version with
+// zero floating `*` versions or open ranges.
+export function dotnetPinStatus(tree: string, path: string): DotnetPinStatus {
+  const all = projects(tree, path);
+  if (all.length === 0) return { locked: true, exactPinned: true, usesCpm: false, unpinned: [] };
+  if (all.every((p) => p.locked)) return { locked: true, exactPinned: true, usesCpm: false, unpinned: [] };
+
+  let usesCpm = false;
+  const unpinned: { project: string; packageId: string; version: string }[] = [];
+
+  for (const proj of all) {
+    if (proj.locked) continue;
+    const dirs = ancestorDirs(path, proj.file);
+    const props = new Map<string, string>();
+    const cpm = new Map<string, string>();
+    const globalRefs: { id: string; version: string | null }[] = [];
+
+    const extraPropDirs = [...new Set([".", path])];
+    for (const base of extraPropDirs) {
+      for (const extra of ["eng/Versions.props", "build/Versions.props"]) {
+        const full = join(tree, base, extra);
+        if (exists(full)) collectMsbuildProps(readText(full), props);
+      }
+    }
+
+    for (const d of dirs) {
+      for (const name of ["Directory.Build.props", "Versions.props", "Directory.Packages.props", "Packages.props"]) {
+        const full = join(tree, d, name);
+        if (!exists(full)) continue;
+        const text = readText(full);
+        collectMsbuildProps(text, props);
+        if (name === "Directory.Packages.props" || name === "Packages.props") {
+          const clean = stripXmlComments(text);
+          if (/<PackageVersion\b|<GlobalPackageReference\b|<ManagePackageVersionsCentrally>\s*true\s*</i.test(clean)) {
+            usesCpm = true;
+          }
+          for (const item of parseXmlItems(text, "PackageVersion")) {
+            if (item.remove) continue;
+            const ids = (item.include ?? item.update ?? "").split(";").map((s) => s.trim()).filter(Boolean);
+            for (const id of ids) {
+              if (item.version !== null) cpm.set(id.toLowerCase(), item.version);
+            }
+          }
+          for (const item of parseXmlItems(text, "GlobalPackageReference")) {
+            if (item.remove) continue;
+            const ids = (item.include ?? "").split(";").map((s) => s.trim()).filter(Boolean);
+            for (const id of ids) globalRefs.push({ id, version: item.version });
+          }
+        }
+      }
+    }
+
+    const projText = readText(join(tree, path, proj.file));
+    collectMsbuildProps(projText, props);
+
+    for (const ref of parseXmlItems(projText, "PackageReference")) {
+      if (ref.remove) continue;
+      if (!ref.include && !ref.update) continue;
+      if (ref.update && !ref.include && ref.version === null && ref.versionOverride === null) continue;
+      const ids = (ref.include ?? ref.update ?? "").split(";").map((s) => s.trim()).filter(Boolean);
+      for (const id of ids) {
+        const rawVer = ref.versionOverride ?? ref.version ?? cpm.get(id.toLowerCase()) ?? null;
+        if (rawVer === null || !rawVer.trim()) {
+          unpinned.push({ project: proj.file, packageId: id, version: "(unpinned)" });
+          continue;
+        }
+        const resolved = resolveMsbuildProp(rawVer, props);
+        if (!isExactNugetVersion(resolved)) {
+          unpinned.push({ project: proj.file, packageId: id, version: resolved });
+        }
+      }
+    }
+
+    for (const g of globalRefs) {
+      if (g.version === null || !g.version.trim()) {
+        unpinned.push({ project: proj.file, packageId: g.id, version: "(unpinned)" });
+        continue;
+      }
+      const resolved = resolveMsbuildProp(g.version, props);
+      if (!isExactNugetVersion(resolved)) {
+        unpinned.push({ project: proj.file, packageId: g.id, version: resolved });
+      }
+    }
+  }
+
+  return { locked: false, exactPinned: unpinned.length === 0, usesCpm, unpinned };
+}
+
 // The folder's projects its solutions list, relative to the folder, or null with no solution that
 // lists one of them. A project outside them, such as a stale benchmark or Arcade's vendored eng/common
 // tooling, isn't part of the repo's build.
@@ -109,16 +282,27 @@ const nuget: Ecosystem = {
   lockfiles: ["packages.lock.json"],
   rule: "`dotnet restore --locked-mode` with a committed `packages.lock.json` next to every project that references packages",
   install: (tree, path) => {
-    const open = projects(tree, path).filter((p) => !p.locked);
+    const status = dotnetPinStatus(tree, path);
     const on = targets(tree, path);
-    return open.length === 0
-      ? { command: each("restore", on, " --locked-mode"), reason: "locked restore from each project's packages.lock.json", frozen: true }
-      : { command: each("restore", on, ""), reason: "some projects have no packages.lock.json, so the restore can't be frozen", frozen: false };
+    if (status.locked) {
+      return { command: each("restore", on, " --locked-mode"), reason: "locked restore from each project's packages.lock.json", frozen: true };
+    }
+    if (status.exactPinned) {
+      return {
+        command: each("restore", on, ""),
+        reason: status.usesCpm ? "every package pins an exact version via Directory.Packages.props / PackageReference (no floating versions)" : "every PackageReference pins an exact version (no floating versions)",
+        frozen: true,
+      };
+    }
+    return { command: each("restore", on, ""), reason: "some projects have floating or unpinned package versions and no packages.lock.json, so the restore can't be frozen", frozen: false };
   },
   unpinned: (tree, path) => {
     const all = projects(tree, path);
-    const open = all.filter((p) => !p.locked);
-    return open.length ? `${open.length} of ${all.length} projects that reference packages have no packages.lock.json` : null;
+    const status = dotnetPinStatus(tree, path);
+    if (status.locked || status.exactPinned) return null;
+    const badProjects = new Set(status.unpinned.map((u) => u.project));
+    const sample = status.unpinned[0];
+    return `${badProjects.size} of ${all.length} projects that reference packages ${badProjects.size === 1 ? "has" : "have"} floating or unpinned versions and no packages.lock.json (${sample.project}: ${sample.packageId} ${sample.version})`;
   },
 };
 
@@ -232,7 +416,7 @@ export function dotnetTestCounts(output: string): { passed: number; failed: numb
   return null;
 }
 
-const isTest = (f: string) => /\.cs$/.test(f) && (/(^|\/)[^/]*tests?(\/|$)/i.test(dirname(f)) || /Tests?\.cs$/.test(f));
+const isTest = (f: string) => /\.cs$/.test(f) && !OUTPUT.test(f) && (/(^|\/)[^/]*tests?(\/|$)/i.test(dirname(f)) || /(?:Tests?|Specs?)\.cs$/.test(f));
 const isSource = (f: string) => /\.cs$/.test(f) && !isTest(f) && !OUTPUT.test(f) && !/(\.Designer|\.g|\.g\.i|AssemblyInfo|GlobalUsings)\.cs$/.test(f) && !/(^|\/)Migrations\//.test(f);
 
 // A project `dotnet test` runs: one with the test SDK, a test framework or the testing platform.
@@ -397,7 +581,7 @@ export const dotnet: LanguageDef = {
     // A solution at the root next to a root package.json, such as a Playwright harness beside it.
     rootApp: { names: [], match: SOLUTION, stack: "dotnet", toolchain: ".NET", suffix: "dotnet", rank: 60 },
     runners: /\bdotnet\s+test\b/,
-    lockfiles: ["packages.lock.json"],
+    lockfiles: ["packages.lock.json", "Directory.Packages.props"],
     // Several solutions in one folder name the project only when one matches the repo, so ShareX
     // isn't named after ShareX.ImageEditor.sln.
     projectName: (tree, manifest, _text, repoName) => {
@@ -431,17 +615,21 @@ export const dotnet: LanguageDef = {
   ecosystems: [nuget],
   checks: {
     weakening: { isTest: isTest, markers: null },
-    lockfiles: { diff: ["packages.lock.json"], secretScanSkips: [], foreign: null },
+    lockfiles: { diff: ["packages.lock.json", "Directory.Packages.props"], secretScanSkips: [], foreign: null },
     manifestScripts: null,
     tool: /^dotnet$/,
     countedTests: isTest,
     ciTest: (comp, ctx) => {
-      const steps = ctx.ci().filter((c) => c.cwd === comp.path && !c.nonLinux && workflowRank(c.file) < 3 && isRunnableCiCommand(c.command));
-      const hit = steps.find((c) => {
-        const { body } = splitLeadingEnv(c.command);
-        return (/^make\b/.test(body) && /(^|[\s/:._-])(test|tests|spec|check|verify|unit|ci)([\s/:._=-]|$)/i.test(body)) || (DOTNET_TEST_CI.test(body) && !WINDOWS_TFM_ARG.test(body));
-      });
-      return hit ? { command: hit.command.trim(), source: `${hit.file}:${hit.line}` } : null;
+      const hits = ctx
+        .ci()
+        .filter((c) => c.cwd === comp.path && !c.nonLinux && workflowRank(c.file) < 3 && isRunnableCiCommand(c.command))
+        .map((c, index) => ({ c, index }))
+        .filter(({ c }) => {
+          const { body } = splitLeadingEnv(c.command);
+          return isMakeTestInvocation(body) || (DOTNET_TEST_CI.test(body) && !WINDOWS_TFM_ARG.test(body));
+        })
+        .sort((a, b) => workflowRank(a.c.file) - workflowRank(b.c.file) || Number(isNonHermeticCommand(a.c.command)) - Number(isNonHermeticCommand(b.c.command)) || a.index - b.index);
+      return hits[0] ? { command: hits[0].c.command.trim(), source: `${hits[0].c.file}:${hits[0].c.line}` } : null;
     },
   },
   mutation: {
