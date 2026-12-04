@@ -33,7 +33,7 @@ import type { Audit, CommandKind, CondId, Level, Narration, Result, Roadmap, Sca
 import { exists, fail, git, nowIso, randomHex, readJson, readText, sha256, today, windowStart, writeJson } from "./lib/util.ts";
 import { WAIVER_FILE, applyWaivers, loadWaivers } from "./lib/waivers.ts";
 import { CONFIG_FILE, applyCommandConfig, isConfigCommand, loadCommandConfig } from "./lib/config.ts";
-import { assertDraft, commitReader, currentDraftId, initAudit, loadDraft, paths, refreshTree, releaseManifest, resolveRepo, saveDraft, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
+import { assertDraft, commitReader, compareUpstreamRelease, currentDraftId, initAudit, loadDraft, paths, refreshTree, releaseManifest, resolveRepo, saveDraft, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
 import { disposableAnswer } from "./lib/proofenv.ts";
 
 const BOOLEAN = new Set(["images", "force", "remediate", "inherit-env", "allow-host", "no-mutants", "held-out", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "help"]);
@@ -787,11 +787,31 @@ function cmdVersion(a: Args): void {
   const upstream = opt(a, "upstream");
   if (upstream) {
     if (str(a, "tier", "local-exec") !== "external-systems") fail("--upstream reads GitHub, so it needs --tier external-systems.");
-    const tags = ghJson<{ name: string }[]>(["api", `repos/${upstream}/tags`, "--paginate"]).map((t) => t.name).filter((t) => t.startsWith("agent-readiness-v")).sort();
-    const latest = tags[tags.length - 1];
-    if (!latest) log(`No agent-readiness release tags in ${upstream}.`);
-    else if (m && latest !== m.tag) log(`STALE: this copy is ${m.tag}; ${upstream} has ${latest}. Copy the newer skill.`);
-    else log(`Up to date with ${upstream} (${latest}).`);
+    const tags = ghJson<{ name: string }[]>(["api", `repos/${upstream}/tags`, "--paginate"]).map((t) => t.name);
+    const cmp = compareUpstreamRelease(m?.tag ?? "", tags);
+    if (cmp.status === "no_tags") {
+      log(`No agent-readiness release tags in ${upstream}.`);
+      return;
+    }
+    if (!m) {
+      log(`Latest release in ${upstream} is ${cmp.latest} (this copy has no release manifest).`);
+      return;
+    }
+    switch (cmp.status) {
+      case "stale":
+        log(`STALE: this copy is ${m.tag}; ${upstream} has ${cmp.latest}. Copy the newer skill.`);
+        break;
+      case "ahead":
+        log(`Ahead of ${upstream}: this copy is ${m.tag}; latest release there is ${cmp.latest}.`);
+        break;
+      case "up_to_date":
+        log(`Up to date with ${upstream} (${cmp.latest}).`);
+        break;
+      default: {
+        const _exhaustive: never = cmp.status;
+        throw new Error(`Unhandled upstream comparison status: ${String(_exhaustive)}`);
+      }
+    }
   }
 }
 

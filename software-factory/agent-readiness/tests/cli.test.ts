@@ -290,6 +290,41 @@ describe("CLI", { concurrency: 4 }, () => {
     const release = JSON.parse(readFileSync(join(import.meta.dirname, "..", "skill", "agent-readiness", "RELEASE.json"), "utf8")) as { version: string; tag: string };
     assert.ok(readiness(repo, ["version"]).out.startsWith(`agent-readiness skill ${release.version} (${release.tag}), rubric 2026-12-beta\n`));
   });
+
+  test("version --upstream compares tags by semver rather than string sort", () => {
+    const repo = materialize("healthy-node");
+    const release = JSON.parse(readFileSync(join(import.meta.dirname, "..", "skill", "agent-readiness", "RELEASE.json"), "utf8")) as { version: string; tag: string };
+    assert.notEqual(readiness(repo, ["version", "--upstream", "example/cookbook"]).code, 0);
+
+    const runWithTags = (names: string[]) => {
+      const bin = mkdtempSync(join(tmpdir(), "fake-gh-"));
+      try {
+        const fakeGh = join(bin, "gh");
+        writeFileSync(fakeGh, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(names.map((name) => ({ name })))}'\n`);
+        chmodSync(fakeGh, 0o755);
+        return readiness(repo, ["version", "--upstream", "example/cookbook", "--tier", "external-systems"], { PATH: `${bin}:${process.env.PATH ?? ""}` });
+      } finally {
+        rmSync(bin, { recursive: true, force: true });
+      }
+    };
+
+    const stale = runWithTags(["agent-readiness-v0.9.0", "agent-readiness-v0.10.0", release.tag, "agent-readiness-vnext"]);
+    assert.equal(stale.code, 0, stale.out);
+    assert.match(stale.out, new RegExp(`STALE: this copy is ${release.tag.replace(/\./g, "\\.")}; example/cookbook has agent-readiness-v0\\.10\\.0\\.`));
+
+    const preTag = release.tag.includes("-") ? "agent-readiness-v0.1.1" : `${release.tag}-rc.1`;
+    const upToDate = runWithTags([release.tag, preTag, "agent-readiness-v0.1.0", "other-v9.9.9"]);
+    assert.equal(upToDate.code, 0, upToDate.out);
+    assert.match(upToDate.out, new RegExp(`Up to date with example/cookbook \\(${release.tag.replace(/\./g, "\\.")}\\)\\.`));
+
+    const ahead = runWithTags(["agent-readiness-v0.1.0", preTag]);
+    assert.equal(ahead.code, 0, ahead.out);
+    assert.match(ahead.out, new RegExp(`Ahead of example/cookbook: this copy is ${release.tag.replace(/\./g, "\\.")}; latest release there is ${preTag.replace(/\./g, "\\.")}\\.`));
+
+    const none = runWithTags(["other-v1.0.0", "agent-readiness-vnext"]);
+    assert.equal(none.code, 0, none.out);
+    assert.match(none.out, /No agent-readiness release tags in example\/cookbook\./);
+  });
 });
 
 describe("a sealed report of an older tree says it doesn't describe HEAD", () => {

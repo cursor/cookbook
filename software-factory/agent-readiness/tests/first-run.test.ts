@@ -109,9 +109,14 @@ describe("first run", { concurrency: 4 }, () => {
   });
 
   test("--help documents --force on audit and --allow-host", () => {
-    const r = readiness(tmp(), ["help"]);
-    assert.match(r.out, /audit --tier T .*--force/);
-    assert.match(r.out, /--allow-host/);
+    const top = readiness(tmp(), ["help"]);
+    assert.equal(top.code, 0, top.out);
+    assert.match(top.out, /\baudit\b/);
+    assert.match(top.out, /\ballow-host\b/);
+    const auditHelp = readiness(tmp(), ["audit", "--help"]);
+    assert.equal(auditHelp.code, 0, auditHelp.out);
+    assert.match(auditHelp.out, /--force/);
+    assert.match(auditHelp.out, /--allow-host/);
   });
 });
 
