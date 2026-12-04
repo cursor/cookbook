@@ -70,4 +70,13 @@ describe("the README Quickstart agrees with the release", () => {
     assert.match(workflowMismatch("static-checks.yml", `# ${tag}\n# No release tag exists yet, so pin that commit.\n`, tag) ?? "", /says no release tag exists/);
     assert.match(workflowMismatch("static-checks.yml", "# agent-readiness-v0.1.0\n", tag) ?? "", new RegExp(`doesn't name ${tag.replace(/\./g, "\\.")}`));
   });
+
+  test("README documents client-agnostic install paths and both POSIX and direct Node invocations", () => {
+    const readme = readFileSync(join(import.meta.dirname, "..", "README.md"), "utf8");
+    for (const path of [".cursor/skills/", ".claude/skills/", ".agents/skills/"]) {
+      assert.ok(readme.includes(path), `README Quickstart should document ${path}`);
+    }
+    assert.ok(readme.includes(".cursor/skills/agent-readiness/scripts/readiness audit --tier local-exec"), "README should show the POSIX launcher");
+    assert.ok(readme.includes("node --experimental-strip-types --no-warnings .cursor/skills/agent-readiness/scripts/readiness.ts audit --tier local-exec"), "README should keep the direct node fallback for Windows");
+  });
 });

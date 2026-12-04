@@ -90,13 +90,37 @@ mkdir -p .cursor/skills
 cp -R /tmp/cookbook/software-factory/agent-readiness/skill/agent-readiness .cursor/skills/
 ```
 
-`.cursor/skills/agent-readiness` is the usual place, and any skills folder your agent reads works. The skill carries its own `package.json`, so it runs whatever module type the repo's `package.json` sets. Copy the whole folder: the seal checks a digest of the scripts, rubric and `package.json`. Commit the copy with the commit hash `rev-parse` printed in the message, and use that same hash as `SA_ACCELERATOR_REF` in the [example CI workflows](support/examples/github-workflows/), so CI runs and verifies the release you copied. The clone takes the release tag that `skill/agent-readiness/RELEASE.json` names; pin the commit it points to rather than a branch or the tag, since a commit can't move.
+**Installing for other agent clients.** The skill follows the portable Agent Skills layout (`SKILL.md` with `name: agent-readiness` matching its folder name), and the audit scripts automatically exclude copies in `.cursor/skills/`, `.claude/skills/`, and `.agents/skills/` from asset inventories, change shares, and secret scans:
+
+| Client | Install path |
+|---|---|
+| Cursor | `.cursor/skills/agent-readiness/` |
+| Claude Code | `.claude/skills/agent-readiness/` |
+| Agent Skills standard (`.agents/`) | `.agents/skills/agent-readiness/` |
+
+For `.claude/skills/` or `.agents/skills/`, copy the same folder from `/tmp/cookbook` into that directory instead:
+
+```bash
+# Claude Code
+mkdir -p .claude/skills && cp -R /tmp/cookbook/software-factory/agent-readiness/skill/agent-readiness .claude/skills/
+
+# Clients reading .agents/skills/
+mkdir -p .agents/skills && cp -R /tmp/cookbook/software-factory/agent-readiness/skill/agent-readiness .agents/skills/
+```
+
+Any skills folder your agent reads works. The skill carries its own `package.json`, so it runs whatever module type the repo's `package.json` sets. Copy the whole folder: the seal checks a digest of the scripts, rubric and `package.json`. Commit the copy with the commit hash `rev-parse` printed in the message, and use that same hash as `SA_ACCELERATOR_REF` in the [example CI workflows](support/examples/github-workflows/), so CI runs and verifies the release you copied. The clone takes the release tag that `skill/agent-readiness/RELEASE.json` names; pin the commit it points to rather than a branch or the tag, since a commit can't move.
 
 **License.** The cursor/cookbook repository doesn't carry a license file yet, so it grants no license to copy the skill. Check with its maintainers, or your own legal team, before you copy it into another repository.
 
 Then ask the agent in that repo: "Run an agent readiness audit." To see one kind of work broken out, ask for it, for example "and break out bug fixes for web".
 
-To run it without an agent, from the repo root, pointing at wherever you copied it:
+To run it without an agent on Linux or macOS, from the repo root, use the POSIX launcher (it selects the right Node 22.14–22.17 vs. 22.18+ flags automatically; pass `<command> --help` for per-command options and examples):
+
+```bash
+.cursor/skills/agent-readiness/scripts/readiness audit --tier local-exec
+```
+
+On Windows (or when invoking Node directly), run `scripts/readiness.ts` with `node`:
 
 ```bash
 node --experimental-strip-types --no-warnings .cursor/skills/agent-readiness/scripts/readiness.ts audit --tier local-exec

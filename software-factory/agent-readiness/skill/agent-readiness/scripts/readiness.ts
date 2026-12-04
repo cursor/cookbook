@@ -50,13 +50,17 @@ function parse(argv: string[]): Args {
   const flags: Record<string, string | boolean> = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === "-h") {
+      flags.help = true;
+      continue;
+    }
     if (a.startsWith("--")) {
       const [key, inline] = a.slice(2).split(/=(.*)/s, 2);
       if (inline !== undefined) flags[key] = inline;
       else if (BOOLEAN.has(key)) flags[key] = true;
       else {
         const next = argv[i + 1];
-        if (next === undefined || next.startsWith("--")) fail(`--${key} needs a value`);
+        if (next === undefined || next.startsWith("--") || next === "-h") fail(missingValueMessage(positional[0], key));
         flags[key] = next;
         i++;
       }
@@ -65,11 +69,39 @@ function parse(argv: string[]): Args {
   return { positional, flags };
 }
 
-function str(a: Args, key: string, fallback?: string): string {
+function exampleFor(cmd: string | undefined, flag?: string): string | null {
+  const entry = cmd ? SUBCOMMAND_HELP[cmd] : undefined;
+  if (!entry?.examples.length) return null;
+  if (flag) {
+    const needle = `--${flag}`;
+    const match = entry.examples.find((ex) => ex.includes(needle));
+    if (match) return match;
+  }
+  return entry.examples[0];
+}
+
+function missingValueMessage(cmd: string | undefined, key: string): string {
+  const ex = exampleFor(cmd, key);
+  const parts = [`--${key} needs a value.`];
+  if (ex) parts.push(`Example: \`${ex}\`.`);
+  if (cmd && SUBCOMMAND_HELP[cmd]) parts.push(`Run \`readiness ${cmd} --help\` for options.`);
+  return parts.join(" ");
+}
+
+function missingFlagMessage(a: Args, key: string, example?: string): string {
+  const cmd = a.positional[0];
+  const ex = example ?? exampleFor(cmd, key);
+  const parts = [`Missing --${key}${cmd ? ` for \`readiness ${cmd}\`` : ""}.`];
+  if (ex) parts.push(`Example: \`${ex}\`.`);
+  if (cmd && SUBCOMMAND_HELP[cmd]) parts.push(`Run \`readiness ${cmd} --help\` for options.`);
+  return parts.join(" ");
+}
+
+function str(a: Args, key: string, fallback?: string, example?: string): string {
   const v = a.flags[key];
   if (typeof v === "string") return v;
   if (fallback !== undefined) return fallback;
-  return fail(`Missing --${key}`);
+  return fail(missingFlagMessage(a, key, example));
 }
 
 function opt(a: Args, key: string): string | undefined {
@@ -227,7 +259,7 @@ function cmdScenario(a: Args): void {
   audit.scenarios ??= [];
   if (sub === "add" || sub === "remove") {
     const id = a.positional[2] as ScenarioId;
-    if (!SCENARIOS.includes(id)) fail(`Usage: readiness scenario ${sub} <${SCENARIOS.join("|")}>${sub === "add" ? " [--components a,b]" : ""}`);
+    if (!SCENARIOS.includes(id)) fail(`Usage: readiness scenario ${sub} <${SCENARIOS.join("|")}>${sub === "add" ? " [--components a,b]" : ""}. Example: \`${SUBCOMMAND_HELP.scenario.examples[sub === "add" ? 1 : 2]}\`. Run \`readiness scenario --help\` for options.`);
     audit.scenarios = audit.scenarios.filter((s) => s.id !== id);
     if (sub === "add") {
       const components = csv(opt(a, "components"));
@@ -577,7 +609,7 @@ function cmdRoadmap(a: Args): void {
   const rm: Roadmap = readRoadmap(p) ?? { schema: "agent-readiness/roadmap@1", owner: null, targets: null, items: [], updatedBy: "manual", updatedAt: nowIso() };
   if (sub === "owner") {
     const owner = a.positional[2];
-    if (!owner) fail('Usage: readiness roadmap owner "<team or role>"');
+    if (!owner) fail(`Missing <team or role> for \`readiness roadmap owner\`. Example: \`${SUBCOMMAND_HELP.roadmap.examples[1]}\`. Run \`readiness roadmap --help\` for options.`);
     rm.owner = owner;
     writeRoadmap(p, rm);
     log(`Owner set to ${owner}.`);
@@ -655,7 +687,7 @@ function cmdFeedback(a: Args): void {
   const repo = repoOf(a);
   const p = paths(repo);
   const check = a.positional[1];
-  if (!check) fail('Usage: readiness feedback <check-id> --note "..."');
+  if (!check) fail(`Missing <check-id> for \`readiness feedback\`. Example: \`${SUBCOMMAND_HELP.feedback.examples[0]}\`. Run \`readiness feedback --help\` for options.`);
   const audit = loadSealedAudit(p, opt(a, "audit") ?? "latest").audit;
   const rubric = loadRubric(audit.rubric);
   if (!rubric.checks.some((c) => c.id === check)) fail(`Unknown check ${check}`);
@@ -728,7 +760,7 @@ function cmdSession(a: Args): void {
 function cmdDisposable(a: Args): void {
   const { audit, paths: p } = loadDraft(repoOf(a));
   assertDraft(audit);
-  const answer = opt(a, "answer");
+  const answer = str(a, "answer");
   audit.environment.disposable = disposableAnswer(audit, answer, opt(a, "note") ?? "", redact);
   saveDraft(p, audit);
   log(answer === "yes" ? "Recorded the user's yes, confirmed at this machine's terminal: this machine is disposable, declared by the user. Host mode here can prove Level 1, and the report says it was declared." : "Recorded the user's no: host mode here stays unproven.");
@@ -737,7 +769,7 @@ function cmdDisposable(a: Args): void {
 function cmdAllowHost(a: Args): void {
   const repo = repoOf(a);
   const note = opt(a, "note");
-  if (!note) fail("Pass --note with the user's words, for example --note \"yes, run npm test here\". Record a yes only after the user gives it.");
+  if (!note) fail(`Missing --note with the user's words. Record a yes only after the user gives it. Example: \`${SUBCOMMAND_HELP["allow-host"].examples[0]}\`. Run \`readiness allow-host --help\` for options.`);
   writeRecordsIgnore(paths(repo));
   const s = recordGrant(repo, note, nowIso());
   log(`Recorded the user's yes to running repo commands on this machine in session ${s.id}. The seal ends the session and clears it, so the next audit asks again.`);
@@ -765,7 +797,7 @@ function cmdVersion(a: Args): void {
 
 function cmdValidate(a: Args): void {
   const file = a.positional[1];
-  if (!file) fail("Usage: readiness validate <file> [--kind audit|report|roadmap]");
+  if (!file) fail(`Missing <file> for \`readiness validate\`. Example: \`${SUBCOMMAND_HELP.validate.examples[0]}\`. Run \`readiness validate --help\` for options.`);
   const data = readJson<Record<string, unknown>>(resolve(file));
   const schema = String(data.schema ?? "");
   const kind = (opt(a, "kind") ?? (schema.includes("report") ? "report" : schema.includes("roadmap") ? "roadmap" : "audit")) as "audit" | "report" | "roadmap";
@@ -791,47 +823,520 @@ async function cmdAudit(a: Args): Promise<void> {
   cmdSeal(a);
 }
 
-const HELP = `readiness <command> [options]
+type HelpGroup = "Audit" | "After an audit" | "Session & safety";
 
-Audit
-  init --tier <read-only|local-exec|external-systems> [--scenario first_pr,bug_fixes,features,repo_wide] [--registry-env A,B] [--inherit-env] [--force]
-  scan [--strict] [--budget-scan M]   profile, agent assets, static checks and the verification contract; --strict exits 1 on wrong instructions, blocking safety findings or values held for review; past M minutes (default ${SCAN_BOUND_MINUTES}) the secret scan and asset history are sampled
-  contract [list|add --kind K --component C --cmd "..." --reason "..." [--cwd D] [--source file:line]]
-  scenario [list|add <id> [--components a,b]|remove <id>]   optional breakdowns reported under the components they name
-  replay [--component C] [--no-mutants] [--held-out] [--runtime auto|docker|none] [--image ref] [--memory MB] [--budget-component M] [--budget-total M]
-  run [--component C] [--id cmd-id] [--instructions] [--cmd "..." --kind K --component C --reason "..."]
-  record --check ID --result pass|fail|not_run --summary "..." [--component C] [--strength static|asserted]
-  outcomes [--input prs.json] [--window-days 30] [--branch-prefix a,b] [--label L] [--author A] [--co-author T]
-  narrate [--file narration.json] [--lead C] [--cause condition=ev-id] [--works ev-id,ev-id] [--ask item-id|settle]   picks the ids part 1's templates use; status lists them
-  status [--json]
-  seal
-  audit --tier T [--scenario S] [--registry-env A,B] [--inherit-env] [--runtime auto|docker|none] [--image ref] [--no-mutants] [--held-out] [--outcomes-input f] [--narration f] [--budget-scan M] [--budget-total M] [--memory MB] [--force]   init, scan, replay, outcomes and seal in one go; --force abandons an open draft
+interface SubcommandHelp {
+  group: HelpGroup;
+  summary: string;
+  usage: string;
+  options?: string[];
+  notes?: string[];
+  examples: string[];
+}
 
---held-out (replay, audit) adds the held-out check on recent merged changes, on its own budget of up to
-45 minutes: part 5 reports it, and it decides no level.
---allow-host (replay, recheck, run, audit) lets repo commands run on the host when no container can,
-in a scrubbed copy that can still read local files. It is not a sandbox: use it only with the user's approval.
---inherit-env (init, audit) passes this shell's variables to those host commands, except account credentials
-such as cloud, GitHub and SSH ones; a container never inherits them.
+const HELP_GROUPS: HelpGroup[] = ["Audit", "After an audit", "Session & safety"];
 
-After an audit
-  verify-seal [audit-id|latest] [--release-repo owner/repo --release-ref tag --tier external-systems] [--allow-eval] [--allow-unkeyed]   with SA_READINESS_SEAL_KEY set, only keyed seals pass unless --allow-unkeyed
-  recheck [--runtime auto|docker|none] [--image ref] [--memory MB]
-  diff [from] [to] [--json]
-  history [--json] | history push [--push] [--remote origin]
-  roadmap [show|owner "<team>"|targets --merge-rate R --first-pass R --max-changes-requested R [--min-prs N]]   --min-prs defaults to 20 and never goes below 10
-  draft-skill --remediate [--out .cursor/skills/verify/SKILL.md] [--include cmd-id,...] [--force]
-  draft-env --remediate [--service postgres,redis] [--dockerfile] [--force]
-  assets [--org owner --tier external-systems]
-  feedback <check-id> --note "..." [--component C]
-  version [--upstream owner/repo --tier external-systems]
-  validate <file> [--kind audit|report|roadmap]
-  session [start|end|status]          open the audit's session at preflight, before init; the seal ends it
-  allow-host --note "..."             record the user's yes to running repo commands on this machine, for this session
-  disposable --answer yes|no --note "..."  record the user's answer when the audit asks whether this machine is disposable
-  guard [install|uninstall|status]    opt-in shell hook that, during a session, refuses the repo's own commands on this machine until the user says yes
-  cleanup [--images]                  remove abandoned drafts, temp trees and containers earlier audits left; --images also the built environment images
-`;
+const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
+  init: {
+    group: "Audit",
+    summary: "Open a draft audit for the current HEAD commit.",
+    usage: "readiness init [options]",
+    options: [
+      "--tier <read-only|local-exec|external-systems>   Permission tier (default: local-exec)",
+      "--scenario <ids>                                 Optional comma-separated breakdowns: first_pr, bug_fixes, features, repo_wide",
+      "--registry-env <VARS>                            Comma-separated env variable names forwarded to installs (names recorded, values never)",
+      "--inherit-env                                    Pass this shell's env to host-mode runs, excluding account credentials",
+      "--force                                          Abandon an existing open draft and start fresh",
+      "--repo <path>                                    Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness init --tier local-exec",
+      "readiness init --tier external-systems --scenario bug_fixes",
+      "readiness init --tier local-exec --registry-env NPM_TOKEN --force",
+    ],
+  },
+  scan: {
+    group: "Audit",
+    summary: "Profile components, agent assets, static checks, safety findings and the verification contract.",
+    usage: "readiness scan [options]",
+    options: [
+      "--strict                  Exit 1 on gating wrong instructions, blocking safety findings or values held for review",
+      `--budget-scan <minutes>   Time bound for secret scan and asset history (default: ${SCAN_BOUND_MINUTES})`,
+      "--repo <path>             Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness scan",
+      "readiness scan --strict",
+      "readiness scan --budget-scan 10",
+    ],
+  },
+  contract: {
+    group: "Audit",
+    summary: "List or add verification commands in the open draft.",
+    usage: "readiness contract [list | add --kind <kind> --component <id> --cmd \"...\" --reason \"...\"]",
+    options: [
+      "--kind <kind>         Command kind: doctor, install, build, lint, typecheck, test, start (required for add)",
+      "--component <id>      Assessed component id, or * for repo-wide (required for add)",
+      "--cmd \"<command>\"     Shell command to run (required for add)",
+      "--reason \"<why>\"      Why this command belongs in the contract (required for add)",
+      "--cwd <dir>           Working directory relative to repo root (default: .)",
+      "--source <file:line>  Where the command came from (default: agent)",
+      "--repo <path>         Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness contract",
+      "readiness contract add --kind test --component api --cmd \"npm test\" --reason \"runs unit tests\"",
+      "readiness contract add --kind typecheck --component web --cwd apps/web --cmd \"npm run typecheck\" --source package.json:8 --reason \"documented check\"",
+    ],
+  },
+  scenario: {
+    group: "Audit",
+    summary: "List, add or remove optional scenario breakdowns reported under their components.",
+    usage: "readiness scenario [list | add <first_pr|bug_fixes|features|repo_wide> [--components a,b] | remove <id>]",
+    options: [
+      "--components <a,b>   Comma-separated assessed component ids (default: all assessed components)",
+      "--repo <path>        Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness scenario",
+      "readiness scenario add bug_fixes --components api,web",
+      "readiness scenario remove bug_fixes",
+    ],
+  },
+  replay: {
+    group: "Audit",
+    summary: "Run the verification contract, planted faults and instruction checks in a clean environment.",
+    usage: "readiness replay [options]",
+    options: [
+      "--component <id>               Limit replay to one assessed component",
+      "--no-mutants                   Skip planted-fault checks (disclosed in the report)",
+      "--held-out                     Run the held-out check on recent merged changes (up to 45 min; decides no level)",
+      "--no-instructions              Skip instruction replay",
+      "--runtime <auto|docker|none>   Container runtime (default: SA_READINESS_RUNTIME or auto)",
+      "--image <ref>                  Override base image for all components",
+      "--memory <MB>                  Container memory limit in MiB",
+      "--budget-component <minutes>   Per-component time budget",
+      "--budget-total <minutes>       Total replay time budget",
+      "--allow-host                   Run in a scrubbed host copy when no container runtime is available (needs user approval)",
+      "--repo <path>                  Target repository path (default: current directory)",
+    ],
+    notes: [
+      "--allow-host is not a sandbox; record the user's approval first.",
+    ],
+    examples: [
+      "readiness replay",
+      "readiness replay --component api --no-mutants",
+      "readiness replay --runtime none --allow-host",
+    ],
+  },
+  run: {
+    group: "Audit",
+    summary: "Run contract commands on this machine outside a container (requires user approval).",
+    usage: "readiness run --allow-host [options]",
+    options: [
+      "--allow-host          Required opt-in to run repo commands on the host",
+      "--component <id>      Limit execution to one assessed component",
+      "--id <cmd-id>         Run a single contract command by id",
+      "--instructions        Also replay runnable instruction commands on the host",
+      "--cmd \"<command>\"     Add a contract command before running (requires --kind, --component, --reason)",
+      "--kind <kind>         Command kind when adding --cmd",
+      "--reason \"<why>\"      Reason when adding --cmd",
+      "--cwd <dir>           Working directory when adding --cmd (default: .)",
+      "--source <file:line>  Source citation when adding --cmd (default: agent)",
+      "--repo <path>         Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness run --allow-host",
+      "readiness run --component api --instructions --allow-host",
+      "readiness run --allow-host --kind test --component api --cmd \"npm test\" --reason \"verify unit suite\"",
+    ],
+  },
+  record: {
+    group: "Audit",
+    summary: "Record a static or asserted observation in the open draft (never executed evidence).",
+    usage: "readiness record --check <id> --result <pass|fail|not_run> --summary \"...\" [options]",
+    options: [
+      "--check <id>                    Rubric check id (required)",
+      "--result <pass|fail|not_run>    Observed result (required)",
+      "--summary \"<text>\"              Short factual summary (required)",
+      "--component <id>                Component id when scoped to a component",
+      "--strength <static|asserted>    Evidence strength (default: static)",
+      "--repo <path>                   Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness record --check scope.profile --result pass --summary \"confirmed single-package layout\"",
+      "readiness record --check safety.execution_boundary --component api --result not_run --strength asserted --summary \"manual review pending\"",
+    ],
+  },
+  outcomes: {
+    group: "Audit",
+    summary: "Measure agent PR outcomes against non-agent PRs from GitHub or a recorded PR file.",
+    usage: "readiness outcomes [options]",
+    options: [
+      "--input <prs.json>         Read PRs from a local JSON file (marks audit as eval)",
+      "--window-days <N>          Lookback window in days (default: rubric window)",
+      "--repo-slug <owner/repo>   GitHub repository slug (default: detected via gh)",
+      "--branch-prefix <a,b>      Comma-separated agent branch prefixes",
+      "--label <a,b>              Comma-separated agent PR labels",
+      "--author <a,b>             Comma-separated agent PR authors",
+      "--co-author <a,b>          Comma-separated agent co-author trailers",
+      "--repo <path>              Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness outcomes",
+      "readiness outcomes --window-days 30 --branch-prefix cursor/,claude/",
+      "readiness outcomes --input /tmp/prs.json",
+    ],
+  },
+  narrate: {
+    group: "Audit",
+    summary: "Choose the report model ids used by part 1's headline and ask templates.",
+    usage: "readiness narrate [options]",
+    options: [
+      "--file <narration.json>       Load narration choices from a JSON file",
+      "--lead <component>            Lead component id (from `readiness status`)",
+      "--cause <condition>=<ev-id>   Cause condition and evidence id for the lead",
+      "--works <ev-id,...>           Passing evidence ids to mention as already working",
+      "--ask <item-id|settle>        Roadmap item id for the ask, or settle",
+      "--repo <path>                 Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness narrate --lead api --cause clean.test=ev-003 --ask clean.test:api",
+      "readiness narrate --lead web --works ev-001,ev-002 --ask settle",
+      "readiness narrate --file /tmp/narration.json",
+    ],
+  },
+  status: {
+    group: "Audit",
+    summary: "Inspect the open draft's levels, evidence, safety findings and narration choices.",
+    usage: "readiness status [--json] [--repo <path>]",
+    options: [
+      "--json          Emit machine-readable JSON",
+      "--repo <path>   Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness status",
+      "readiness status --json",
+    ],
+  },
+  seal: {
+    group: "Audit",
+    summary: "Seal the open draft and write report.json, report.md, report.html and roadmap.json.",
+    usage: "readiness seal [--repo <path>]",
+    options: [
+      "--repo <path>   Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness seal",
+      "readiness seal --repo /path/to/repo",
+    ],
+  },
+  audit: {
+    group: "Audit",
+    summary: "Run init, scan, replay, optional outcomes, optional narrate and seal in one command.",
+    usage: "readiness audit [options]",
+    options: [
+      "--tier <read-only|local-exec|external-systems>   Permission tier (default: local-exec)",
+      "--scenario <ids>                                 Optional comma-separated scenario breakdowns",
+      "--registry-env <VARS>                            Env variable names forwarded to installs",
+      "--inherit-env                                    Pass shell env to host-mode runs, excluding credentials",
+      "--runtime <auto|docker|none>                     Container runtime (default: auto)",
+      "--image <ref>                                    Override base image for all components",
+      "--memory <MB>                                    Container memory limit in MiB",
+      "--no-mutants                                     Skip planted-fault checks",
+      "--held-out                                       Add held-out check on recent merged changes",
+      "--no-instructions                                Skip instruction replay",
+      "--no-outcomes                                    Skip GitHub PR outcomes on external-systems tier",
+      "--outcomes-input <file>                          Load PR outcomes from a recorded JSON file",
+      "--narration <file>                               Apply narration choices from a JSON file before sealing",
+      "--budget-scan <minutes>                          Scan time bound in minutes",
+      "--budget-component <minutes>                     Per-component replay budget in minutes",
+      "--budget-total <minutes>                         Total replay budget in minutes",
+      "--allow-host                                     Allow host-mode fallback (requires user approval)",
+      "--force                                          Abandon an existing open draft",
+      "--repo <path>                                    Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness audit --tier local-exec",
+      "readiness audit --tier read-only",
+      "readiness audit --tier external-systems --no-mutants --force",
+    ],
+  },
+  "verify-seal": {
+    group: "After an audit",
+    summary: "Verify a sealed audit's digests, report integrity and optional release pin.",
+    usage: "readiness verify-seal [audit-id|latest] [options]",
+    options: [
+      "--release-repo <owner/repo>   Verify scriptsDigest against a published release tag",
+      "--release-ref <tag>           Release tag or ref in --release-repo",
+      "--tier <tier>                 Set external-systems when fetching release manifest from GitHub",
+      "--allow-eval                  Accept eval audits (pinned seed, clock or file outcomes)",
+      "--allow-unkeyed               Accept unkeyed seals even when SA_READINESS_SEAL_KEY is set",
+      "--repo <path>                 Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness verify-seal",
+      "readiness verify-seal latest --release-repo cursor/cookbook --release-ref agent-readiness-v0.2.1 --tier external-systems",
+      "readiness verify-seal --allow-eval --allow-unkeyed",
+    ],
+  },
+  recheck: {
+    group: "After an audit",
+    summary: "Rerun the latest sealed audit's verification commands on HEAD and append to history.",
+    usage: "readiness recheck [options]",
+    options: [
+      "--runtime <auto|docker|none>   Container runtime (default: SA_READINESS_RUNTIME or auto)",
+      "--image <ref>                  Override base image",
+      "--memory <MB>                  Container memory limit in MiB",
+      "--allow-host                   Allow host-mode fallback (requires user approval)",
+      "--repo <path>                  Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness recheck",
+      "readiness recheck --runtime docker --memory 4096",
+      "readiness recheck --runtime none --allow-host",
+    ],
+  },
+  diff: {
+    group: "After an audit",
+    summary: "Compare two sealed audits for level changes and weakened-test flags.",
+    usage: "readiness diff [from] [to] [--json]",
+    options: [
+      "--json          Emit machine-readable JSON",
+      "--repo <path>   Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness diff",
+      "readiness diff previous latest --json",
+      "readiness diff aud-2026-11-01-abc1234-0001 latest",
+    ],
+  },
+  history: {
+    group: "After an audit",
+    summary: "Show sealed audit history or commit/push history to the agent-readiness/history branch.",
+    usage: "readiness history [--json] | readiness history push [--push] [--remote <name>]",
+    options: [
+      "--json            Emit machine-readable JSON",
+      "--push            Push the history branch after committing (with `history push`)",
+      "--remote <name>   Git remote for `history push` (default: origin)",
+      "--repo <path>     Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness history",
+      "readiness history --json",
+      "readiness history push --push --remote origin",
+    ],
+  },
+  roadmap: {
+    group: "After an audit",
+    summary: "Show the roadmap, set its owner, or record Level 3 outcome targets.",
+    usage: "readiness roadmap [show [--json] | owner \"<team>\" | targets --merge-rate <R> --first-pass <R> --max-changes-requested <R> [--min-prs <N>]]",
+    options: [
+      "--merge-rate <0..1>              Target agent PR merge rate (required for targets)",
+      "--first-pass <0..1>              Target first-time CI pass rate (required for targets)",
+      "--max-changes-requested <0..1>   Maximum changes-requested rate (required for targets)",
+      "--min-prs <N>                    Minimum agent PRs in window (default: 20, min: 10)",
+      "--json                           Emit machine-readable JSON (with show)",
+      "--repo <path>                    Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness roadmap",
+      "readiness roadmap owner \"Platform team\"",
+      "readiness roadmap targets --merge-rate 0.8 --first-pass 0.7 --max-changes-requested 0.2 --min-prs 20",
+    ],
+  },
+  "draft-skill": {
+    group: "After an audit",
+    summary: "Write a verify SKILL.md from commands that passed in a sealed audit.",
+    usage: "readiness draft-skill --remediate [options]",
+    options: [
+      "--remediate           Required opt-in because this writes into the repository",
+      "--out <path>          Output skill path (default: .cursor/skills/verify/SKILL.md)",
+      "--audit <id|latest>   Source sealed audit (default: latest)",
+      "--include <ids>       Comma-separated contract command ids to include",
+      "--force               Overwrite an existing output file",
+      "--repo <path>         Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness draft-skill --remediate",
+      "readiness draft-skill --remediate --out .cursor/skills/verify/SKILL.md --force",
+      "readiness draft-skill --remediate --include cmd-api-test,cmd-api-lint",
+    ],
+  },
+  "draft-env": {
+    group: "After an audit",
+    summary: "Write .cursor/environment.json and install/start scripts from a sealed audit.",
+    usage: "readiness draft-env --remediate [options]",
+    options: [
+      "--remediate           Required opt-in because this writes into the repository",
+      "--service <names>     Comma-separated local services (for example postgres,redis)",
+      "--audit <id|latest>   Source sealed audit (default: latest)",
+      "--dockerfile          Also write a starter .cursor/Dockerfile",
+      "--force               Overwrite existing environment files",
+      "--repo <path>         Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness draft-env --remediate",
+      "readiness draft-env --remediate --service postgres,redis",
+      "readiness draft-env --remediate --dockerfile --force",
+    ],
+  },
+  assets: {
+    group: "After an audit",
+    summary: "List agent assets found in the open draft, or scan GitHub org skill builders.",
+    usage: "readiness assets [--org <owner> --tier external-systems] [options]",
+    options: [
+      "--org <owner>         Scan a GitHub organization for SKILL.md builders (needs --tier external-systems)",
+      "--tier <tier>         Must be external-systems when --org is set",
+      "--max-repos <N>       Maximum repos to scan with --org (default: 200)",
+      "--json                Emit machine-readable JSON (with --org)",
+      "--repo <path>         Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness assets",
+      "readiness assets --org example-org --tier external-systems",
+      "readiness assets --org example-org --tier external-systems --json",
+    ],
+  },
+  feedback: {
+    group: "After an audit",
+    summary: "Write a source-free feedback bundle for a check in a sealed audit.",
+    usage: "readiness feedback <check-id> --note \"...\" [options]",
+    options: [
+      "--note \"<text>\"       Feedback note (required; redacted before writing)",
+      "--component <id>      Scope evidence digests to one component",
+      "--audit <id|latest>   Sealed audit to reference (default: latest)",
+      "--repo <path>         Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness feedback bootstrap.cold_replay --note \"CI uses a custom internal base image\"",
+      "readiness feedback verify.behavioral_oracle --component api --note \"generated file mutated\"",
+    ],
+  },
+  version: {
+    group: "After an audit",
+    summary: "Print the installed skill version, release tag and latest rubric version.",
+    usage: "readiness version [--upstream <owner/repo> --tier external-systems]",
+    options: [
+      "--upstream <owner/repo>   Compare installed tag against upstream GitHub tags",
+      "--tier <tier>             Must be external-systems when --upstream is set",
+    ],
+    examples: [
+      "readiness version",
+      "readiness version --upstream cursor/cookbook --tier external-systems",
+    ],
+  },
+  validate: {
+    group: "After an audit",
+    summary: "Validate an audit, report or roadmap JSON file against its shipped schema.",
+    usage: "readiness validate <file> [--kind <audit|report|roadmap>]",
+    options: [
+      "--kind <audit|report|roadmap>   Schema to validate against (default: inferred from schema field)",
+    ],
+    examples: [
+      "readiness validate .agent-readiness/latest/report.json",
+      "readiness validate .agent-readiness/roadmap.json --kind roadmap",
+    ],
+  },
+  session: {
+    group: "Session & safety",
+    summary: "Open, inspect or end the local audit session lease.",
+    usage: "readiness session [status [--json] | start | end]",
+    options: [
+      "--json          Emit machine-readable JSON (with status)",
+      "--repo <path>   Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness session start",
+      "readiness session status --json",
+      "readiness session end",
+    ],
+  },
+  "allow-host": {
+    group: "Session & safety",
+    summary: "Record the user's approval to run repo commands on this machine for the current session.",
+    usage: "readiness allow-host --note \"<user's words>\"",
+    options: [
+      "--note \"<text>\"   The user's approval in their own words (required)",
+      "--repo <path>     Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness allow-host --note \"yes, run npm test here\"",
+      "readiness allow-host --note \"approved for host replay on this VM\"",
+    ],
+  },
+  disposable: {
+    group: "Session & safety",
+    summary: "Record the user's answer when the audit asks whether this machine is disposable.",
+    usage: "readiness disposable --answer <yes|no> --note \"<user's words>\"",
+    options: [
+      "--answer <yes|no>   Whether this machine is disposable (required)",
+      "--note \"<text>\"     The user's answer in their own words",
+      "--repo <path>       Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness disposable --answer yes --note \"ephemeral cloud VM\"",
+      "readiness disposable --answer no --note \"shared developer workstation\"",
+    ],
+  },
+  guard: {
+    group: "Session & safety",
+    summary: "Install, uninstall or probe the opt-in shell guard hook in .cursor/hooks.json.",
+    usage: "readiness guard [status | install | uninstall]",
+    options: [
+      "--repo <path>   Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness guard status",
+      "readiness guard install",
+      "readiness guard uninstall",
+    ],
+  },
+  cleanup: {
+    group: "Session & safety",
+    summary: "Remove abandoned drafts, temporary trees and leftover containers from earlier audits.",
+    usage: "readiness cleanup [--images] [--repo <path>]",
+    options: [
+      "--images        Also remove Docker images built from repo-declared environments",
+      "--repo <path>   Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness cleanup",
+      "readiness cleanup --images",
+    ],
+  },
+};
+
+function renderTopHelp(): string {
+  const lines: string[] = [
+    "readiness <command> [options]",
+    "",
+    "Run `readiness <command> --help` (or `readiness help <command>`) for options and examples.",
+  ];
+  for (const group of HELP_GROUPS) {
+    lines.push("", group);
+    for (const [name, info] of Object.entries(SUBCOMMAND_HELP)) {
+      if (info.group === group) lines.push(`  ${name.padEnd(13)} ${info.summary}`);
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+function renderCommandHelp(cmd: string): string {
+  const info = SUBCOMMAND_HELP[cmd];
+  const lines: string[] = [`Usage: ${info.usage}`, "", info.summary];
+  if (info.options?.length) {
+    lines.push("", "Options:");
+    for (const optLine of info.options) lines.push(`  ${optLine}`);
+  }
+  if (info.notes?.length) {
+    lines.push("", "Notes:");
+    for (const note of info.notes) lines.push(`  ${note}`);
+  }
+  lines.push("", "Examples:");
+  for (const ex of info.examples) lines.push(`  ${ex}`);
+  return lines.join("\n") + "\n";
+}
 
 // When this invocation began. With `at`, its end, a reader can tell which records it wrote while a
 // shell that moved it to the background ran other commands.
@@ -863,17 +1368,29 @@ async function main(): Promise<void> {
   assertNodeVersion();
   assertPlatformSupported();
   const a = parse(process.argv.slice(2));
+  const cmd = a.positional[0];
+  if (!cmd || cmd === "help") {
+    const topic = cmd === "help" ? a.positional[1] : undefined;
+    if (topic) {
+      if (!SUBCOMMAND_HELP[topic]) fail(`Unknown command ${topic}. Run \`readiness --help\`.`);
+      process.stdout.write(renderCommandHelp(topic));
+      return;
+    }
+    const top = renderTopHelp();
+    process.stdout.write(PREVIEW ? `${PREVIEW}\n\n${top}` : top);
+    return;
+  }
+  if (a.flags.help) {
+    if (!SUBCOMMAND_HELP[cmd]) fail(`Unknown command ${cmd}. Run \`readiness --help\`.`);
+    process.stdout.write(renderCommandHelp(cmd));
+    return;
+  }
   if (a.flags["allow-host"]) process.env[ALLOW_HOST_ENV] = "1";
   // The container's memory, for a build or test suite that the default share stops (replay, recheck, audit).
   const memory = opt(a, "memory");
   if (memory) {
     process.env[MEMORY_ENV] = memory;
     memoryOverride();
-  }
-  const cmd = a.positional[0];
-  if (!cmd || a.flags.help || cmd === "help") {
-    process.stdout.write(PREVIEW ? `${PREVIEW}\n\n${HELP}` : HELP);
-    return;
   }
   const table: Record<string, (a: Args) => void | Promise<void>> = {
     init: cmdInit,
@@ -906,7 +1423,7 @@ async function main(): Promise<void> {
     audit: cmdAudit,
   };
   const fn = table[cmd];
-  if (!fn) fail(`Unknown command ${cmd}. Run \`readiness help\`.`);
+  if (!fn) fail(`Unknown command ${cmd}. Run \`readiness --help\`.`);
   await fn(a);
 }
 

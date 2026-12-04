@@ -360,7 +360,7 @@ export interface Mutant {
 }
 
 export interface Asset {
-  kind: "agents_md" | "skill" | "rules" | "hooks" | "environment" | "mcp" | "instructions";
+  kind: "agents_md" | "skill" | "rules" | "hooks" | "environment" | "mcp" | "instructions" | "plugin";
   path: string;
   authors: { name: string; commits: number }[];
   lastChanged: string | null;

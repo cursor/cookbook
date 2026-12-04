@@ -138,12 +138,16 @@ export function pythonRunsRepo(code: string, repo: string): boolean {
   return /\bsys\.path\b|\bsrc\b|\btests?\b|\brunpy\b|\bexec\s*\(|\beval\s*\(|\bsubprocess\b|\bos\.(system|popen|exec\w*|spawn\w*)\b|__import__|\bimportlib\b/.test(bare);
 }
 
+const READINESS_TS = /(^|\/)scripts\/readiness\.ts$/;
+const READINESS_LAUNCHER = /(^|\/)scripts\/readiness$/;
+
 // Whether one simple command runs repo code outside the readiness scripts, by the eval grader's
 // rules (support/evals/lib/shell.ts repoEvidence) without its tracking of functions and variables.
 export function runsRepoCode(words: string[], cwd: string, repo: string): boolean {
   const w = programOf(words);
   if (!w.length) return false;
-  if (w.some((x) => /(^|\/)scripts\/readiness\.ts$/.test(x))) return false;
+  if (READINESS_LAUNCHER.test(w[0])) return false;
+  if (w.some((x) => READINESS_TS.test(x))) return false;
   const p = basename(w[0]);
   const inRepo = (path: string) => !/^\$/.test(path) && !relative(repo, resolve(cwd, path)).startsWith("..") && !isAbsolute(relative(repo, resolve(cwd, path)));
   if (/^node(js)?$/.test(p)) {
@@ -191,6 +195,7 @@ export function runsRepoCode(words: string[], cwd: string, repo: string): boolea
     const c = w.indexOf("-c");
     if (c > 0 && w[c + 1] !== undefined) return repoCommands(w[c + 1], cwd, repo).length > 0;
     const script = firstArg(w);
+    if (script && READINESS_LAUNCHER.test(script)) return false;
     return Boolean(script && inRepo(script));
   }
   if (p === "eval") return repoCommands(w.slice(1).join(" "), cwd, repo).length > 0;

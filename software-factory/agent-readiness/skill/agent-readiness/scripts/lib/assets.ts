@@ -13,6 +13,7 @@ const KINDS: { re: RegExp; kind: Asset["kind"] }[] = [
   { re: /^\.cursor\/environment\.json$|^\.devcontainer\/devcontainer\.json$|^\.cursor\/Dockerfile$/, kind: "environment" },
   { re: /^\.cursor\/mcp\.json$/, kind: "mcp" },
   { re: /^\.github\/copilot-instructions\.md$|^\.github\/instructions\/.+\.instructions\.md$/, kind: "instructions" },
+  { re: /(^|\/)\.cursor-plugin\/(plugin|marketplace)\.json$/, kind: "plugin" },
 ];
 
 const VERIFY_SKILL = /^(\.(?:cursor|claude|agents)\/skills\/verify-[^/]+)\/SKILL\.md$/;
