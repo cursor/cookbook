@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "agent-readiness policy",
+  "type": "object",
+  "required": ["schema"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "agent-readiness/policy@1" },
+    "owner": { "type": "string", "minLength": 1 },
+    "outcomes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "windowDays": { "type": "integer", "minimum": 7, "maximum": 90 },
+        "minAgentPrs": { "type": "integer", "minimum": 10 },
+        "lookbackDays": { "type": "integer", "minimum": 30, "maximum": 180 },
+        "revertDays": { "type": "integer", "minimum": 1, "maximum": 90 },
+        "maxRevertRate": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "sandboxSkipTags": {
+      "type": "array",
+      "maxItems": 32,
+      "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+    },
+    "maxSkippedOffline": { "type": "integer", "minimum": 0, "maximum": 1000 },
+    "commands": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/topCommand" }
+    },
+    "components": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/componentPolicy" }
+    }
+  },
+  "$defs": {
+    "topCommand": {
+      "type": "object",
+      "required": ["component", "kind", "cmd", "reason", "by"],
+      "additionalProperties": false,
+      "properties": {
+        "component": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["install", "build", "lint", "typecheck", "test", "start"] },
+        "cmd": { "type": "string", "minLength": 1 },
+        "cwd": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 10 },
+        "by": { "type": "string", "minLength": 1 }
+      }
+    },
+    "componentCommand": {
+      "type": "object",
+      "required": ["kind", "cmd", "reason", "by"],
+      "additionalProperties": false,
+      "properties": {
+        "component": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["install", "build", "lint", "typecheck", "test", "start"] },
+        "cmd": { "type": "string", "minLength": 1 },
+        "cwd": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 10 },
+        "by": { "type": "string", "minLength": 1 }
+      }
+    },
+    "readinessProbe": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": ["url"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "http" },
+            "url": { "type": "string", "pattern": "^https?://[^\\s]+$" },
+            "expectedStatus": { "type": "integer", "minimum": 100, "maximum": 599 },
+            "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 300 },
+            "intervalMs": { "type": "integer", "minimum": 50, "maximum": 10000 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["port"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "tcp" },
+            "host": { "type": "string", "minLength": 1 },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 300 },
+            "intervalMs": { "type": "integer", "minimum": 50, "maximum": 10000 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["cmd"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "command" },
+            "cmd": { "type": "string", "minLength": 1 },
+            "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 300 },
+            "intervalMs": { "type": "integer", "minimum": 50, "maximum": 10000 }
+          }
+        }
+      ]
+    },
+    "componentPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "archetype": { "enum": ["library", "cli", "service", "app"] },
+        "commands": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/componentCommand" }
+        },
+        "servicesFile": { "type": "string", "minLength": 1 },
+        "readinessProbe": { "$ref": "#/$defs/readinessProbe" },
+        "backingStores": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" }
+        },
+        "externalApis": { "enum": ["none", "mock_sufficient", "contract_pinned", "sandbox_verified"] },
+        "contractPath": { "type": "string", "minLength": 1 },
+        "sandboxSkipTags": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+        },
+        "maxSkippedOffline": { "type": "integer", "minimum": 0, "maximum": 1000 }
+      }
+    }
+  }
+}

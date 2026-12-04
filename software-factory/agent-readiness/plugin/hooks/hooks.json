@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "node --experimental-strip-types --no-warnings \"${CURSOR_PLUGIN_ROOT}/skills/agent-readiness/scripts/guard.ts\""
+      }
+    ],
+    "beforeReadFile": [
+      {
+        "command": "node --experimental-strip-types --no-warnings \"${CURSOR_PLUGIN_ROOT}/skills/agent-readiness/scripts/guard.ts\""
+      }
+    ]
+  }
+}

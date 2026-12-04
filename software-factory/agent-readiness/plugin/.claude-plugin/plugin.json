@@ -1,0 +1,18 @@
+{
+  "name": "agent-readiness",
+  "version": "0.2.1",
+  "description": "Audit repositories for coding agent readiness with clean-container execution, planted faults, sealed rubric levels, and fast unsealed local checks.",
+  "author": {
+    "name": "Cursor"
+  },
+  "homepage": "https://github.com/cursor/cookbook/tree/main/software-factory/agent-readiness",
+  "repository": "https://github.com/cursor/cookbook",
+  "keywords": [
+    "agent-readiness",
+    "audit",
+    "verification",
+    "testing",
+    "software-factory"
+  ],
+  "skills": "./skills/"
+}
