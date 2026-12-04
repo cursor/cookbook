@@ -83,7 +83,7 @@ const NETWORK: { re: RegExp; detail: string }[] = [
   // ending in "tls handshake eof", which is a host that dropped the connection, not a bad certificate.
   { re: /error sending request for url[\s\u2502|]*\(https?:\/\/[^)\s]+\)(?![\s\S]*(invalid peer certificate|UnknownIssuer|certificate verify failed))/, detail: "an unreachable package registry on the network" },
   { re: /CERT_|certificate verify failed|invalid peer certificate|unable to (get|verify) (the )?(local issuer|first) certificate|self[- ]signed certificate|SSLError|SSL: [A-Z_]+|ERR_SSL|SSL routines|tlsv1 alert|TLS handshake|Client network socket disconnected before secure TLS/i, detail: "a TLS or certificate error on the network" },
-  { re: /ENOTFOUND|EAI_AGAIN|getaddrinfo|Temporary failure in name resolution|Could not resolve host/, detail: "it tried to reach the network" },
+  { re: /ENOTFOUND|EAI_AGAIN|getaddrinfo|Temporary failure in name resolution|Could not resolve host|no such host|Name or service not known/, detail: "it tried to reach the network" },
   { re: /ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|Network is unreachable|socket hang up|\bfetch failed\b|Connection reset by peer|Failed to connect to|Max retries exceeded with url|NewConnectionError|ReadTimeoutError|request to https?:\/\/\S+ failed|ECONNREFUSED (?!127\.0\.0\.1|::1|localhost)[\d.]+:\d+|All attempts to connect to [\w.-]+ failed/, detail: "a network connection failed" },
 ];
 
@@ -587,7 +587,7 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const cred = output.match(/\bMissing (?:required )?(?:env(?:ironment)? (?:var(?:iable)?)?\s*)?([A-Z][A-Z0-9_]{2,})\b|\b([A-Z][A-Z0-9_]{2,}) (?:is )?(?:not set|required|missing)\b/);
   if (cred) {
     const name = cred[1] ?? cred[2];
-    if (CREDENTIAL_NAME.test(name)) return { cause: "credential", detail: `needs ${name}` };
+    if (CREDENTIAL_NAME.test(name) && !/\bcopy\s+\S*\.env\.(?:example|sample|template)\b/i.test(output)) return { cause: "credential", detail: `needs ${name}` };
   }
   if ((phase === "install" || phase === "doctor") && (/\b(E?401|Unauthorized|authentication required|no auth token)\b/i.test(output) || /Failed to replace env in config: \$\{[A-Z_]+\}/.test(output))) {
     return { cause: "registry", detail: "registry credentials not provided" };
@@ -650,7 +650,7 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const lines = (focus.trim() ? focus : clean).split("\n").map((l) => l.trim()).filter(Boolean);
   // node --test's TAP block lists code, failureType and the like after the error itself; Ruby lists
   // its backtrace as "from /path/x.rb:12:in ...".
-  const noise = /^(npm (error|ERR!|warn)|ELIFECYCLE|error Command failed|>\s|\$ |command failed|at |from \S+:\d+:in |# |(code|failureType|type|location|duration_ms|stack): )/i;
+  const noise = /^(npm (error|ERR!|warn)|[\s[\u2009]*ELIFECYCLE\b|ERR_PNPM_RECURSIVE_|error Command failed|>\s|\$ |command failed|at |from \S+:\d+:in |# |(code|failureType|type|location|duration_ms|stack): )/i;
   const meaningful = lines.filter((l) => !noise.test(l));
   const errLine = [...meaningful].reverse().find((l) => /error|fail|assert|exception|remove|missing|expected/i.test(l)) ?? meaningful[meaningful.length - 1] ?? lines[lines.length - 1] ?? "no output";
   return { cause: "unknown", detail: errLine.replace(/^error: '(.*)'$/, "$1").slice(0, 160) };

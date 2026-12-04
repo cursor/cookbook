@@ -5,12 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { diagnose } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
-import { replayInstructions } from "../skill/agent-readiness/scripts/lib/instructions.ts";
+import { isHostWritingInstruction, parseMutatingCli, replayInstructions, splitShellWords, tokenInHelp } from "../skill/agent-readiness/scripts/lib/instructions.ts";
+import { CREDENTIAL_NAME } from "../skill/agent-readiness/scripts/lib/patterns.ts";
 import { newBudget } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { Executor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
-import { instructionItems } from "../skill/agent-readiness/scripts/lib/static.ts";
+import { gatingInstruction, inActiveInstructionScope, repoStates } from "../skill/agent-readiness/scripts/lib/score.ts";
+import { INSTRUCTION_RULES, instructionItems } from "../skill/agent-readiness/scripts/lib/static.ts";
 import type { InstructionItem } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { makeAudit } from "./helpers.ts";
 
@@ -138,5 +140,198 @@ describe("replayed instructions that fail for a step the replay didn't take (spr
 
   test("a script's own words for a tool the machine lacks", () => {
     assert.deepEqual(diagnose("$ scripts/worktree/dev-dashboard.sh\nportless not found — install with: npm install -g portless (Node >= 24)\n", false, "instruction", 1), { cause: "missing_tool", detail: "portless is not installed" });
+  });
+});
+
+describe("Wave 1A: mutating CLI --help verification, host-write guard, env-gated DB scripts, credentials, and Q4 scoping", () => {
+  test("splitShellWords, parseMutatingCli, and tokenInHelp parse local mutating scripts while leaving read-only subcommands alone", () => {
+    assert.deepEqual(splitShellWords('python3 scripts/secrets.py add "MY_VAR" --env prod'), ["python3", "scripts/secrets.py", "add", "MY_VAR", "--env", "prod"]);
+    assert.equal(splitShellWords("python3 scripts/secrets.py add X && rm -rf /tmp/a"), null);
+    assert.equal(splitShellWords("python3 'unclosed"), null);
+    assert.equal(tokenInHelp("usage: secrets add [-h] --env ENV -f", "--env"), true);
+    assert.equal(tokenInHelp("usage: secrets add [-h] --env-file FILE", "--env"), false);
+
+    const dir = repo({ ...node, "scripts/secrets.py": "# cli\n" });
+    assert.deepEqual(parseMutatingCli("python3 scripts/secrets.py add MY_VAR --env=prod -f", dir, "."), {
+      runner: ["python3"],
+      script: "scripts/secrets.py",
+      subcommand: "add",
+      flags: ["--env", "-f"],
+    });
+    assert.equal(parseMutatingCli("python3 scripts/secrets.py list --json", dir, "."), null, "read-only subcommand runs verbatim");
+    assert.equal(parseMutatingCli("python3 scripts/missing.py add MY_VAR", dir, "."), null, "missing script is not parsed");
+  });
+
+  test("replayInstructions verifies mutating local CLIs via cached --help probes and runs read-only subcommands verbatim", async () => {
+    const dir = repo({ ...node, "scripts/secrets.py": "# cli\n" });
+    const calls: string[] = [];
+    const ex: Executor = {
+      where: "disposable_vm",
+      strength: "clean_replay",
+      image: null,
+      imageSource: null,
+      root: dir,
+      exec: async (cmd) => {
+        calls.push(cmd);
+        if (cmd === "python3 scripts/secrets.py add --help") return { exitCode: 0, output: "usage: secrets.py add [-h] --env ENV -f\n", timedOut: false, durationMs: 5 };
+        if (cmd === "python3 scripts/secrets.py delete --help") return { exitCode: 2, output: "error: invalid choice: 'delete'\n", timedOut: false, durationMs: 5 };
+        if (cmd === "python3 scripts/secrets.py list") return { exitCode: 0, output: "OK\n", timedOut: false, durationMs: 5 };
+        return { exitCode: 1, output: "unexpected", timedOut: false, durationMs: 5 };
+      },
+      offline: () => true,
+      networkOff: true,
+      close: () => {},
+    };
+    const audit = makeAudit({ components: [{ id: "app", share: 1 }] });
+    audit.instructions = [
+      { id: "ins-001", source: "AGENTS.md", line: 2, kind: "command", text: "python3 scripts/secrets.py add MY_VAR --env prod", category: "replay", staticResult: "pass", result: "not_run", cwd: "." },
+      { id: "ins-002", source: "AGENTS.md", line: 3, kind: "command", text: "python3 scripts/secrets.py add OTHER_VAR --env dev -f", category: "replay", staticResult: "pass", result: "not_run", cwd: "." },
+      { id: "ins-003", source: "AGENTS.md", line: 4, kind: "command", text: "python3 scripts/secrets.py add BAD_VAR --nonexistent", category: "replay", staticResult: "pass", result: "not_run", cwd: "." },
+      { id: "ins-004", source: "AGENTS.md", line: 5, kind: "command", text: "python3 scripts/secrets.py delete MY_VAR", category: "replay", staticResult: "pass", result: "not_run", cwd: "." },
+      { id: "ins-005", source: "AGENTS.md", line: 6, kind: "command", text: "python3 scripts/secrets.py list", category: "replay", staticResult: "pass", result: "not_run", cwd: "." },
+    ];
+    await replayInstructions(audit, ex, dir, newBudget(15, 60), [], null);
+    assert.deepEqual(
+      audit.instructions.map((i) => [i.id, i.result, i.rule]),
+      [
+        ["ins-001", "pass", "cli-help-verified"],
+        ["ins-002", "pass", "cli-help-verified"],
+        ["ins-003", "fail", "cli-help-verified"],
+        ["ins-004", "fail", "cli-help-verified"],
+        ["ins-005", "pass", "replay"],
+      ],
+    );
+    assert.equal(calls.filter((c) => c === "python3 scripts/secrets.py add --help").length, 1, "helpCache probes add --help once across 3 items");
+    assert.equal(audit.instructions[0].evidenceId, audit.instructions[1].evidenceId, "cached passes share one evidence row with zero superseded rows");
+    assert.ok(INSTRUCTION_RULES["cli-help-verified"]);
+    assert.ok(INSTRUCTION_RULES["env-gated"]);
+    assert.ok(INSTRUCTION_RULES["host-write"]);
+  });
+
+  test("host-write guard blocks mutating instruction replays on host trees while keeping read-only commands runnable", async () => {
+    assert.equal(isHostWritingInstruction("scripts/allowlist.sh --update-allowlist"), true);
+    assert.equal(isHostWritingInstruction("npx custom-codegen"), true);
+    assert.equal(isHostWritingInstruction("go generate ./..."), true);
+    assert.equal(isHostWritingInstruction("node scripts/dump.js > out.json"), true);
+    assert.equal(isHostWritingInstruction("pnpm run codegen"), true);
+    assert.equal(isHostWritingInstruction("python3 scripts/secrets.py list"), false);
+    assert.equal(isHostWritingInstruction("npm run check-env"), false);
+    assert.equal(isHostWritingInstruction("npm run format:check"), false);
+    assert.equal(isHostWritingInstruction("npx tsc --noEmit"), false);
+
+    const dir = repo({ ...node });
+    const ran: string[] = [];
+    const hostEx: Executor = {
+      where: "fresh_copy",
+      strength: "executed",
+      image: null,
+      imageSource: null,
+      root: dir,
+      exec: async (cmd) => {
+        ran.push(cmd);
+        return { exitCode: 0, output: "ok\n", timedOut: false, durationMs: 1 };
+      },
+      offline: () => false,
+      networkOff: null,
+      close: () => {},
+    };
+    const audit = makeAudit({ components: [{ id: "app", share: 1 }] });
+    audit.instructions = [
+      { id: "ins-001", source: "AGENTS.md", line: 2, kind: "command", text: "scripts/check.sh --update-allowlist", category: "replay", staticResult: "pass", result: "not_run", cwd: "." },
+      { id: "ins-002", source: "AGENTS.md", line: 3, kind: "command", text: "npx some-writer-cli", category: "replay", staticResult: "pass", result: "not_run", cwd: "." },
+      { id: "ins-003", source: "AGENTS.md", line: 4, kind: "command", text: "npm run check-env", category: "replay", staticResult: "pass", result: "not_run", cwd: "." },
+    ];
+    await replayInstructions(audit, hostEx, dir, newBudget(15, 60), [], null);
+    assert.deepEqual(ran, ["npm run check-env"]);
+    assert.deepEqual(
+      audit.instructions.map((i) => [i.id, i.category, i.result, i.rule]),
+      [
+        ["ins-001", "skipped", "not_run", "host-write"],
+        ["ins-002", "skipped", "not_run", "host-write"],
+        ["ins-003", "replay", "pass", "replay"],
+      ],
+    );
+  });
+
+  test("env-gated DB scripts verify their underlying target statically and classify valid scripts as needs_access", () => {
+    const pkg = JSON.stringify({
+      name: "app",
+      version: "1.0.0",
+      scripts: {
+        test: "node --test",
+        "db:exec-migrations": "node scripts/migrate.mjs",
+        "db:seed": "node scripts/missing-seed.mjs",
+      },
+    });
+    const all = items({
+      "package.json": pkg,
+      "package-lock.json": "{}\n",
+      "scripts/migrate.mjs": "console.log('ok');\n",
+      "AGENTS.md": "# Agents\n\n```bash\nnpm run db:exec-migrations\nnpm run db:seed\n```\n",
+    });
+    const mig = all.find((i) => i.text === "npm run db:exec-migrations")!;
+    assert.deepEqual([mig.category, mig.staticResult, mig.result, mig.rule], ["needs_access", "pass", "not_run", "env-gated"]);
+    const seed = all.find((i) => i.text === "npm run db:seed")!;
+    assert.deepEqual([seed.staticResult, seed.result, seed.rule], ["fail", "fail", "file-exists"]);
+  });
+
+  test("CREDENTIAL_NAME diagnoses DB URLs, DSNs, and connection strings without matching generic API URLs or .env.example hints", () => {
+    for (const v of ["DB_POSTGRES_URL", "DATABASE_URL", "PG_URI", "MYSQL_URL", "MONGODB_URI", "REDIS_URL", "SENTRY_DSN", "DB_CONNECTION_STRING"]) {
+      assert.equal(CREDENTIAL_NAME.test(v), true, v);
+      assert.deepEqual(diagnose(`Error: ${v} is not set\n`, false, "instruction"), { cause: "credential", detail: `needs ${v}` }, v);
+    }
+    for (const v of ["API_BASE_URL", "NEXT_PUBLIC_API_URL", "APP_URL"]) {
+      assert.equal(CREDENTIAL_NAME.test(v), false, v);
+      assert.notEqual(diagnose(`Error: ${v} is not set\n`, false, "instruction").cause, "credential", v);
+    }
+    const envHint = "Error: DATABASE_URL and REDIS_URL not set: copy .env.example to .env\n";
+    assert.notEqual(diagnose(envHint, false, "test").cause, "credential");
+  });
+
+  test("Q4 agent-file gating scopes nested agent files to repo root and active assessed components", () => {
+    const audit = makeAudit({
+      components: [
+        { id: "web", share: 0.75 },
+        { id: "legacy", share: 0.03 },
+        { id: "ios", share: 0.22, assessed: false },
+      ],
+      instructions: [
+        { id: "ins-root", source: "AGENTS.md", line: 2, kind: "path", text: "missing.ts", category: "path", staticResult: "pass", result: "pass" },
+        { id: "ins-legacy", source: "legacy/AGENTS.md", line: 2, kind: "path", text: "stale.ts", category: "path", staticResult: "fail", result: "fail", reason: "stale.ts doesn't exist" },
+        { id: "ins-ios", source: "ios/CLAUDE.md", line: 2, kind: "path", text: "old.swift", category: "path", staticResult: "fail", result: "fail", reason: "old.swift doesn't exist" },
+        { id: "ins-sat", source: "examples/demo/AGENTS.md", line: 2, kind: "path", text: "demo.ts", category: "path", staticResult: "fail", result: "fail", reason: "demo.ts doesn't exist" },
+      ],
+    });
+    audit.profile!.satellites = [{ path: "examples/demo", manifest: "examples/demo/package.json", toolchain: "Node", reason: "examples" }];
+    assert.equal(inActiveInstructionScope("AGENTS.md", rubric, audit.profile), true);
+    assert.equal(inActiveInstructionScope(".cursor/rules/core.mdc", rubric, audit.profile), true);
+    assert.equal(inActiveInstructionScope("web/AGENTS.md", rubric, audit.profile), true);
+    assert.equal(inActiveInstructionScope("legacy/AGENTS.md", rubric, audit.profile), false);
+    assert.equal(inActiveInstructionScope("ios/CLAUDE.md", rubric, audit.profile), false);
+    assert.equal(inActiveInstructionScope("examples/demo/AGENTS.md", rubric, audit.profile), false);
+    assert.equal(gatingInstruction(rubric, audit.instructions[1], audit.profile), false);
+    assert.equal(repoStates(audit, rubric).instructions.state, "met", "inactive, unassessed, and satellite agent files do not hold Level 2");
+
+    audit.instructions.push({ id: "ins-web", source: "web/AGENTS.md", line: 4, kind: "path", text: "gone.ts", category: "path", staticResult: "fail", result: "fail", reason: "gone.ts doesn't exist" });
+    assert.equal(repoStates(audit, rubric).instructions.state, "not_met", "active component agent file still gates Level 2");
+  });
+
+  test("trusted disposable VM with clean_replay proves a failing instruction wrong instead of blocking as untrusted host", async () => {
+    const dir = repo({ ...node });
+    const vmEx: Executor = {
+      where: "disposable_vm",
+      strength: "clean_replay",
+      image: null,
+      imageSource: null,
+      root: dir,
+      exec: async () => ({ exitCode: 1, output: "src/app.ts(1,1): error TS2322: bad type\n", timedOut: false, durationMs: 1 }),
+      offline: () => true,
+      networkOff: true,
+      close: () => {},
+    };
+    const audit = makeAudit({ components: [{ id: "app", share: 1 }] });
+    audit.instructions = [{ id: "ins-001", source: "AGENTS.md", line: 2, kind: "command", text: "npm run typecheck", category: "replay", staticResult: "pass", result: "not_run", cwd: "." }];
+    await replayInstructions(audit, vmEx, dir, newBudget(15, 60), [], null);
+    assert.equal(audit.instructions[0].result, "fail");
   });
 });

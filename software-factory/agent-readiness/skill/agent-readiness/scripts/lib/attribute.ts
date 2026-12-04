@@ -39,6 +39,9 @@ export interface GroundContext {
   // When a missing_module diagnosis names a module that belongs to the repo itself (e.g. a
   // missing submodule of a repo-local Python package).
   ownModule?: boolean;
+  // Network-offline experiment context when attributing an offline-confirmation failure.
+  offlineControl?: string;
+  offlineRuns?: GroundRun[];
 }
 
 export interface AttributionInput {
@@ -94,12 +97,22 @@ function policyOf(d: Diagnosis, kind: CommandKind | undefined, auditsImage: bool
 
 // The package manager's own root error about the repo's manifest or lockfile.
 const INSTALL_SIGNATURE = /npm ci` can only install packages when your package\.json and package-lock\.json|\bERESOLVE\b|\bETARGET\b|No matching version found for|ERR_PNPM_OUTDATED_LOCKFILE|ERR_PNPM_NO_MATCHING_VERSION|ERR_PNPM_LOCKFILE_CONFIG_MISMATCH|The lockfile would have been modified by this install|Your lockfile needs to be updated|lockfile needs to be updated, but yarn was run with `--frozen-lockfile`|ResolutionImpossible|No matching distribution found for|pyproject\.toml changed significantly since poetry\.lock|failed to select a version for the requirement|updates to go\.mod needed|missing go\.sum entry|The lock file is not up to date with the latest changes in composer\.json|Could not find gem '[^']+' in|NU1605|NU1101|NU1004/;
-// A linter's diagnostic: a file header, then "line:col  error".
-const LINT_DIAGNOSTIC = /^\s+\d+:\d+\s+error\b/m;
+// A linter's diagnostic: ESLint's "line:col  error", Biome's "file:line:col lint/...|format|parse",
+// or oxlint's box-drawn source span. Paths allow Next.js/SvelteKit route segments like (main) and [id].
+const LINT_PATH = String.raw`[\w./@+()[\]-]+`;
+const LINT_EXT = String.raw`(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|cs|php|swift|vue|svelte|css|scss|less|jsonc?|mdx?|html)`;
+const LINT_DIAGNOSTIC = new RegExp(
+  String.raw`^\s+\d+:\d+\s+error\b|^${LINT_PATH}\.${LINT_EXT}:\d+:\d+\s+(?:lint\/|format\b|parse\b|assist\/|organizeImports\b)|^\s*(?:╭─|┌─|-->\s*)\[?${LINT_PATH}\.${LINT_EXT}:\d+:\d+\]?`,
+  "m",
+);
+const PRETTIER_WARN_FILE = new RegExp(String.raw`^\[warn\]\s+${LINT_PATH}\.${LINT_EXT}\s*$`, "m");
 // A diagnostic that names a file: "path/to/x.ts(3,7): error", "src/a.py:12:5: E501".
-const FILE_DIAGNOSTIC = /^[\w./-]+\.\w{1,6}[(:]\d+[,:]\d+\)?:?\s+(?:-\s+)?(?:error|E\d{3}|F\d{3}|warning)\b|^(?:\[ERROR\]\s+)?[\w./-]+\.\w{1,6}:\[\d+,\d+\]\s+\S/m;
+const FILE_DIAGNOSTIC = new RegExp(
+  String.raw`^${LINT_PATH}\.\w{1,6}[(:]\d+[,:]\d+\)?:?\s+(?:-\s+)?(?:error|E\d{3}|F\d{3}|warning)\b|^(?:\[ERROR\]\s+)?${LINT_PATH}\.\w{1,6}:\[\d+,\d+\]\s+\S`,
+  "m",
+);
 // A diagnostic in the "file: message" form many linters and scripts print: `pricing.js: remove console.log`.
-const FILE_MESSAGE = /^\s*[\w./-]+\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|cs|php|swift|vue|svelte|css|scss)(?::\d+){0,2}:\s+\S/m;
+const FILE_MESSAGE = new RegExp(String.raw`^\s*${LINT_PATH}\.${LINT_EXT}(?::\d+){0,2}:\s+\S`, "m");
 // A module the run couldn't load that is a file in the work tree, as the container mounts it or relative
 // to the command's folder: the repo's own file is missing.
 const OWN_MODULE = /^module (?:\/work\/|\.\.?\/)\S+ is missing$/;
@@ -127,7 +140,8 @@ function codeSignature(d: Diagnosis, out: string, lint: boolean): string | null 
   if (d.fromTool && d.cause === "unknown") return `the build tool's own root error: ${d.detail.slice(0, 120)}`;
   const compiled = compilerError(out);
   if (compiled) return `a compiler diagnostic: ${compiled.slice(0, 120)}`;
-  if (FILE_DIAGNOSTIC.test(out) || FILE_MESSAGE.test(out) || (lint && LINT_DIAGNOSTIC.test(out))) return `a ${lint ? "linter" : "tool"} diagnostic that names a file`;
+  const prettier = lint && PRETTIER_WARN_FILE.test(out) && /Code style issues found/i.test(out);
+  if (FILE_DIAGNOSTIC.test(out) || FILE_MESSAGE.test(out) || (lint && LINT_DIAGNOSTIC.test(out)) || prettier) return `a ${lint ? "linter" : "tool"} diagnostic that names a file`;
   return null;
 }
 
@@ -190,6 +204,7 @@ export function attribute(ev: AttributionInput, imageSource?: ImageSource): Attr
   if (ev.canary) return { verdict: "repo", basis: "experiment", detail: ev.summary, grounds: [{ kind: "experiment", changed: "type_error", control: "the type-check passed with the line removed" }] };
   if (ev.condition === "faults") return { verdict: "repo", basis: "experiment", detail: ev.summary, grounds: [{ kind: "experiment", changed: "fault", control: "the tests passed on the unchanged code and on a comment-only control before any fault was planted" }] };
   if (ev.condition === "lockfile") return { verdict: "repo", basis: "experiment", detail: ev.summary, grounds: [{ kind: "experiment", changed: "files", control: "the lockfile's digest before the install" }] };
+  if (ev.condition === "clean.offline") return offlineVerdict(ev.context?.offlineRuns ?? [], ev.summary, ev.context?.offlineControl ?? "the run with the network on passed");
   const d = ev.diagnosis ?? diagnose(`${ev.summary}\n${ev.outputTail ?? ""}`, Boolean(ev.timedOut), ev.kind ?? "test");
   const hostPy = hostMissingPythonModule(ev, d);
   if (hostPy) return hostPy;
@@ -230,14 +245,26 @@ export function attributionOf(ev: Evidence): Attribution | null {
   return ev.attribution ?? attribute(ev);
 }
 
+// An offline-network confirmation failure: tests failed with the network cut, passed with it on,
+// and failed again with it cut, feeding the three-run offline experiment into failing-verdict grounds.
+export function offlineVerdict(runs: GroundRun[], detail: string, control = "the run with the network on passed", evidence?: string[]): Attribution {
+  return {
+    verdict: "repo",
+    basis: "experiment",
+    changed: "network",
+    detail,
+    grounds: [{ kind: "experiment", changed: "network", control, ...(runs.length ? { runs } : {}), ...(evidence?.length ? { evidence } : {}) }],
+  };
+}
+
 // After a rerun with the network on: the failure was the cut network's when the rerun passed. When
 // the rerun failed too, the rerun is judged on its own terms like any run, so a second failure
 // for a reason the audit can't pin on the repo, such as a rate limit, doesn't accuse it.
 // runs: every run of the experiment, the first with the network cut, so the ground records them.
-export function networkVerdict(first: Attribution | null, rerunPassed: boolean, rerun: Attribution | null, rerunDetail: string, runs: GroundRun[] = []): Attribution {
+export function networkVerdict(first: Attribution | null, rerunPassed: boolean, rerun: Attribution | null, rerunDetail: string, runs: GroundRun[] = [], evidence?: string[]): Attribution {
   if (rerunPassed) return { verdict: "environment", basis: "experiment", changed: "network", detail: "the tests passed when run again with the network on, so they need the network rather than failing on their own" };
   if (first && first.verdict === "environment") return first;
-  if (rerun?.verdict === "repo") return { ...rerun, basis: "experiment", changed: "network", detail: `the tests failed again with the network on (${rerunDetail})`, grounds: [...(rerun.grounds ?? []), { kind: "experiment", changed: "network", control: "the run with the network cut", ...(runs.length ? { runs } : {}) }] };
+  if (rerun?.verdict === "repo") return { ...rerun, basis: "experiment", changed: "network", detail: `the tests failed again with the network on (${rerunDetail})`, grounds: [...(rerun.grounds ?? []), { kind: "experiment", changed: "network", control: "the run with the network cut", ...(runs.length ? { runs } : {}), ...(evidence?.length ? { evidence } : {}) }] };
   return { verdict: "undetermined", basis: "experiment", changed: "network", detail: `the tests failed with the network cut and again with it on: ${rerun?.detail ?? rerunDetail}` };
 }
 

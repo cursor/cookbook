@@ -4,7 +4,7 @@ import type { Rubric } from "./rubric.ts";
 import { provingPlace } from "./rubric.ts";
 import { agentFacing } from "./profile.ts";
 import { SECRET_PATTERN_COUNT } from "./secrets.ts";
-import type { Audit, CondId, CondState, Evidence, Ground } from "./types.ts";
+import type { Audit, CondId, CondState, Evidence, Ground, Profile } from "./types.ts";
 import { UNDETERMINED, belowProof, blockedBy, countVerdicts, judge, verdictOf } from "./verdict.ts";
 
 export { UNDETERMINED, blockedBy, hostToolMissing } from "./verdict.ts";
@@ -179,7 +179,8 @@ function offlinePart(audit: Audit, rubric: Rubric, evs: Evidence[], cmd: Audit["
   const conf = latest(audit.evidence.filter((e) => e.condition === "clean.offline" && e.component === cmd.component && e.command === cmd.command && e.cwd === cmd.cwd));
   const cv = conf ? verdictOf(conf, rubric) : null;
   if (conf && cv === "repo_fault") {
-    const runs = [
+    const fromConf = conf.attribution?.grounds?.find((g): g is Extract<Ground, { kind: "experiment" }> => g.kind === "experiment" && g.changed === "network" && Boolean(g.runs?.length));
+    const runs = fromConf?.runs ?? [
       { network: "cut" as const, result: "fail" as const, ...(first?.diagnosis ? { cause: first.diagnosis.cause } : {}) },
       { network: "on" as const, result: "pass" as const },
       { network: "cut" as const, result: "fail" as const, ...(conf.diagnosis ? { cause: conf.diagnosis.cause } : {}) },
@@ -207,7 +208,11 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
   const preferReplay = (list: Evidence[]) => latest(list.filter(replayed)) ?? latest(list);
   const repoInstall = preferReplay(evs.filter((e) => e.kind === "install" && (e.component === "*" || !e.component)));
   const ownInstall = preferReplay(evs.filter((e) => e.kind === "install" && e.component === componentId));
-  const install = ownInstall && !(repoInstall && repoInstall.result !== "pass") ? ownInstall : (repoInstall ?? ownInstall);
+  // A repo-wide install this machine blocked, such as another language's registry, doesn't hold a
+  // component whose own install passed; one that failed in the repo still does.
+  const repoBlocked = Boolean(repoInstall && (repoInstall.result === "blocked" || blockedBy(repoInstall)));
+  const ownPassed = ownInstall?.result === "pass" && repoBlocked;
+  const install = ownInstall && (ownPassed || !(repoInstall && repoInstall.result !== "pass")) ? ownInstall : (repoInstall ?? ownInstall);
   states["clean.install"] = fromEvidence(rubric, install, "bootstrap.cold_replay", "the clean install hasn't run");
   const builds = commandsFor(contract, componentId, "build");
   if (builds.length === 0) {
@@ -304,19 +309,52 @@ export function secretScanShort(audit: Audit): string | null {
   return null;
 }
 
+const ROOT_AGENT_FILE = /^(?:AGENTS\.md|CLAUDE\.md|\.cursorrules)$|^\.(?:cursor|claude|agents|github)\//;
+
+function activeComponentIds(rubric: Rubric, profile: Profile): Set<string> {
+  const assessed = profile.components.filter((c) => c.assessed);
+  const threshold = rubric.repoLevel.activeShare;
+  const active = new Set(assessed.filter((c) => c.changeShare >= threshold).map((c) => c.id));
+  if (active.size === 0 && assessed.length > 0) {
+    const top = [...assessed].sort((a, b) => b.changeShare - a.changeShare)[0];
+    active.add(top.id);
+  }
+  return active;
+}
+
+// Repo-root agent files always gate; nested agent files (such as `packages/foo/AGENTS.md`) gate
+// only when they belong to an active assessed component.
+export function inActiveInstructionScope(source: string, rubric: Rubric, profile?: Profile | null): boolean {
+  if (ROOT_AGENT_FILE.test(source)) return true;
+  if (!profile || profile.components.length === 0) return true;
+  const active = activeComponentIds(rubric, profile);
+  const specific = profile.components
+    .filter((c) => c.path !== "." && (source === c.path || source.startsWith(`${c.path}/`)))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+  if (specific) return specific.assessed && active.has(specific.id);
+  const satellite = profile.satellites.find((s) => s.path !== "." && (source === s.path || source.startsWith(`${s.path}/`)));
+  if (satellite) return false;
+  const excludedUnit = (profile.units ?? []).find((u) => u.path !== "." && u.placement !== "component" && u.placement !== "member" && (source === u.path || source.startsWith(`${u.path}/`)));
+  if (excludedUnit) return false;
+  const rootComp = profile.components.find((c) => c.path === ".");
+  if (rootComp) return rootComp.assessed && active.has(rootComp.id);
+  return true;
+}
+
 // From 2026-12-beta only an item in a file written for agents can hold Level 2: README and
 // CONTRIBUTING items are listed for the reader and don't gate. Under "agent_commands" a path
 // anywhere is listed too; under "agent_commands_and_paths" a path in an agent file gates. The scan
-// takes paths only from code spans and links (static.ts), never from prose.
-export function gatingInstruction(rubric: Rubric, item: Audit["instructions"][number]): boolean {
+// takes paths only from code spans and links (static.ts), never from prose. Nested agent files
+// outside active assessed components are listed without gating Level 2.
+export function gatingInstruction(rubric: Rubric, item: Audit["instructions"][number], profile?: Profile | null): boolean {
   const severity = rubric.severities?.instructions;
   switch (severity) {
     case undefined:
       return true;
     case "agent_commands":
-      return item.kind === "command" && agentFacing(item.source);
+      return item.kind === "command" && agentFacing(item.source) && inActiveInstructionScope(item.source, rubric, profile);
     case "agent_commands_and_paths":
-      return agentFacing(item.source);
+      return agentFacing(item.source) && inActiveInstructionScope(item.source, rubric, profile);
     default: {
       const never: never = severity;
       throw new Error(`unknown instruction severity ${String(never)}`);
@@ -343,9 +381,9 @@ function unprovenInstruction(pending: Audit["instructions"]): string | null {
 
 export function repoStates(audit: Audit, rubric: Rubric): Record<"instructions" | "safety" | "toolchain", CondDetail> {
   const items = audit.instructions;
-  const gating = items.filter((i) => gatingInstruction(rubric, i));
+  const gating = items.filter((i) => gatingInstruction(rubric, i, audit.profile));
   const failed = gating.filter((i) => i.result === "fail");
-  const listed = items.filter((i) => i.result === "fail" && !gatingInstruction(rubric, i));
+  const listed = items.filter((i) => i.result === "fail" && !gatingInstruction(rubric, i, audit.profile));
   const pending = gating.filter((i) => i.result === "not_run" && i.category === "replay");
   const insEvidence = items.map((i) => i.evidenceId).filter((x): x is string => Boolean(x));
   const noun = failed.some((i) => i.kind === "path") ? (failed.length === 1 ? "item is" : "items are") : failed.length === 1 ? "command is" : "commands are";

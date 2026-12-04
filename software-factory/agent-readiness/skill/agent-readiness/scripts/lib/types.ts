@@ -31,6 +31,7 @@ export type Level = 0 | 1 | 2 | 3 | 4;
 export type CommandKind = "doctor" | "install" | "build" | "lint" | "typecheck" | "test" | "start";
 export type Where = "static" | "host" | "fresh_copy" | "disposable_vm" | "container";
 export type Result = "pass" | "fail" | "not_run";
+export type EvidenceResult = Result | "blocked";
 // Every language a file in scripts/lib/languages/ can score. A component's language picks its
 // language file; "other" is a component no language file scores.
 export type Language = "ts" | "js" | "py" | "go" | "rust" | "java" | "kotlin" | "csharp" | "php" | "ruby" | "other";
@@ -192,7 +193,7 @@ export interface Evidence {
   contractId?: string;
   strength: Strength;
   where: Where;
-  result: Result;
+  result: EvidenceResult;
   command?: string;
   cwd?: string;
   image?: string;

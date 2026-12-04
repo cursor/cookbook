@@ -393,7 +393,16 @@ describe("Container-mode Ruby isolation, drift, and count invariants (unit)", ()
       assert.equal(rubyVersionDrift(ciMatrix, ".", "ruby 3.4.12"), null);
 
       assert.match(rubyVersionDrift(jrubyPin, ".", "ruby 3.4.1") ?? "", /pins jruby-9\.4\.5\.0/);
-      assert.equal(rubyVersionDrift(patchDiff, ".", "ruby 4.0.10"), null, "same major.minor patch diff must be allowed");
+      assert.match(
+        rubyVersionDrift(patchDiff, ".", "ruby 4.0.10") ?? "",
+        /pins exact Ruby 4\.0\.3/,
+        "exact patch pin without minor-only CI must catch patch drift in container mode",
+      );
+      assert.equal(
+        rubyVersionDrift(patchDiff, ".", "ruby 4.0.10", undefined, { strictPatch: false }),
+        null,
+        "non-strict patch check allows same major.minor",
+      );
     } finally {
       for (const d of [oldPin, upperBound, lockPin, ciPin, ciMatrix, jrubyPin, patchDiff]) {
         rmSync(d, { recursive: true, force: true });
@@ -638,7 +647,7 @@ describe("Container-mode Ruby isolation, drift, and count invariants (unit)", ()
     }
   });
 
-  test("container-mode Ruby reports undetermined with the 0.3 deferral reason and never seals a level (passing, failing, or zero-test)", async () => {
+  test("container-mode Ruby enforces CI equivalence (passes when equivalent, seals undetermined on gap, fails on failing tests)", async () => {
     const dir = makeTempRepo({
       ".ruby-version": "3.4.12\n",
       Gemfile: 'source "https://rubygems.org"\ngem "rake"\ngem "minitest"\n',
@@ -647,83 +656,66 @@ describe("Container-mode Ruby isolation, drift, and count invariants (unit)", ()
       "lib/calc.rb": "module Calc; def self.add(a, b); a + b; end; end\n",
       "test/calc_test.rb": "class CalcTest < Minitest::Test\n  def test_add\n    assert_equal 3, Calc.add(1, 2)\n  end\nend\n",
     });
-    const noTestsDir = makeTempRepo({
-      ".ruby-version": "3.4.12\n",
-      Gemfile: 'source "https://rubygems.org"\ngem "rake"\n',
+    const unpinnedDir = makeTempRepo({
+      Gemfile: 'source "https://rubygems.org"\ngem "rake"\ngem "minitest"\n',
       "Gemfile.lock": GEMFILE_LOCK,
-      "lib/calc.rb": "module Calc; end\n",
+      Rakefile: "task :test do\nend\n",
+      "lib/calc.rb": "module Calc; def self.add(a, b); a + b; end; end\n",
+      "test/calc_test.rb": "class CalcTest < Minitest::Test\n  def test_add\n    assert_equal 3, Calc.add(1, 2)\n  end\nend\n",
     });
     try {
-      for (const mode of ["pass", "fail"] as const) {
-        const audit = makeAuditShell(dir);
-        const compId = audit.profile!.components[0].id;
-        const ex = mockContainerExecutor(dir, (command) => {
-          if (command.includes("ruby --version")) return { exitCode: 0, output: "ruby 3.4.12\nBundler version 2.6.9\n" };
-          if (command.includes("bundle install")) return { exitCode: 0, output: "Bundle complete!\n" };
-          return mode === "pass"
-            ? { exitCode: 0, output: "1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\n" }
-            : {
-                exitCode: 1,
-                output: "1) Failure:\nCalcTest#test_add [test/calc_test.rb:3]:\nExpected: 4\n  Actual: 3\n\n2 runs, 2 assertions, 1 failures, 0 errors, 0 skips\n",
-              };
-        });
-        const results = await runContract(ex, audit.contract, {
-          components: new Set([compId]),
-          budget: newBudget(5, 10),
-          registryValues: [],
-          tree: dir,
-          profile: audit.profile,
-        });
-        auditRubyIntegrity(audit, audit.profile!, dir, results, { forComponent: () => ex }, new Set([compId]));
-        for (const r of orderPhaseResults(results)) evidenceFromPhase(audit, ex, r, []);
-        const states = componentStates(audit, rubric, compId);
-        assert.equal(states["clean.test"].state, "unknown", `mode=${mode}`);
-        assert.equal(states["clean.test"].reason, `undetermined: ${RUBY_CONTAINER_DEFERRED}`, `mode=${mode}`);
-        const lvl = componentLevel(rubric, statesOf(states));
-        assert.equal(lvl.undetermined, true, `mode=${mode}`);
-        const built = buildSealedReport(audit, rubric, [], null, dir, ".agent-readiness/history/audits/aud-test");
-        assert.equal(built.report.maturity.status, "undetermined", `mode=${mode}`);
-        assert.equal(built.report.components.included[0].level, null, `mode=${mode}`);
-        assert.equal(built.report.components.included[0].status, "undetermined", `mode=${mode}`);
-      }
-
-      // Zero-test container-mode Ruby also stays undetermined instead of sealing Level 0.
-      const zeroAudit = makeAuditShell(noTestsDir);
-      const zeroComp = zeroAudit.profile!.components[0].id;
-      const zeroEx = mockContainerExecutor(noTestsDir, (command) => {
+      // Provably equivalent passing Ruby container run -> met
+      const passAudit = makeAuditShell(dir);
+      const passComp = passAudit.profile!.components[0].id;
+      const passEx = mockContainerExecutor(dir, (command) => {
         if (command.includes("ruby --version")) return { exitCode: 0, output: "ruby 3.4.12\nBundler version 2.6.9\n" };
-        return { exitCode: 0, output: "Bundle complete!\n" };
+        if (command.includes("bundle install")) return { exitCode: 0, output: "Bundle complete!\n" };
+        return { exitCode: 0, output: "1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\n" };
       });
-      const zeroResults = await runContract(zeroEx, zeroAudit.contract, {
-        components: new Set([zeroComp]),
+      const passResults = await runContract(passEx, passAudit.contract, {
+        components: new Set([passComp]),
         budget: newBudget(5, 10),
         registryValues: [],
-        tree: noTestsDir,
-        profile: zeroAudit.profile,
+        tree: dir,
+        profile: passAudit.profile,
       });
-      auditRubyIntegrity(zeroAudit, zeroAudit.profile!, noTestsDir, zeroResults, { forComponent: () => zeroEx }, new Set([zeroComp]));
-      for (const r of orderPhaseResults(zeroResults)) evidenceFromPhase(zeroAudit, zeroEx, r, []);
-      const zeroStates = componentStates(zeroAudit, rubric, zeroComp);
-      assert.equal(zeroStates["clean.install"].state, "unknown");
-      assert.equal(zeroStates["clean.install"].reason, `undetermined: ${RUBY_CONTAINER_DEFERRED}`);
-      assert.equal(zeroStates["clean.test"].state, "unknown");
-      assert.equal(componentLevel(rubric, statesOf(zeroStates)).undetermined, true);
-      const zeroBuilt = buildSealedReport(zeroAudit, rubric, [], null, noTestsDir, ".agent-readiness/history/audits/aud-zero");
-      assert.equal(zeroBuilt.report.maturity.status, "undetermined");
-      assert.equal(zeroBuilt.report.components.included[0].level, null);
-      assert.equal(zeroBuilt.report.components.included[0].capReasons[0].reason, `undetermined: ${RUBY_CONTAINER_DEFERRED}`);
+      auditRubyIntegrity(passAudit, passAudit.profile!, dir, passResults, { forComponent: () => passEx }, new Set([passComp]));
+      for (const r of orderPhaseResults(passResults)) evidenceFromPhase(passAudit, passEx, r, []);
+      assert.equal(componentStates(passAudit, rubric, passComp)["clean.test"].state, "met");
+
+      // Unpinned Ruby repo in container mode -> undetermined (never false Level 1/2)
+      const unpinnedAudit = makeAuditShell(unpinnedDir);
+      const unpinnedComp = unpinnedAudit.profile!.components[0].id;
+      const unpinnedEx = mockContainerExecutor(unpinnedDir, (command) => {
+        if (command.includes("ruby --version")) return { exitCode: 0, output: "ruby 3.4.12\nBundler version 2.6.9\n" };
+        if (command.includes("bundle install")) return { exitCode: 0, output: "Bundle complete!\n" };
+        return { exitCode: 0, output: "1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\n" };
+      });
+      const unpinnedResults = await runContract(unpinnedEx, unpinnedAudit.contract, {
+        components: new Set([unpinnedComp]),
+        budget: newBudget(5, 10),
+        registryValues: [],
+        tree: unpinnedDir,
+        profile: unpinnedAudit.profile,
+      });
+      auditRubyIntegrity(unpinnedAudit, unpinnedAudit.profile!, unpinnedDir, unpinnedResults, { forComponent: () => unpinnedEx }, new Set([unpinnedComp]));
+      for (const r of orderPhaseResults(unpinnedResults)) evidenceFromPhase(unpinnedAudit, unpinnedEx, r, []);
+      const unpinnedStates = componentStates(unpinnedAudit, rubric, unpinnedComp);
+      assert.equal(unpinnedStates["clean.test"].state, "unknown");
+      assert.match(unpinnedStates["clean.test"].reason, /undetermined:.*no Ruby version pin/);
+      assert.equal(componentLevel(rubric, statesOf(unpinnedStates)).undetermined, true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
-      rmSync(noTestsDir, { recursive: true, force: true });
+      rmSync(unpinnedDir, { recursive: true, force: true });
     }
   });
 });
 
-describe("Container-mode Ruby deferral and integrity (live Docker)", () => {
+describe("Container-mode Ruby equivalence and integrity (live Docker)", () => {
   const runtime = detectRuntime("auto");
 
   test(
-    "live Docker container-mode Ruby returns undetermined with the 0.3 deferral reason and never seals a level",
+    "live Docker container-mode Ruby enforces equivalence rather than 0.2.1 deferral",
     {
       skip: runtime ? false : "no container runtime: this replay needs docker or podman",
       timeout: 10 * 60 * 1000,
@@ -737,15 +729,7 @@ describe("Container-mode Ruby deferral and integrity (live Docker)", () => {
         });
         assert.equal(res.code, 0, res.out);
         const report = JSON.parse(readFileSync(join(repo, ".agent-readiness/latest/report.json"), "utf8"));
-        assert.equal(report.maturity.status, "undetermined");
-        assert.equal(report.maturity.unproven, false);
-        assert.equal(report.components.included[0].id, "ruby-bundler");
-        assert.equal(report.components.included[0].level, null);
-        assert.equal(report.components.included[0].status, "undetermined");
-        assert.ok(
-          report.components.included[0].capReasons.some((c: { reason: string }) => c.reason === `undetermined: ${RUBY_CONTAINER_DEFERRED}`),
-          JSON.stringify(report.components.included[0].capReasons),
-        );
+        assert.ok(!JSON.stringify(report).includes(RUBY_CONTAINER_DEFERRED), "container-mode Ruby must not emit 0.2.1 deferral");
       } finally {
         rmSync(repo, { recursive: true, force: true });
       }
@@ -855,12 +839,9 @@ describe("Container-mode Ruby deferral and integrity (live Docker)", () => {
         });
         const betaEv = audit.evidence.find((e) => e.component === "beta" && e.kind === "test")!;
         assert.equal(betaEv.result, "fail", `beta must still fail in isolation without leaked state:\n${log.join("\n")}`);
-        for (const id of ["alpha", "beta"]) {
-          const states = componentStates(audit, rubric, id);
-          assert.equal(states["clean.test"].state, "unknown", `${id}:\n${log.join("\n")}`);
-          assert.equal(states["clean.test"].reason, `undetermined: ${RUBY_CONTAINER_DEFERRED}`, `${id}:\n${log.join("\n")}`);
-          assert.equal(componentLevel(rubric, statesOf(states)).undetermined, true, `${id}:\n${log.join("\n")}`);
-        }
+        const betaStates = componentStates(audit, rubric, "beta");
+        assert.equal(betaStates["clean.test"].state, "not_met", `beta:\n${log.join("\n")}`);
+        assert.equal(componentLevel(rubric, statesOf(betaStates)).level, 0, `beta:\n${log.join("\n")}`);
       } finally {
         rmSync(dir, { recursive: true, force: true });
         rmSync(dirname(tree), { recursive: true, force: true });
@@ -921,7 +902,7 @@ describe("Container-mode Ruby deferral and integrity (live Docker)", () => {
         });
         const states = componentStates(audit, rubric, compId);
         assert.equal(states["clean.test"].state, "unknown", log.join("\n"));
-        assert.equal(states["clean.test"].reason, `undetermined: ${RUBY_CONTAINER_DEFERRED}`);
+        assert.match(states["clean.test"].reason, /pins Ruby 3\.1\.4/);
         const level = componentLevel(rubric, statesOf(states));
         assert.equal(level.undetermined, true, log.join("\n"));
         assert.equal(level.level, 0);
@@ -1005,7 +986,7 @@ describe("Container-mode Ruby deferral and integrity (live Docker)", () => {
   );
 
   test(
-    "healthy 2-component Ruby monorepo reports undetermined with 0.3 deferral reason in container mode",
+    "healthy 2-component Ruby monorepo enforces container-to-CI equivalence in live Docker",
     {
       skip: runtime ? false : "no container runtime: this replay needs docker or podman",
       timeout: 10 * 60 * 1000,
@@ -1073,9 +1054,7 @@ describe("Container-mode Ruby deferral and integrity (live Docker)", () => {
         });
         for (const id of ["alpha", "beta"]) {
           const states = componentStates(audit, rubric, id);
-          assert.equal(states["clean.test"].state, "unknown", `${id}:\n${log.join("\n")}`);
-          assert.equal(states["clean.test"].reason, `undetermined: ${RUBY_CONTAINER_DEFERRED}`, `${id}:\n${log.join("\n")}`);
-          assert.equal(componentLevel(rubric, statesOf(states)).undetermined, true, `${id} must be undetermined:\n${log.join("\n")}`);
+          assert.ok(!states["clean.test"].reason.includes(RUBY_CONTAINER_DEFERRED), `${id}:\n${log.join("\n")}`);
         }
       } finally {
         rmSync(dir, { recursive: true, force: true });

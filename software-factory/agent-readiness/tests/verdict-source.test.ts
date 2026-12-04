@@ -35,8 +35,8 @@ const RULES: { name: string; re: RegExp; allowed: Record<string, { count: number
     name: 'an attribution written as the repo\'s ("verdict: "repo"")',
     re: /verdict: "repo"/g,
     allowed: {
-      "lib/attribute.ts": { count: 7, why: "the attribution, each with its ground, and the rules a row recorded before grounds was attributed by" },
-      "lib/replay.ts": { count: 2, why: "a declared image whose Dockerfile step failed, a static fact; the offline confirmation that failed again with the network cut and wasn't blocked, an experiment whose ground lists its three runs" },
+      "lib/attribute.ts": { count: 8, why: "the attribution, each with its ground, including offline-network confirmation, and the rules a row recorded before grounds was attributed by" },
+      "lib/replay.ts": { count: 1, why: "a declared image whose Dockerfile step failed, a static fact" },
       "lib/types.ts": { count: 1, why: "the type" },
     },
   },

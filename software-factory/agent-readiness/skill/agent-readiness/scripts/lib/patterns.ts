@@ -6,8 +6,8 @@
 export const SECRET_ENV_NAME = /(KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|AUTH)/i;
 // A committed `NAME=value` that is a secret (redact.ts): precision first, since it becomes a finding.
 export const SECRET_ASSIGNMENT_NAME = /(API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY)/;
-// A variable a failing command says is missing that is a credential, not a setting (diagnose.ts).
-export const CREDENTIAL_NAME = /(KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL)/;
+// A variable a failing command says is missing that is a credential or connection string, not a setting (diagnose.ts).
+export const CREDENTIAL_NAME = /(KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|DSN|CONNECTION_STRING|(?:^|_)(?:DATABASE|DB|POSTGRES|PG|MYSQL|MONGO(?:DB)?|REDIS)_(?:URL|URI)(?:_|$))/;
 
 // A command that runs sudo, as a word of its own: `sudo apt-get`, `x && sudo y`, `$(sudo z)`.
 export const SUDO = /(^|[\s;&|(`]|\$\()sudo(\s|$)/;

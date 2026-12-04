@@ -322,17 +322,27 @@ describe("S9: a maintainer corrects a wrong discovered command in a committed co
 
 describe("S10: proof on a cloud VM says what it proves, and a missing signal shows", () => {
   const CLOUD_VM: VmDetection = { kind: "cursor_cloud_agent", label: "a Cursor Cloud Agent VM", signals: ["/exec-daemon", "CLOUD_AGENT_INJECTED_SECRET_NAMES"] };
+  const DECLARED_VM: VmDetection = { kind: "declared", label: "a machine the user declared disposable", signals: ['declared by the user ("throwaway VM")'] };
 
-  test("the report and the host-mode finding say the VM was proved as provisioned, and that its secrets were readable", { timeout: 5 * 60 * 1000 }, async () => {
+  test("auto-detected cloud VM runs cleanly without host_mode finding, while a user-declared VM keeps host_mode", { timeout: 5 * 60 * 1000 }, async () => {
     const repo = materialize("healthy-node");
     for (const step of [["init", "--tier", "local-exec"], ["scan"]]) assert.equal(readiness(repo, step).code, 0, step.join(" "));
     const { audit, local, paths: p } = loadDraft(repo);
-    await replay(audit, repo, local.tree, loadRubric(audit.rubric), { runtime: "none", allowHost: true, vm: CLOUD_VM, mutants: false, instructions: false, budgetComponentMinutes: 15, budgetTotalMinutes: 60, log: () => {} });
+    await replay(audit, repo, local.tree, loadRubric(audit.rubric), { runtime: "none", allowHost: false, vm: CLOUD_VM, mutants: false, instructions: false, budgetComponentMinutes: 15, budgetTotalMinutes: 60, log: () => {} });
     saveDraft(p, audit);
     assert.equal(readiness(repo, ["seal"]).code, 0);
     const { audit: sealed, md } = sealedAudit(repo);
     assert.match(md, /fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services/);
-    assert.match(sealed.safety.find((s) => s.kind === "host_mode")!.detail, /and the secrets injected into it\. A pass there proves the VM as provisioned, including its preinstalled tools and running services/);
+    assert.equal(sealed.safety.find((s) => s.kind === "host_mode"), undefined, "auto-detected cloud VM emits no host_mode finding");
+
+    const declaredRepo = materialize("healthy-node");
+    for (const step of [["init", "--tier", "local-exec"], ["scan"]]) assert.equal(readiness(declaredRepo, step).code, 0, step.join(" "));
+    const dDraft = loadDraft(declaredRepo);
+    await replay(dDraft.audit, declaredRepo, dDraft.local.tree, loadRubric(dDraft.audit.rubric), { runtime: "none", allowHost: true, vm: DECLARED_VM, mutants: false, instructions: false, budgetComponentMinutes: 15, budgetTotalMinutes: 60, log: () => {} });
+    saveDraft(dDraft.paths, dDraft.audit);
+    assert.equal(readiness(declaredRepo, ["seal"]).code, 0);
+    const { audit: dSealed } = sealedAudit(declaredRepo);
+    assert.match(dSealed.safety.find((s) => s.kind === "host_mode")!.detail, /and the secrets injected into it\. A pass there proves the VM as provisioned, including its preinstalled tools and running services/);
   });
 
   test("a Linux machine the audit can't classify logs the question; a detected machine, another OS or detection off logs none", () => {

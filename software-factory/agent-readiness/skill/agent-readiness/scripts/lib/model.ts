@@ -257,7 +257,7 @@ function confidenceOf(input: ModelInput, outcome: ReportJson["maturity"]["outcom
   if (sampled.length) medium.push(`${sampled.length} supported ${sampled.length === 1 ? "component was" : "components were"} left out to keep the audit short`);
   if (outcome === "proven" && input.rollup.couldBe !== null) medium.push("a check that decides the next level couldn't run");
   if (outcome === "proven") medium.push(...decidingCommandCaps(input));
-  if (outcome === "proven" && vm && audit.evidence.some((e) => e.where === "disposable_vm" && e.result !== "not_run")) medium.push("Level 1 was proved on a disposable VM as provisioned, with its preinstalled tools, rather than in a clean container from a pinned image");
+  if (outcome === "proven" && vm && vm.id === "declared" && audit.evidence.some((e) => e.where === "disposable_vm" && e.result !== "not_run")) medium.push("Level 1 was proved on a user-declared disposable VM as provisioned, with its preinstalled tools, rather than in a clean container from a pinned image");
   const level = low.length ? "low" : medium.length ? "medium" : "high";
   return { level, reasons: [...low, ...medium].length ? [...low, ...medium] : ["every check that decides the level ran"] };
 }
@@ -317,7 +317,8 @@ function platformBlocked(input: ModelInput): string[] | null {
 // the stack would, which the part 1 support line covers.
 function rerunAdvice(input: ModelInput, causes: string[], verb: "give one" | "prove it"): string | null {
   if (input.audit.tier === "read-only") return `A local-exec audit can ${verb}.`;
-  if (!input.audit.environment.containerRuntime) return `A rerun where Docker is available, such as CI, can ${verb}.`;
+  const trustedVm = input.audit.environment.proofEnv?.kind === "disposable_vm" && input.audit.environment.proofEnv.proves;
+  if (!input.audit.environment.containerRuntime && !trustedVm) return `A rerun where Docker is available, such as CI, can ${verb}.`;
   if (causes.some((c) => NOT_SUPPORTED.test(c))) return null;
   if (causes.some((c) => / couldn't be pulled| can't be pulled| rate limit/.test(c))) return `A rerun where that image can be pulled, or with another image passed with --image, can ${verb}.`;
   if (causes.some((c) => / hit .*network/.test(c))) return `A rerun with open network access can ${verb}.`;
@@ -364,7 +365,8 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
     // Level 1 proved on a VM that couldn't cut the network: no step was blocked, and the offline
     // condition is what waits, so the missing container runtime isn't the reason.
     const networkOn = !readOnly && causes.length === 0 && capReasons(input).some((c) => c.condition === "clean.offline" && c.state === "blocked");
-    const why = readOnly ? "the read-only tier runs no repo code" : networkOn ? NETWORK_NOT_CUT : !input.audit.environment.containerRuntime ? list(causes.some((c) => /container runtime/.test(c)) ? causes : ["this machine has no container runtime", ...causes]) : causes.length ? list(causes) : "a check that decides it couldn't run here";
+    const trustedVm = input.audit.environment.proofEnv?.kind === "disposable_vm" && input.audit.environment.proofEnv.proves;
+    const why = readOnly ? "the read-only tier runs no repo code" : networkOn ? NETWORK_NOT_CUT : !input.audit.environment.containerRuntime && !trustedVm ? list(causes.some((c) => /container runtime/.test(c)) ? causes : ["this machine has no container runtime", ...causes]) : causes.length ? list(causes) : "a check that decides it couldn't run here";
     const rerun = rerunAdvice(input, causes, "prove it");
     const tail = rerun ? ` ${rerun}` : "";
     const other = notMachineCause(input);

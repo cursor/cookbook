@@ -33,6 +33,9 @@ export const INSTRUCTION_RULES: Record<string, string> = {
   "file-exists": "A file the instructions run, such as `node x.js` or `./script.sh`, must exist in the repo.",
   "folder-exists": "A folder the instructions change into, or pass with --directory, must exist in the repo.",
   "install-static": "Install commands are checked statically; the clean replay runs the frozen install instead.",
+  "cli-help-verified": "A mutating, interactive or example-literal local CLI command is verified safely via its script's --help output (confirming the script, subcommand and flags exist) rather than executed verbatim.",
+  "env-gated": "A database migration or env-gated script is verified statically (confirming the package script and its target file exist) rather than executed against a live environment.",
+  "host-write": "A command that writes files or mutates state outside a container isn't replayed on the host.",
   replay: "A command that passes the static checks runs in a copy of the repo and must exit 0.",
   "replay-environment": "A replayed command that fails only because of the machine, such as a missing tool, the network or a credential, isn't counted against the repo.",
   "replay-budget": "No instruction starts once the audit's time budget is spent.",
@@ -583,6 +586,8 @@ function checkRunner(ctx: CheckCtx, dir: string, words: string[]): Check {
   return { ...PASS, rule: "downloads", access: `not replayed: it downloads ${pkg} from the registry, which the replay doesn't provide` };
 }
 
+const ENV_GATED_SCRIPT = /^(?:(?:db|database|prisma|drizzle|knex|typeorm)[:_-])?(?:exec[-_])?migrations?$|^(?:db|database|prisma|drizzle|knex|typeorm|schema)[:_-](?:migrate|exec[-_]migrations?|push|seed|reset|sync|deploy)$/i;
+
 function checkPackageManager(ctx: CheckCtx, dir: string, all: string[]): Check {
   // Folder and workspace flags, with their values, come out first: `pnpm --dir web test` runs web's test.
   const folders: string[] = [];
@@ -642,6 +647,15 @@ function checkPackageManager(ctx: CheckCtx, dir: string, all: string[]): Check {
     const shorthand = sub === script && tool !== "npm" && !PM_COMMANDS.has(sub);
     if (shorthand && args.length > 0) return { ...PASS, rule: "pm-command", skip: `not replayed: no package.json has a "${script}" script, so \`${tool} ${script}\` reads as a ${tool} command this audit doesn't know` };
     return { result: "fail", rule: "script-exists", reason: `no "${script}" script in ${where}` };
+  }
+  if (ENV_GATED_SCRIPT.test(script)) {
+    const body = found.scripts[script];
+    const escaped = script.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (typeof body === "string" && !new RegExp(`\\b${escaped}\\b`).test(body)) {
+      const inner = checkCommand(body, ctx, found.at);
+      if (inner.result !== "pass") return inner;
+    }
+    return { ...PASS, repo: true, rule: "env-gated", access: `verified statically ("${script}" and its target exist); not replayed because database/migration scripts require a configured database environment` };
   }
   return { ...PASS, repo: true };
 }

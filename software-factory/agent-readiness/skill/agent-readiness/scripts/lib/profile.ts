@@ -11,6 +11,7 @@ import { MAX_FILES, containedPath, exists, listFilesScoped, ownSkillPath, readJs
 import { OUTPUT_SEGMENT, SKIP_SEGMENT, inventory, namesByDir, pythonManifest, skipSegment } from "./discover/inventory.ts";
 import { assignShares, changeCounts, shareUnder } from "./discover/ownership.ts";
 import type { ChangeCounts } from "./discover/ownership.ts";
+import { isCiFile } from "./plan/ci.ts";
 import { ownTestFiles } from "./plan/test-files.ts";
 
 export { pyproject, readPackageJson, uvWorkspaceMembers, yarnBerry };
@@ -776,8 +777,6 @@ export function instructionFiles(files: string[]): string[] {
 // Bun's lockfiles, supported after the rubrics' lists were written. A frozen install has to reproduce
 // them too; the rubric's list still decides which commits count toward shares.
 const LATER_LOCKFILES = ecosystemOf("bun")!.lockfiles;
-
-const isCiFile = (f: string) => /^\.github\/workflows\/.+\.ya?ml$/.test(f) || f === ".gitlab-ci.yml" || f === ".circleci/config.yml" || f.startsWith(".buildkite/");
 
 const RUNNER_DEPS = /^(vitest|jest|mocha|jasmine|ava|tap|uvu|karma|@playwright\/test|cypress|pytest|nose2?|tox|nox|rspec|minitest|phpunit\/phpunit|pestphp\/pest)$/;
 

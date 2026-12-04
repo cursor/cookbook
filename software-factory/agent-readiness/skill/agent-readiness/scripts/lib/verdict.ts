@@ -69,6 +69,7 @@ function placeFailure(rubric: Rubric, ev: Evidence, check: string): Judgement {
 export function judge(ev: Evidence, rubric: Rubric, check = ev.checkId): Judgement {
   const blocked = blockedBy(ev);
   if (blocked) return { verdict: "blocked", reason: ev.where === "container" ? `${blocked}, a limit of the audit's environment rather than a repo defect` : `${blocked}, an environment limit rather than a repo defect; Level 1 needs a clean container` };
+  if (ev.result === "blocked") return { verdict: "blocked", reason: ev.summary };
   if (ev.result === "not_run") return { verdict: "not_run", reason: ev.summary };
   if (ev.result === "pass") {
     const repoWideExclusion = ev.component === "*" && ev.summary.includes("; every failure is in ");
