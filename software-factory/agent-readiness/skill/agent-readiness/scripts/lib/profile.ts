@@ -5,10 +5,12 @@ import { NODE_LOCKFILES, readPackageJson, yarnBerry, yarnPath, yarnPinned } from
 import { PY_LOCKFILES, UV_WORKSPACE, pyproject, uvWorkspaceMembers } from "./languages/python.ts";
 import type { Rubric } from "./rubric.ts";
 import { STACKS, notSupportedReason, stack, supported } from "./support.ts";
-import type { Component, Language, PackageManager, Profile, Unit } from "./types.ts";
+import type { Component, ContractCommand, Language, PackageManager, Profile, SettleBy, Unit } from "./types.ts";
 import { capCutReason } from "./scope.ts";
 import { MAX_FILES, containedPath, exists, listFilesScoped, ownSkillPath, readJson, readText, workspaceDirs } from "./util.ts";
-import { OUTPUT_SEGMENT, SKIP_SEGMENT, inventory, namesByDir, pythonManifest, skipSegment } from "./discover/inventory.ts";
+import { OUTPUT_SEGMENT, SKIP_SEGMENT, componentFiles, inventory, namesByDir, pythonManifest, skipSegment, structuralArtifacts } from "./discover/inventory.ts";
+import { componentPolicy } from "./policy.ts";
+import type { Archetype, LoadedPolicy } from "./policy.ts";
 import { assignShares, changeCounts, shareUnder } from "./discover/ownership.ts";
 import type { ChangeCounts } from "./discover/ownership.ts";
 import { isCiFile } from "./plan/ci.ts";
@@ -865,4 +867,435 @@ export function buildProfile(repo: string, tree: string, rubric: Rubric, commit 
     historyDays: rubric.components.historyDays,
     totalChanges,
   };
+}
+
+export type ComponentArchetype = Archetype;
+export type ClassifiedArchetype = Archetype | "undetermined";
+export type ServiceExemption = "library_component";
+
+export interface ArchetypeClassification {
+  component: string;
+  path: string;
+  archetype: ClassifiedArchetype;
+  source: "policy" | "structural";
+  exempt: ServiceExemption | null;
+  requiresServiceGates: boolean | null;
+  signals: string[];
+  backingStores: string[];
+  externalApis: string[];
+  settleBy: SettleBy | null;
+}
+
+const NODE_SERVICE_DEPS = new Set([
+  "express",
+  "fastify",
+  "koa",
+  "hono",
+  "@nestjs/core",
+  "@hapi/hapi",
+  "hapi",
+  "restify",
+  "@grpc/grpc-js",
+  "apollo-server",
+  "@apollo/server",
+  "graphql-yoga",
+  "@trpc/server",
+  "bullmq",
+  "agenda",
+  "@temporalio/worker",
+  "socket.io",
+]);
+
+const NODE_APP_DEPS = new Set([
+  "next",
+  "nuxt",
+  "@remix-run/react",
+  "@sveltejs/kit",
+  "astro",
+  "gatsby",
+  "electron",
+  "react-native",
+  "expo",
+  "@angular/core",
+]);
+
+const NODE_DEV_APP_DEPS = new Set(["vite", "react-dom", "vue", "svelte", "next", "nuxt", "astro", "@sveltejs/kit", "storybook", "@storybook/react"]);
+const NODE_CLI_DEPS = new Set(["commander", "yargs", "oclif", "@oclif/core", "cac", "citty", "meow", "clipanion", "ink", "inquirer", "@clack/prompts"]);
+
+const PY_SERVICE_DEPS = /\b(fastapi|flask|starlette|tornado|aiohttp|sanic|litestar|falcon|celery|dramatiq|grpcio|uvicorn|gunicorn|hypercorn)\b/i;
+const PY_APP_DEPS = /\b(django|streamlit|gradio|dash|panel)\b/i;
+const GO_SERVICE_DEPS = /\b(github\.com\/gin-gonic\/gin|github\.com\/labstack\/echo|github\.com\/gofiber\/fiber|github\.com\/go-chi\/chi|github\.com\/gorilla\/mux|google\.golang\.org\/grpc)\b/;
+const GO_CLI_DEPS = /\b(github\.com\/spf13\/cobra|github\.com\/urfave\/cli)\b/;
+const RUST_SERVICE_DEPS = /^\s*(axum|actix-web|rocket|warp|tonic|poem|salvo)\s*=/m;
+const RUST_CLI_DEPS = /^\s*(clap|structopt|argh|bpaf)\s*=/m;
+const JVM_SERVICE_DEPS = /\b(spring-boot-starter-web|spring-boot-starter-webflux|spring-boot-starter-graphql|io\.quarkus|io\.micronaut|ktor-server|dropwizard-core)\b/;
+const DOTNET_SERVICE_DEPS = /\b(Microsoft\.NET\.Sdk\.Web|Microsoft\.AspNetCore|Grpc\.AspNetCore)\b/;
+const PHP_SERVICE_DEPS = /\b(laravel\/framework|symfony\/framework-bundle|slim\/slim|cakephp\/cakephp)\b/;
+const RUBY_SERVICE_DEPS = /\b(rails|sinatra|hanami|grape|sidekiq|puma)\b/;
+
+const BACKING_STORE_PATTERNS: { store: string; re: RegExp }[] = [
+  { store: "postgres", re: /\b(pg|postgres|postgresql|psycopg2?|asyncpg|@prisma\/client|pgx|lib\/pq|npgsql|org\.postgresql|spring-boot-starter-data-jpa|typeorm|sequelize|drizzle-orm|knex|sqlalchemy|sqlx|diesel)\b/i },
+  { store: "mysql", re: /\b(mysql2?|mariadb|pymysql|go-sql-driver\/mysql|mysql-connector)\b/i },
+  { store: "mongodb", re: /\b(mongodb|mongoose|pymongo|motor|mongo-driver|spring-boot-starter-data-mongodb)\b/i },
+  { store: "redis", re: /\b(ioredis|redis|@upstash\/redis|go-redis|lettuce-core|jedis|stackexchange\.redis)\b/i },
+  { store: "kafka", re: /\b(kafkajs|confluent-kafka|redpanda|segmentio\/kafka-go|rdkafka|spring-kafka|aiokafka)\b/i },
+  { store: "minio", re: /\b(minio|@aws-sdk\/client-s3|boto3|aws-sdk-go.*\/s3)\b/i },
+  { store: "rabbitmq", re: /\b(amqplib|pika|rabbitmq|amqp091-go|spring-boot-starter-amqp)\b/i },
+  { store: "elasticsearch", re: /\b(@elastic\/elasticsearch|elasticsearch|opensearch)\b/i },
+  { store: "mailpit", re: /\b(mailpit|nodemailer|smtp)\b/i },
+];
+
+// Specific external vendor SDKs (never generic HTTP clients like fetch, axios, requests, net/http).
+const EXTERNAL_VENDOR_SDKS: { vendor: string; re: RegExp }[] = [
+  { vendor: "stripe", re: /\b(stripe|stripe-go|stripe-java|Stripe\.net)\b/i },
+  { vendor: "plaid", re: /\b(plaid|plaid-python|plaid-go)\b/i },
+  { vendor: "twilio", re: /\b(twilio|twilio-go)\b/i },
+  { vendor: "sendgrid", re: /\b(@sendgrid\/mail|sendgrid)\b/i },
+  { vendor: "auth0", re: /\b(auth0|@auth0\/|express-oauth2-jwt-bearer)\b/i },
+  { vendor: "okta", re: /\b(@okta\/|okta-sdk)\b/i },
+  { vendor: "openai", re: /\b(openai|@openai\/)\b/i },
+  { vendor: "anthropic", re: /\b(@anthropic-ai\/sdk|anthropic)\b/i },
+  { vendor: "slack", re: /\b(@slack\/web-api|slack_sdk|slack-go)\b/i },
+  { vendor: "github", re: /\b(@octokit\/|pygithub|go-github)\b/i },
+  { vendor: "braintree", re: /\bbraintree\b/i },
+  { vendor: "adyen", re: /\b@adyen\/api-library|adyen\b/i },
+];
+
+function manifestBlobFor(tree: string, comp: Component, files: string[]): { runtimeText: string; allText: string; pkg: (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null } {
+  const dir = comp.path === "." ? tree : join(tree, comp.path);
+  const pkg = readPackageJson(dir) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null;
+  if (pkg) {
+    const runtimeDeps = Object.keys((pkg.dependencies as Record<string, string> | undefined) ?? {}).join("\n");
+    const devDeps = Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {}).join("\n");
+    const peerDeps = Object.keys((pkg.peerDependencies as Record<string, string> | undefined) ?? {}).join("\n");
+    return { runtimeText: runtimeDeps, allText: `${runtimeDeps}\n${devDeps}\n${peerDeps}`, pkg };
+  }
+  const candidates: string[] = [];
+  if (comp.manifest && exists(join(tree, comp.manifest))) candidates.push(comp.manifest);
+  for (const name of ["pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts", "composer.json", "Gemfile"]) {
+    const rel = comp.path === "." ? name : `${comp.path}/${name}`;
+    if (!candidates.includes(rel) && exists(join(tree, rel))) candidates.push(rel);
+  }
+  // Include .csproj files under the component for .NET solutions.
+  for (const f of files) {
+    if ((comp.path === "." || f.startsWith(`${comp.path}/`)) && /\.(?:cs|fs|vb)proj$/.test(f) && !candidates.includes(f)) {
+      candidates.push(f);
+    }
+  }
+  const chunks = candidates.slice(0, 12).map((rel) => readText(join(tree, rel)));
+  const allText = chunks.join("\n");
+  // For pyproject.toml, separate [project.dependencies] from optional/dev dependencies when present.
+  let runtimeText = allText;
+  if (comp.language === "py" && /\[project\]/m.test(allText)) {
+    const stripped = allText
+      .replace(/^\[project\.optional-dependencies\][\s\S]*?(?=^\[|(?![\s\S]))/gm, "")
+      .replace(/^\[dependency-groups\][\s\S]*?(?=^\[|(?![\s\S]))/gm, "")
+      .replace(/^\[tool\.poetry\.group\.dev\.dependencies\][\s\S]*?(?=^\[|(?![\s\S]))/gm, "");
+    runtimeText = stripped;
+  }
+  return { runtimeText, allText, pkg: null };
+}
+
+export function detectBackingStores(tree: string, comp: Component, files: string[], policy: LoadedPolicy | null = null): string[] {
+  const found = new Set<string>();
+  const resolved = componentPolicy(policy, comp.id);
+  for (const s of resolved.backingStores) found.add(s);
+  const { runtimeText } = manifestBlobFor(tree, comp, files);
+  for (const p of BACKING_STORE_PATTERNS) {
+    if (p.re.test(runtimeText)) found.add(p.store);
+  }
+  const artifacts = structuralArtifacts(files, comp.path);
+  for (const cf of artifacts.composeFiles) {
+    const text = readText(join(tree, cf));
+    for (const p of BACKING_STORE_PATTERNS) {
+      if (p.re.test(text)) found.add(p.store);
+    }
+  }
+  return [...found].sort();
+}
+
+export function detectExternalApis(tree: string, comp: Component, files: string[], policy: LoadedPolicy | null = null): string[] {
+  const found = new Set<string>();
+  const resolved = componentPolicy(policy, comp.id);
+  if (resolved.externalApis === "none") return [];
+  const { runtimeText } = manifestBlobFor(tree, comp, files);
+  for (const v of EXTERNAL_VENDOR_SDKS) {
+    if (v.re.test(runtimeText)) found.add(v.vendor);
+  }
+  return [...found].sort();
+}
+
+function makeSettleHint(compId: string, reason: string): SettleBy {
+  return {
+    kind: "fix_map",
+    text: `${reason}. Set components.${compId}.archetype to "library", "cli", "service", or "app" in .agent-readiness/policy.json to settle it.`,
+  };
+}
+
+export function classifyComponentArchetype(
+  tree: string,
+  comp: Component,
+  files: string[],
+  contract: ContractCommand[] = [],
+  policy: LoadedPolicy | null = null,
+  otherComponentDirs: string[] = [],
+): ArchetypeClassification {
+  const resolved = componentPolicy(policy, comp.id);
+  const backingStores = detectBackingStores(tree, comp, files, policy);
+  const externalApis = detectExternalApis(tree, comp, files, policy);
+
+  if (resolved.archetype) {
+    const archetype = resolved.archetype;
+    return {
+      component: comp.id,
+      path: comp.path,
+      archetype,
+      source: "policy",
+      exempt: archetype === "library" ? "library_component" : null,
+      requiresServiceGates: archetype === "service" || archetype === "app",
+      signals: [`policy override (${archetype}) in .agent-readiness/policy.json`],
+      backingStores,
+      externalApis,
+      settleBy: null,
+    };
+  }
+
+  const artifacts = structuralArtifacts(files, comp.path, otherComponentDirs);
+  const ownedFiles = componentFiles(files, comp.path, otherComponentDirs);
+  const { runtimeText, allText, pkg } = manifestBlobFor(tree, comp, ownedFiles);
+
+  const serviceSignals: string[] = [];
+  const appSignals: string[] = [];
+  const cliSignals: string[] = [];
+  const librarySignals: string[] = [];
+  const ambiguousDevSignals: string[] = [];
+
+  if (resolved.servicesFile) serviceSignals.push(`policy servicesFile (${resolved.servicesFile})`);
+  if (resolved.readinessProbe) serviceSignals.push("policy readinessProbe");
+  if (resolved.backingStores.length > 0) serviceSignals.push(`policy backingStores (${resolved.backingStores.join(", ")})`);
+  if (artifacts.migrations.length > 0) serviceSignals.push(`database migrations (${artifacts.migrations[0]})`);
+  if (artifacts.composeFiles.length > 0) serviceSignals.push(`compose file (${artifacts.composeFiles[0]})`);
+  if (artifacts.apiSpecs.length > 0) serviceSignals.push(`API spec (${artifacts.apiSpecs[0]})`);
+  if (artifacts.dockerfiles.some((df) => /^\s*(?:EXPOSE|CMD|ENTRYPOINT)\b/m.test(readText(join(tree, df))))) {
+    serviceSignals.push(`runnable Dockerfile (${artifacts.dockerfiles[0]})`);
+  }
+  if (contract.some((c) => c.component === comp.id && c.kind === "start")) {
+    serviceSignals.push("contract start command");
+  }
+
+  if (pkg) {
+    const runtimeDeps = Object.keys((pkg.dependencies as Record<string, string> | undefined) ?? {});
+    const devDeps = Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {});
+    const peerDeps = Object.keys((pkg.peerDependencies as Record<string, string> | undefined) ?? {});
+    const scripts = (pkg.scripts as Record<string, string> | undefined) ?? {};
+
+    const svcDep = runtimeDeps.find((d) => NODE_SERVICE_DEPS.has(d));
+    if (svcDep) serviceSignals.push(`runtime server dependency (${svcDep})`);
+    const appDep = runtimeDeps.find((d) => NODE_APP_DEPS.has(d));
+    if (appDep) appSignals.push(`runtime app dependency (${appDep})`);
+    if (runtimeDeps.includes("react-dom") && !pkg.exports && !pkg.main && !peerDeps.length) {
+      appSignals.push("runtime react-dom dependency");
+    }
+    if (artifacts.appConfigs.length > 0) appSignals.push(`app config (${artifacts.appConfigs[0]})`);
+
+    const hasBin = Boolean(pkg.bin && (typeof pkg.bin === "string" || Object.keys(pkg.bin as Record<string, string>).length > 0));
+    if (hasBin) cliSignals.push("package.json bin entry");
+    const cliDep = runtimeDeps.find((d) => NODE_CLI_DEPS.has(d));
+    if (cliDep && (hasBin || !svcDep)) cliSignals.push(`CLI dependency (${cliDep})`);
+
+    const hasLibraryPackaging = Boolean(pkg.exports || pkg.main || pkg.module || pkg.types || pkg.typings || peerDeps.length > 0);
+    if (hasLibraryPackaging && !hasBin) {
+      const fields: string[] = (["exports", "main", "module", "types", "typings"] as const).filter((k) => Boolean(pkg[k]));
+      if (peerDeps.length > 0) fields.push("peerDependencies");
+      librarySignals.push(`library packaging (${fields.slice(0, 3).join(", ")})`);
+    }
+    const devScript = ["start", "serve", "dev", "preview"].find((s) => Boolean(scripts[s]));
+    const devFramework = devDeps.find((d) => NODE_DEV_APP_DEPS.has(d));
+    if (scripts.start && !hasLibraryPackaging && !hasBin) {
+      serviceSignals.push("package.json start script");
+    } else if (devScript && devFramework && !hasLibraryPackaging && !svcDep && !appDep && !hasBin) {
+      ambiguousDevSignals.push(`\`${devScript}\` script with devDependency ${devFramework} and no library packaging or runtime server dependency`);
+    }
+  } else if (comp.language === "py") {
+    const svcHit = runtimeText.match(PY_SERVICE_DEPS)?.[1];
+    if (svcHit) serviceSignals.push(`Python server dependency (${svcHit})`);
+    const appHit = runtimeText.match(PY_APP_DEPS)?.[1];
+    if (appHit) appSignals.push(`Python app framework (${appHit})`);
+    if (artifacts.appConfigs.some((f) => /(^|\/)manage\.py$/.test(f))) appSignals.push("Django manage.py");
+    if (/^\[project\.scripts\]|^\[tool\.poetry\.scripts\]|console_scripts/m.test(allText)) {
+      cliSignals.push("Python console_scripts entry point");
+    }
+    if (/^\[build-system\]/m.test(allText) && !svcHit && !appHit && !cliSignals.length) {
+      librarySignals.push("Python package [build-system]");
+    }
+  } else if (comp.language === "go") {
+    const svcHit = runtimeText.match(GO_SERVICE_DEPS)?.[1];
+    if (svcHit) serviceSignals.push(`Go server dependency (${svcHit})`);
+    const hasHttpListen = ownedFiles
+      .filter((f) => f.endsWith(".go") && !f.endsWith("_test.go"))
+      .slice(0, 20)
+      .some((f) => /\bhttp\.ListenAndServe(?:TLS)?\b|\bgrpc\.NewServer\b/.test(readText(join(tree, f))));
+    if (hasHttpListen) serviceSignals.push("Go HTTP/gRPC server listener");
+    const hasMain = artifacts.entryPoints.some((f) => f.endsWith("main.go")) || ownedFiles.some((f) => f.endsWith(".go") && !f.endsWith("_test.go") && /^package\s+main\b/m.test(readText(join(tree, f))));
+    const cliHit = runtimeText.match(GO_CLI_DEPS)?.[1];
+    if (cliHit) cliSignals.push(`Go CLI dependency (${cliHit})`);
+    if (hasMain && serviceSignals.length === 0) cliSignals.push("Go main package entry point");
+    if (!hasMain && serviceSignals.length === 0) librarySignals.push("Go library module (no package main)");
+  } else if (comp.language === "rust") {
+    const svcHit = allText.match(RUST_SERVICE_DEPS)?.[1];
+    if (svcHit) serviceSignals.push(`Rust server crate (${svcHit})`);
+    const hasMainRs = artifacts.entryPoints.some((f) => f.endsWith("src/main.rs")) || /^\[\[bin\]\]/m.test(allText);
+    const hasLibRs = artifacts.entryPoints.some((f) => f.endsWith("src/lib.rs")) || /^\[lib\]/m.test(allText);
+    const cliHit = allText.match(RUST_CLI_DEPS)?.[1];
+    if (cliHit) cliSignals.push(`Rust CLI crate (${cliHit})`);
+    if (hasMainRs && serviceSignals.length === 0) cliSignals.push("Rust binary entry point (src/main.rs or [[bin]])");
+    if (hasLibRs && !hasMainRs && serviceSignals.length === 0) librarySignals.push("Rust library crate (src/lib.rs)");
+  } else if (comp.language === "java" || comp.language === "kotlin") {
+    const svcHit = allText.match(JVM_SERVICE_DEPS)?.[1];
+    if (svcHit) serviceSignals.push(`JVM server dependency (${svcHit})`);
+    if (/java-library|maven-publish|<packaging>\s*jar\s*<\/packaging>/i.test(allText) || (serviceSignals.length === 0 && !/application/.test(allText))) {
+      librarySignals.push("JVM library artifact");
+    }
+  } else if (comp.language === "csharp") {
+    const svcHit = allText.match(DOTNET_SERVICE_DEPS)?.[1];
+    if (svcHit) serviceSignals.push(`.NET web/service SDK (${svcHit})`);
+    const isExe = /<OutputType>\s*Exe\s*<\/OutputType>|<PackAsTool>\s*true\s*<\/PackAsTool>/i.test(allText);
+    if (isExe && serviceSignals.length === 0) cliSignals.push(".NET executable/tool project");
+    if (!isExe && serviceSignals.length === 0) librarySignals.push(".NET class library project");
+  } else if (comp.language === "php") {
+    const svcHit = allText.match(PHP_SERVICE_DEPS)?.[1];
+    if (svcHit) serviceSignals.push(`PHP web framework (${svcHit})`);
+    if (artifacts.appConfigs.some((f) => /(^|\/)(?:artisan|bin\/console)$/.test(f))) appSignals.push("PHP application entry");
+    if (/"type"\s*:\s*"library"/.test(allText) && serviceSignals.length === 0 && appSignals.length === 0) librarySignals.push('composer.json type "library"');
+  } else if (comp.language === "ruby") {
+    const svcHit = allText.match(RUBY_SERVICE_DEPS)?.[1];
+    if (svcHit) serviceSignals.push(`Ruby web framework (${svcHit})`);
+    if (artifacts.appConfigs.some((f) => f.endsWith("config/application.rb"))) appSignals.push("Rails config/application.rb");
+    if (ownedFiles.some((f) => f.endsWith(".gemspec")) && serviceSignals.length === 0 && appSignals.length === 0) librarySignals.push("Ruby gemspec library");
+  }
+
+  const hasRuntimeService = serviceSignals.length > 0;
+  const hasRuntimeApp = appSignals.length > 0;
+  const hasCli = cliSignals.length > 0;
+  const hasLib = librarySignals.length > 0;
+
+  // Conflicting library packaging + runtime service/app signals -> genuinely ambiguous.
+  if (hasLib && (hasRuntimeService || hasRuntimeApp)) {
+    const combined = [...librarySignals, ...serviceSignals, ...appSignals];
+    return {
+      component: comp.id,
+      path: comp.path,
+      archetype: "undetermined",
+      source: "structural",
+      exempt: null,
+      requiresServiceGates: null,
+      signals: combined,
+      backingStores,
+      externalApis,
+      settleBy: makeSettleHint(comp.id, `Conflicting archetype signals (${librarySignals[0]} vs ${(serviceSignals[0] ?? appSignals[0])})`),
+    };
+  }
+
+  // Ambiguous dev-script + devDependency web framework with no library metadata or runtime server.
+  if (ambiguousDevSignals.length > 0 && !hasRuntimeService && !hasRuntimeApp && !hasLib && !hasCli) {
+    return {
+      component: comp.id,
+      path: comp.path,
+      archetype: "undetermined",
+      source: "structural",
+      exempt: null,
+      requiresServiceGates: null,
+      signals: ambiguousDevSignals,
+      backingStores,
+      externalApis,
+      settleBy: makeSettleHint(comp.id, `Ambiguous archetype: ${ambiguousDevSignals[0]}`),
+    };
+  }
+
+  if (hasRuntimeApp && !hasRuntimeService) {
+    return {
+      component: comp.id,
+      path: comp.path,
+      archetype: "app",
+      source: "structural",
+      exempt: null,
+      requiresServiceGates: true,
+      signals: appSignals,
+      backingStores,
+      externalApis,
+      settleBy: null,
+    };
+  }
+  if (hasRuntimeService) {
+    const archetype: Archetype = hasRuntimeApp && artifacts.appConfigs.length > 0 ? "app" : "service";
+    return {
+      component: comp.id,
+      path: comp.path,
+      archetype,
+      source: "structural",
+      exempt: null,
+      requiresServiceGates: true,
+      signals: [...serviceSignals, ...appSignals],
+      backingStores,
+      externalApis,
+      settleBy: null,
+    };
+  }
+  if (hasCli) {
+    return {
+      component: comp.id,
+      path: comp.path,
+      archetype: "cli",
+      source: "structural",
+      exempt: null,
+      requiresServiceGates: false,
+      signals: cliSignals,
+      backingStores,
+      externalApis,
+      settleBy: null,
+    };
+  }
+  if (hasLib) {
+    return {
+      component: comp.id,
+      path: comp.path,
+      archetype: "library",
+      source: "structural",
+      exempt: "library_component",
+      requiresServiceGates: false,
+      signals: librarySignals,
+      backingStores,
+      externalApis,
+      settleBy: null,
+    };
+  }
+
+  // Fallback for a plain source package with no runtime server, app config, CLI entry, or dev ambiguity.
+  return {
+    component: comp.id,
+    path: comp.path,
+    archetype: "library",
+    source: "structural",
+    exempt: "library_component",
+    requiresServiceGates: false,
+    signals: ["no server, app, or CLI entry points detected"],
+    backingStores,
+    externalApis,
+    settleBy: null,
+  };
+}
+
+export function classifyProfileArchetypes(
+  tree: string,
+  profile: Profile,
+  files: string[],
+  contract: ContractCommand[] = [],
+  policy: LoadedPolicy | null = null,
+): Record<string, ArchetypeClassification> {
+  const dirs = profile.components.map((c) => c.path);
+  const out: Record<string, ArchetypeClassification> = {};
+  for (const c of profile.components) {
+    out[c.id] = classifyComponentArchetype(tree, c, files, contract, policy, dirs);
+  }
+  return out;
 }

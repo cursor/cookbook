@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { verifySkills } from "./assets.ts";
-import { readPackageJson } from "./profile.ts";
+import type { LoadedPolicy } from "./policy.ts";
+import { classifyProfileArchetypes, readPackageJson } from "./profile.ts";
 import type { ContractCommand, Profile, Signal } from "./types.ts";
 import { listFiles, ownSkillPath, readText, wordCount } from "./util.ts";
 
@@ -145,6 +146,24 @@ function appSurface(tree: string, files: string[], c: Profile["components"][numb
   return null;
 }
 
+const DRIVE_STUB_BODY = /^(?:no app-driving|this repository has no standalone runtime app surface)/i;
+
+// Returns true when a verify skill's `## Drive` section contains concrete steps or commands rather
+// than a generated stub placeholder.
+export function hasConcreteDriveSection(markdown: string): boolean {
+  const lines = markdown.split("\n");
+  const start = lines.findIndex((l) => /^#+\s*Drive\b/.test(l));
+  if (start < 0) return false;
+  const bodyLines: string[] = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^#{1,6}\s+/.test(lines[i])) break;
+    bodyLines.push(lines[i]);
+  }
+  const body = bodyLines.join("\n").trim();
+  if (!body || DRIVE_STUB_BODY.test(body)) return false;
+  return /```|^\s*(?:[-*+]|\d+[.)])\s+\S|https?:\/\/|localhost|127\.0\.0\.1|\b(?:curl|playwright|cypress|smoke)\b/im.test(body) || body.length >= 20;
+}
+
 // Each driver found, and where: a file under a component applies to it, one outside every
 // component (a root config, a repo-level verify skill) to all of them.
 function drivers(tree: string, files: string[], profile: Profile): { path: string; what: string }[] {
@@ -154,7 +173,8 @@ function drivers(tree: string, files: string[], profile: Profile): { path: strin
     if (hit) out.push({ path: f, what: hit.what });
   }
   for (const v of verifySkills(files)) {
-    const drives = v.features > 0 || /^#+\s*Drive\b/m.test(readText(join(tree, v.path)));
+    const text = readText(join(tree, v.path));
+    const drives = v.features > 0 || hasConcreteDriveSection(text);
     if (drives) out.push({ path: v.path, what: v.features ? `a verify skill with a feature map of ${v.features} ${v.features === 1 ? "feature" : "features"}` : "a verify skill with a Drive section" });
   }
   for (const m of profile.manifests.filter((x) => /(^|\/)package\.json$/.test(x))) {
@@ -199,4 +219,63 @@ export function staticSignals(tree: string, profile: Profile, contract: Contract
     ? { id: "agents_md_length", label: "AGENTS.md length", found: words <= LONG_AGENTS_MD, detail: `${words} words${words > LONG_AGENTS_MD ? `, over ${LONG_AGENTS_MD}; agents load all of it on every task` : ""}` }
     : { id: "agents_md_length", label: "AGENTS.md length", found: null, detail: "no AGENTS.md at the root" };
   return [ci, targetedSignal(profile, contract), envSignal(tree, files), isolationSignal(tree, files, profile), length, driveSignal(tree, files, profile, contract)];
+}
+
+export interface DriveAppScore {
+  signal: Signal;
+  score: number | null;
+  applicableApps: string[];
+  drivenApps: string[];
+  undriven: { id: string; surface: string }[];
+  exemptLibraries: string[];
+  drivers: { path: string; what: string }[];
+}
+
+// Scores the Drive-the-app signal using archetype classification (exempting pure libraries) and
+// verifying that every runnable service/app component has a concrete scripted driver or verify
+// skill Drive section.
+export function scoreDriveApp(
+  tree: string,
+  profile: Profile,
+  contract: ContractCommand[],
+  policy: LoadedPolicy | null = null,
+  providedFiles?: string[],
+): DriveAppScore {
+  const files = (providedFiles ?? listFiles(tree, { includeHidden: true })).filter((f) => !ownSkillPath(f));
+  const signal = driveSignal(tree, files, profile, contract);
+  const archetypes = classifyProfileArchetypes(tree, profile, files, contract, policy);
+  const comps = profile.components.filter((c) => c.assessed);
+  const found = drivers(tree, files, profile);
+  const owner = (path: string) => comps.filter((c) => c.path !== "." && within(c, path)).sort((a, b) => b.path.length - a.path.length)[0];
+  const isDriven = (c: (typeof comps)[number]) => found.some((d) => within(c, d.path) || !owner(d.path));
+
+  const exemptLibraries: string[] = [];
+  const applicableApps: string[] = [];
+  const drivenApps: string[] = [];
+  const undriven: { id: string; surface: string }[] = [];
+
+  for (const c of comps) {
+    const cls = archetypes[c.id];
+    if (cls?.exempt === "library_component") {
+      exemptLibraries.push(c.id);
+      continue;
+    }
+    const surface = appSurface(tree, files, c, contract);
+    const runnable = cls?.archetype === "service" || cls?.archetype === "app" || surface !== null;
+    if (!runnable) continue;
+    applicableApps.push(c.id);
+    if (isDriven(c)) drivenApps.push(c.id);
+    else undriven.push({ id: c.id, surface: surface ?? cls?.signals[0] ?? cls?.archetype ?? "app" });
+  }
+
+  const score = applicableApps.length === 0 ? null : drivenApps.length / applicableApps.length;
+  return {
+    signal,
+    score,
+    applicableApps,
+    drivenApps,
+    undriven,
+    exemptLibraries,
+    drivers: found,
+  };
 }

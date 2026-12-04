@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 import { OOM_MARK } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
 import { CONTROL_COMMENT, atLook, chooseSites, faultEstimate, faultId, keepPlanting, scopedCommand, testsReaching, withControlComment } from "../skill/agent-readiness/scripts/lib/mutate.ts";
 import type { EstimateRule } from "../skill/agent-readiness/scripts/lib/mutate.ts";
-import { charge, newBudget, plantFaults } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import { charge, countTestsDetailed, newBudget, plantFaults, validateOfflineSkips } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { Executor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
@@ -476,5 +476,30 @@ describe("kill-rate calibration rerun under the estimate", () => {
     assert.ok(estimateStable > killRateStable, `${estimateStable} vs ${killRateStable} of ${table.length}`);
     const fails = (vs: string[]) => vs.filter((v) => v === "weak" || v === "fail").length;
     assert.ok(table.reduce((s, r) => s + fails(r.verdicts), 0) <= table.reduce((s, r) => s + fails(r.killRate), 0));
+  });
+});
+
+describe("bounded sandboxSkipTags and detailed skipped-test counting in replay", () => {
+  test("countTestsDetailed reads skipped counts and validateOfflineSkips enforces policy.json bounds", () => {
+    const repo = gitRepo({
+      ".agent-readiness/policy.json": JSON.stringify({
+        schema: "agent-readiness/policy@1",
+        sandboxSkipTags: ["external_sandbox"],
+        maxSkippedOffline: 1,
+      }),
+      "app/package.json": JSON.stringify({ name: "app" }),
+      "app/test/api.test.js": "// @Tag('external_sandbox')\n",
+    });
+    const audit = faultAudit(repo, "2026-12-beta");
+    const counts = countTestsDetailed(audit.profile, "app", "# tests 6\n# pass 5\n# fail 0\n# skipped 1\n");
+    assert.deepEqual(counts, { passed: 5, failed: 0, skipped: 1, total: 6 });
+
+    const allowed = validateOfflineSkips(repo, audit.profile, "app", "# tests 6\n# pass 5\n# fail 0\n# skipped 1\n", ["app/test/api.test.js"]);
+    assert.equal(allowed.ok, true);
+    assert.deepEqual(allowed.matchedTags, ["external_sandbox"]);
+
+    const overCap = validateOfflineSkips(repo, audit.profile, "app", "# tests 7\n# pass 5\n# fail 0\n# skipped 2\n", ["app/test/api.test.js"]);
+    assert.equal(overCap.ok, false);
+    assert.match(overCap.reason, /exceed policy maxSkippedOffline/);
   });
 });

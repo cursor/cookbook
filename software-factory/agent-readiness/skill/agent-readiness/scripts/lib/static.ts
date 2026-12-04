@@ -1,12 +1,17 @@
 import { readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, normalize } from "node:path";
+import { blastRadiusFindings, checkBranchProtection, checkCiPermissionsAndOidc, checkCodeownersCoverage, evaluateBlastRadius } from "./blast-radius.ts";
+import type { BlastRadiusOptions, BlastRadiusReport, BranchProtectionSnapshot } from "./blast-radius.ts";
 import { checkOnly, makeRuleFor, makeTargets as targetsIn } from "./contract.ts";
 import { LANGUAGES, secretScanSkips } from "./languages/index.ts";
 import { isTestFile } from "./mutate.ts";
+import type { LoadedPolicy } from "./policy.ts";
 import { pyproject, readPackageJson } from "./profile.ts";
 import { SUDO, insideString } from "./patterns.ts";
 import { secretFindings } from "./secrets.ts";
-import type { InstructionItem, Profile, SafetyFinding, ScanBound, SecretClass } from "./types.ts";
+import { scoreDriveApp } from "./signals.ts";
+import type { DriveAppScore } from "./signals.ts";
+import type { ContractCommand, InstructionItem, Profile, SafetyFinding, ScanBound, SecretClass } from "./types.ts";
 import { MAX_FILES, existsExact, inTreePath, listFiles, ownSkillPath, readText, sha256 } from "./util.ts";
 
 // The PHP, Ruby, JVM and .NET tools are commands only when a version doesn't follow (`ruby 3.3`,
@@ -1217,6 +1222,7 @@ export const SAFETY_RULES: Record<string, string> = {
   "deploy-publish": "A script that deploys or publishes is listed for review.",
   elevated: "A setup step or script that uses sudo is listed for review; the audit runs it only inside a container.",
   "host-mode": "Host mode runs the repo's commands on this machine as this user, so the report says it could read local files; it is never a sandbox.",
+  "blast-radius": "Programmatic blast-radius guardrails (default branch protection, CODEOWNERS over sensitive paths, minimal CI job permissions and ephemeral OIDC) limit autonomous change impact.",
   waived: INSTRUCTION_RULES.waived,
 };
 
@@ -1311,3 +1317,15 @@ export function safetyScan(tree: string, profile: Profile, bound?: ScanBound, bl
   }
   return findings;
 }
+
+export function blastRadiusScan(tree: string, profile: Pick<Profile, "ciFiles">, opts: BlastRadiusOptions = {}): { report: BlastRadiusReport; findings: SafetyFinding[] } {
+  const report = evaluateBlastRadius(tree, profile, opts);
+  return { report, findings: blastRadiusFindings(report) };
+}
+
+export function driveAppScore(tree: string, profile: Profile, contract: ContractCommand[], policy: LoadedPolicy | null = null): DriveAppScore {
+  return scoreDriveApp(tree, profile, contract, policy);
+}
+
+export { blastRadiusFindings, checkBranchProtection, checkCiPermissionsAndOidc, checkCodeownersCoverage, evaluateBlastRadius };
+export type { BlastRadiusOptions, BlastRadiusReport, BranchProtectionSnapshot, DriveAppScore };

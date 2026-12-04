@@ -1,7 +1,11 @@
 import { cpSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
-import { ContainerSession, HOME_DIR, buildImage, detectRuntime, hostUser, probeLimits, reclaimCommand, removeOrphanedContainers } from "./container.ts";
+import { ContainerSession, HOME_DIR, buildImage, detectRuntime, hostUser, probeLimits, reclaimCommand, removeOrphanedContainers, removeOrphanedNetworks } from "./container.ts";
+import { NESTED_RUNTIME_UNAVAILABLE, detectTestcontainers, discoverEmulationPlan, evaluateSandboxSkips, isTestcontainersOutputFailure, parseSkippedTests, resolveTestcontainersPolicy } from "./emulation.ts";
+import type { DetailedTestCounts, SandboxSkipEvaluation } from "./emulation.ts";
+import { componentPolicy, loadPolicy } from "./policy.ts";
+import { checkApiBreakingDiff, checkBootSmoke, checkEmulatedDeps, checkExternalApiFidelity, checkMigrationsAndContracts, checkOfflineStubs } from "./service-checks.ts";
 import { hooked, imagePlan, toolchainCopies, toolSetup } from "./contract.ts";
 import type { ImageGroup } from "./contract.ts";
 import { ALLOW_HOST_ENV } from "./guard.ts";
@@ -275,6 +279,21 @@ export function countTests(profile: Profile | null | undefined, component: strin
   return (own ? own(text) : null) ?? testCounts(text);
 }
 
+// Detailed runner counts including skipped tests, used for bounded sandboxSkipTags enforcement.
+export function countTestsDetailed(profile: Profile | null | undefined, component: string, output: string): DetailedTestCounts | null {
+  const parsed = parseSkippedTests(output);
+  if (parsed) return parsed;
+  const basic = countTests(profile, component, output);
+  if (!basic) return null;
+  return { ...basic, skipped: Math.max(0, basic.total - basic.passed - basic.failed) };
+}
+
+export function validateOfflineSkips(tree: string, profile: Profile | null | undefined, component: string, output: string, testFiles: string[]): SandboxSkipEvaluation {
+  const loaded = loadPolicy(tree, profile ?? undefined);
+  const policy = componentPolicy(loaded, component);
+  return evaluateSandboxSkips({ output, policy, tree, testFiles });
+}
+
 // Whether output says the code doesn't compile, by the component's language file when it has a rule.
 function compileFailed(comp: Component, output: string, kind: CommandKind): boolean {
   const own = languageOf(comp.language)?.mutation?.compileError;
@@ -401,6 +420,9 @@ export function environmentLimit(
     if (ex.where !== "container" && isPythonMissingModule(cmd, opts?.language, opts?.output) && !isRepoLocalPythonModule(ex.root, cmd.cwd, mod)) {
       return `Python module ${mod} is not installed on this machine`;
     }
+  }
+  if (cmd.kind === "test" && opts?.output && isTestcontainersOutputFailure(opts.output)) {
+    return `${NESTED_RUNTIME_UNAVAILABLE}: Testcontainers requires a Docker daemon; on non-disposable hosts the audit never mounts /var/run/docker.sock. Run on an auto-detected disposable cloud VM / CI runner with Docker, or declare local sidecars in .agent-readiness/compose.test.yml`;
   }
   return undefined;
 }
@@ -1971,10 +1993,10 @@ export async function openWithMountRetry(
   }
 }
 
-// Containers and temp folders of audits on this machine whose process is gone, whatever their age.
-// With container runtimes turned off, the runtime isn't asked.
+// Containers, internal networks and temp folders of audits on this machine whose process is gone,
+// whatever their age. With container runtimes turned off, the runtime isn't asked.
 export function reapOrphans(runtimePref = "auto"): string[] {
-  return [...(runtimePref === "none" ? [] : removeOrphanedContainers()), ...removeOrphanedTempDirs(), ...removeOrphanedTempDirs(cacheBase())];
+  return [...(runtimePref === "none" ? [] : [...removeOrphanedContainers(), ...removeOrphanedNetworks()]), ...removeOrphanedTempDirs(), ...removeOrphanedTempDirs(cacheBase())];
 }
 
 // Keep doctor rows first so groundContext sees them; emit fallback and passing installs before
@@ -2332,4 +2354,18 @@ function heldOutInput(audit: Audit, exs: Executors, results: PhaseResult[], comp
   return input;
 }
 
-export { CUT_OFF };
+export {
+  CUT_OFF,
+  NESTED_RUNTIME_UNAVAILABLE,
+  checkApiBreakingDiff,
+  checkBootSmoke,
+  checkEmulatedDeps,
+  checkExternalApiFidelity,
+  checkMigrationsAndContracts,
+  checkOfflineStubs,
+  detectTestcontainers,
+  discoverEmulationPlan,
+  evaluateSandboxSkips,
+  parseSkippedTests,
+  resolveTestcontainersPolicy,
+};

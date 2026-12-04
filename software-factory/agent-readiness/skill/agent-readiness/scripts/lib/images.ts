@@ -41,3 +41,151 @@ export function pinnedRef(tag: string): string {
 export function digestOf(tag: string): string | null {
   return IMAGE_DIGESTS[tag] ?? null;
 }
+
+export type SidecarServiceKey = "postgres" | "redis" | "mysql" | "mongodb" | "kafka" | "minio" | "mailpit" | "wiremock" | "prism";
+
+export interface SidecarImageSpec {
+  key: SidecarServiceKey;
+  label: string;
+  image: string;
+  ports: number[];
+  tmpfs: string[];
+  memoryMb: number;
+  pids: number;
+  env: Record<string, string>;
+  command?: string[];
+  readyCmd: string;
+}
+
+export const SIDECAR_SERVICE_KEYS: readonly SidecarServiceKey[] = [
+  "postgres",
+  "redis",
+  "mysql",
+  "mongodb",
+  "kafka",
+  "minio",
+  "mailpit",
+  "wiremock",
+  "prism",
+];
+
+// Default pinned sidecar images and ephemeral tmpfs configurations for host-orchestrated
+// Docker --internal local emulation (Wave 3B).
+export const SIDECAR_IMAGES: Record<SidecarServiceKey, SidecarImageSpec> = {
+  postgres: {
+    key: "postgres",
+    label: "Postgres",
+    image: "postgres:16-alpine",
+    ports: [5432],
+    tmpfs: ["/var/lib/postgresql/data"],
+    memoryMb: 512,
+    pids: 256,
+    env: Object.fromEntries([
+      ["POSTGRES_USER", "postgres"],
+      ["POSTGRES_PASSWORD", "postgres"],
+      ["POSTGRES_DB", "test"],
+    ]),
+    readyCmd: "pg_isready -U postgres -h 127.0.0.1",
+  },
+  redis: {
+    key: "redis",
+    label: "Redis",
+    image: "redis:7-alpine",
+    ports: [6379],
+    tmpfs: ["/data"],
+    memoryMb: 256,
+    pids: 128,
+    env: {},
+    readyCmd: "redis-cli ping",
+  },
+  mysql: {
+    key: "mysql",
+    label: "MySQL",
+    image: "mysql:8.4",
+    ports: [3306],
+    tmpfs: ["/var/lib/mysql"],
+    memoryMb: 768,
+    pids: 256,
+    env: Object.fromEntries([
+      ["MYSQL_ROOT_PASSWORD", "mysql"],
+      ["MYSQL_DATABASE", "test"],
+    ]),
+    readyCmd: "mysqladmin ping -h 127.0.0.1 --silent",
+  },
+  mongodb: {
+    key: "mongodb",
+    label: "MongoDB",
+    image: "mongo:7",
+    ports: [27017],
+    tmpfs: ["/data/db"],
+    memoryMb: 512,
+    pids: 256,
+    env: {},
+    readyCmd: "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok'",
+  },
+  kafka: {
+    key: "kafka",
+    label: "Kafka (Redpanda)",
+    image: "redpandadata/redpanda:v24.2.10",
+    ports: [9092],
+    tmpfs: ["/var/lib/redpanda/data"],
+    memoryMb: 768,
+    pids: 256,
+    env: {},
+    command: ["redpanda", "start", "--smp", "1", "--memory", "512M", "--overprovisioned", "--node-id", "0", "--kafka-addr", "0.0.0.0:9092", "--advertise-kafka-addr", "kafka:9092"],
+    readyCmd: "rpk cluster health",
+  },
+  minio: {
+    key: "minio",
+    label: "MinIO (S3)",
+    image: "minio/minio:RELEASE.2024-11-07T00-52-20Z",
+    ports: [9000, 9001],
+    tmpfs: ["/data"],
+    memoryMb: 384,
+    pids: 256,
+    env: Object.fromEntries([
+      ["MINIO_ROOT_USER", "minioadmin"],
+      ["MINIO_ROOT_PASSWORD", "minioadmin"],
+    ]),
+    command: ["server", "/data", "--console-address", ":9001"],
+    readyCmd: "curl -sf http://127.0.0.1:9000/minio/health/live",
+  },
+  mailpit: {
+    key: "mailpit",
+    label: "Mailpit",
+    image: "axllent/mailpit:v1.21",
+    ports: [1025, 8025],
+    tmpfs: ["/tmp"],
+    memoryMb: 192,
+    pids: 128,
+    env: {},
+    readyCmd: "wget -qO- http://127.0.0.1:8025/livez",
+  },
+  wiremock: {
+    key: "wiremock",
+    label: "WireMock",
+    image: "wiremock/wiremock:3.9.2",
+    ports: [8080],
+    tmpfs: ["/tmp"],
+    memoryMb: 384,
+    pids: 256,
+    env: {},
+    readyCmd: "curl -sf http://127.0.0.1:8080/__admin/health",
+  },
+  prism: {
+    key: "prism",
+    label: "Prism",
+    image: "stoplight/prism:5.11.0",
+    ports: [4010],
+    tmpfs: ["/tmp"],
+    memoryMb: 256,
+    pids: 128,
+    env: {},
+    command: ["mock", "-h", "0.0.0.0", "-p", "4010", "/spec/openapi.yaml"],
+    readyCmd: "wget -qO- http://127.0.0.1:4010/",
+  },
+};
+
+export function sidecarImageFor(key: SidecarServiceKey): SidecarImageSpec {
+  return SIDECAR_IMAGES[key];
+}

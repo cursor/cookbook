@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { buildProfile, discoverLayout } from "../skill/agent-readiness/scripts/lib/profile.ts";
+import { buildProfile, classifyComponentArchetype, classifyProfileArchetypes, detectBackingStores, detectExternalApis, discoverLayout } from "../skill/agent-readiness/scripts/lib/profile.ts";
+import { loadPolicy } from "../skill/agent-readiness/scripts/lib/policy.ts";
 import { latestRubricVersion, loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { capCutFolders, capCutReason, sampledScope } from "../skill/agent-readiness/scripts/lib/scope.ts";
 import { listFiles, listFilesScoped } from "../skill/agent-readiness/scripts/lib/util.ts";
@@ -165,5 +166,93 @@ describe("native mobile apps and Xcode projects", () => {
       assert.ok(!shell.components.some((c) => c.stack === "xcode"), "no Xcode component");
       assert.deepEqual(shell.satellites.map((s) => s.path), ["ios"]);
     }
+  });
+});
+
+describe("component archetype classification (D3=A)", () => {
+  test("classifies pure libraries as exempt: library_component even when devDependencies hold vite/react-dom and scripts hold dev/preview", () => {
+    const dir = tree({
+      "package.json": JSON.stringify({
+        name: "state-lib",
+        exports: "./dist/index.js",
+        types: "./dist/index.d.ts",
+        devDependencies: { vite: "5.0.0", "react-dom": "19.0.0" },
+        scripts: { dev: "vite", preview: "vite preview", test: "vitest run" },
+      }),
+      "package-lock.json": "{}",
+      "src/index.ts": "export const create = () => 1;\n",
+    });
+    const profile = buildProfile(dir, dir, rubric);
+    const cls = classifyComponentArchetype(dir, profile.components[0], listFiles(dir, { includeHidden: true }));
+    assert.equal(cls.archetype, "library");
+    assert.equal(cls.exempt, "library_component");
+    assert.equal(cls.requiresServiceGates, false);
+  });
+
+  test("classifies cli, service, app, policy overrides, and genuinely ambiguous components with settleBy", () => {
+    const cliDir = tree({
+      "package.json": JSON.stringify({ name: "my-cli", bin: { mycli: "./bin/cli.js" }, scripts: { test: "node --test" } }),
+      "package-lock.json": "{}",
+      "bin/cli.js": "#!/usr/bin/env node\n",
+    });
+    const cliProfile = buildProfile(cliDir, cliDir, rubric);
+    const cliCls = classifyComponentArchetype(cliDir, cliProfile.components[0], listFiles(cliDir, { includeHidden: true }));
+    assert.equal(cliCls.archetype, "cli");
+    assert.equal(cliCls.requiresServiceGates, false);
+
+    const svcDir = tree({
+      "package.json": JSON.stringify({
+        name: "billing-svc",
+        dependencies: { fastify: "5.0.0", pg: "8.13.0", stripe: "14.0.0", axios: "1.7.0" },
+        scripts: { start: "node server.js", test: "node --test" },
+      }),
+      "package-lock.json": "{}",
+      "migrations/001.sql": "CREATE TABLE invoices (id INT);\n",
+      "server.js": "export const run = () => {};\n",
+    });
+    const svcFiles = listFiles(svcDir, { includeHidden: true });
+    const svcProfile = buildProfile(svcDir, svcDir, rubric);
+    const svcCls = classifyComponentArchetype(svcDir, svcProfile.components[0], svcFiles);
+    assert.equal(svcCls.archetype, "service");
+    assert.equal(svcCls.exempt, null);
+    assert.equal(svcCls.requiresServiceGates, true);
+    assert.deepEqual(detectBackingStores(svcDir, svcProfile.components[0], svcFiles), ["postgres"]);
+    assert.deepEqual(detectExternalApis(svcDir, svcProfile.components[0], svcFiles), ["stripe"]);
+
+    const appDir = tree({
+      "package.json": JSON.stringify({ name: "portal", dependencies: { next: "15.0.0", "react-dom": "19.0.0" }, scripts: { dev: "next dev", test: "vitest run" } }),
+      "package-lock.json": "{}",
+      "next.config.mjs": "export default {};\n",
+    });
+    const appProfile = buildProfile(appDir, appDir, rubric);
+    assert.equal(classifyComponentArchetype(appDir, appProfile.components[0], listFiles(appDir, { includeHidden: true })).archetype, "app");
+
+    const ambiguousDir = tree({
+      "package.json": JSON.stringify({
+        name: "dual-pkg",
+        exports: "./dist/index.js",
+        dependencies: { express: "4.21.0" },
+        scripts: { test: "node --test" },
+      }),
+      "package-lock.json": "{}",
+      "Dockerfile": "FROM node:22\nEXPOSE 3000\nCMD [\"node\", \"server.js\"]\n",
+    });
+    const ambFiles = listFiles(ambiguousDir, { includeHidden: true });
+    const ambProfile = buildProfile(ambiguousDir, ambiguousDir, rubric);
+    const ambCls = classifyComponentArchetype(ambiguousDir, ambProfile.components[0], ambFiles);
+    assert.equal(ambCls.archetype, "undetermined");
+    assert.equal(ambCls.settleBy?.kind, "fix_map");
+    assert.match(ambCls.settleBy?.text ?? "", /policy\.json/);
+
+    // Policy override settles the ambiguous component cleanly.
+    mkdirSync(join(ambiguousDir, ".agent-readiness"), { recursive: true });
+    writeFileSync(
+      join(ambiguousDir, ".agent-readiness/policy.json"),
+      JSON.stringify({ schema: "agent-readiness/policy@1", components: { "dual-pkg": { archetype: "library" } } }),
+    );
+    const settled = classifyProfileArchetypes(ambiguousDir, ambProfile, ambFiles, [], loadPolicy(ambiguousDir, ambProfile))["dual-pkg"];
+    assert.equal(settled.archetype, "library");
+    assert.equal(settled.source, "policy");
+    assert.equal(settled.exempt, "library_component");
   });
 });

@@ -36,6 +36,185 @@ export function detectRuntime(preference: string = "auto"): Runtime | null {
 // so the next init or replay can remove one whose process was killed before it could.
 export const OWNER_PID_LABEL = "sa.readiness.pid";
 export const OWNER_HOST_LABEL = "sa.readiness.host";
+export const AUDIT_ID_LABEL = "sa.readiness.audit";
+export const SIDECAR_ROLE_LABEL = "sa.readiness.role";
+export const DOCKER_SOCKET_MOUNT_REFUSED = "mounting /var/run/docker.sock or another container runtime socket into a container is forbidden";
+
+export function isDockerSocketPath(p: string): boolean {
+  const norm = p.trim().toLowerCase().replace(/\\/g, "/");
+  return /(?:^|\/)(?:docker|podman|containerd)\.sock$/.test(norm) || norm.includes("/var/run/docker.sock");
+}
+
+export function internalNetworkName(auditId: string): string {
+  const safe = auditId.toLowerCase().replace(/[^a-z0-9_.-]/g, "-").slice(0, 48) || "run";
+  return `readiness-net-${safe}`;
+}
+
+export function createInternalNetworkArgs(networkName: string, auditId: string): string[] {
+  return [
+    "network",
+    "create",
+    "--internal",
+    "--label",
+    `${OWNER_PID_LABEL}=${process.pid}`,
+    "--label",
+    `${OWNER_HOST_LABEL}=${hostname()}`,
+    "--label",
+    `${AUDIT_ID_LABEL}=${auditId}`,
+    "--label",
+    `${SIDECAR_ROLE_LABEL}=network`,
+    networkName,
+  ];
+}
+
+export function createInternalNetwork(runtime: Runtime, networkName: string, auditId: string): { ok: boolean; output: string } {
+  const r = spawnSync(runtime.bin, createInternalNetworkArgs(networkName, auditId), { encoding: "utf8", timeout: 30000 });
+  return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+export function removeNetwork(runtime: Runtime, networkName: string): { ok: boolean; output: string } {
+  const r = spawnSync(runtime.bin, ["network", "rm", networkName], { encoding: "utf8", timeout: 30000 });
+  return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+export function connectNetworkArgs(networkName: string, containerName: string, aliases: string[] = []): string[] {
+  return ["network", "connect", ...aliases.flatMap((a) => ["--alias", a]), networkName, containerName];
+}
+
+export function connectNetwork(runtime: Runtime, networkName: string, containerName: string, aliases: string[] = []): { ok: boolean; output: string } {
+  const r = spawnSync(runtime.bin, connectNetworkArgs(networkName, containerName, aliases), { encoding: "utf8", timeout: 30000 });
+  return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+export function disconnectNetworkByName(runtime: Runtime, networkName: string, containerName: string): { ok: boolean; output: string } {
+  const r = spawnSync(runtime.bin, disconnectArgs(containerName, networkName), { encoding: "utf8", timeout: 30000 });
+  return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+export function pullImageRef(runtime: Runtime, imageRef: string, timeoutMs: number = pullTimeoutMs()): { ok: boolean; output: string } {
+  const ref = pinnedRef(imageRef);
+  if (spawnSync(runtime.bin, ["image", "inspect", "--format", "{{.Id}}", ref], { encoding: "utf8", timeout: 30000 }).status === 0) {
+    return { ok: true, output: "" };
+  }
+  const r = spawnSync(runtime.bin, ["pull", ref], { encoding: "utf8", timeout: timeoutMs });
+  if (r.error && (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+    return { ok: false, output: `pulling ${ref} timed out` };
+  }
+  return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+export interface SidecarContainerSpec {
+  name: string;
+  alias: string;
+  image: string;
+  network: string;
+  auditId: string;
+  tmpfs?: string[];
+  tmpfsSizeMb?: number;
+  memoryMb?: number;
+  cpus?: number | null;
+  pids?: number;
+  env?: Record<string, string>;
+  readOnlyMounts?: { hostPath: string; containerPath: string }[];
+  command?: string[];
+}
+
+export function sidecarStartArgs(spec: SidecarContainerSpec): string[] {
+  for (const mount of spec.readOnlyMounts ?? []) {
+    if (isDockerSocketPath(mount.hostPath) || isDockerSocketPath(mount.containerPath)) {
+      fail(DOCKER_SOCKET_MOUNT_REFUSED);
+    }
+  }
+  const memoryMb = Math.max(64, Math.min(4096, Math.round(spec.memoryMb ?? 512)));
+  const pids = Math.max(64, Math.min(2048, Math.round(spec.pids ?? 256)));
+  const tmpfsSizeMb = Math.max(32, Math.min(1024, Math.round(spec.tmpfsSizeMb ?? 256)));
+  const args: string[] = [
+    "run",
+    "-d",
+    "--rm",
+    "--name",
+    spec.name,
+    "--network",
+    spec.network,
+    "--network-alias",
+    spec.alias,
+    "--label",
+    `${OWNER_PID_LABEL}=${process.pid}`,
+    "--label",
+    `${OWNER_HOST_LABEL}=${hostname()}`,
+    "--label",
+    `${AUDIT_ID_LABEL}=${spec.auditId}`,
+    "--label",
+    `${SIDECAR_ROLE_LABEL}=sidecar`,
+    "--security-opt",
+    "no-new-privileges",
+    "--init",
+    ...metadataBlockArgs(),
+    "--memory",
+    `${memoryMb}m`,
+    "--memory-swap",
+    `${memoryMb}m`,
+    "--pids-limit",
+    String(pids),
+  ];
+  if (spec.cpus && spec.cpus > 0) args.push("--cpus", String(spec.cpus));
+  for (const mountPath of spec.tmpfs ?? []) {
+    args.push("--tmpfs", `${mountPath}:rw,size=${tmpfsSizeMb}m`);
+  }
+  for (const mount of spec.readOnlyMounts ?? []) {
+    args.push("-v", `${mount.hostPath}:${mount.containerPath}:ro`);
+  }
+  for (const [k, v] of Object.entries(spec.env ?? {})) {
+    args.push("-e", `${k}=${v}`);
+  }
+  args.push(pinnedRef(spec.image));
+  if (spec.command?.length) args.push(...spec.command);
+  return args;
+}
+
+export function startSidecarContainer(runtime: Runtime, spec: SidecarContainerSpec): { ok: boolean; output: string; name: string } {
+  const args = sidecarStartArgs(spec);
+  const r = spawnSync(runtime.bin, args, { encoding: "utf8", timeout: 120000 });
+  return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? ""), name: spec.name };
+}
+
+export function stopSidecarContainer(runtime: Runtime, name: string): { ok: boolean; output: string } {
+  const r = spawnSync(runtime.bin, ["rm", "-f", name], { encoding: "utf8", timeout: 60000 });
+  return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+export function execInContainer(runtime: Runtime, name: string, command: string, timeoutMs = 30000): { ok: boolean; exitCode: number | null; output: string } {
+  const r = spawnSync(runtime.bin, ["exec", name, "sh", "-c", command], { encoding: "utf8", timeout: timeoutMs });
+  return { ok: r.status === 0, exitCode: r.status, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+export function listAuditContainers(runtime: Runtime, auditId: string): string[] {
+  const ps = spawnSync(runtime.bin, ["ps", "-a", "--filter", `label=${AUDIT_ID_LABEL}=${auditId}`, "--format", "{{.Names}}"], { encoding: "utf8", timeout: 30000 });
+  if (ps.status !== 0) return [];
+  return ps.stdout.split("\n").map((n) => n.trim()).filter(Boolean);
+}
+
+export function listAuditNetworks(runtime: Runtime, auditId: string): string[] {
+  const ls = spawnSync(runtime.bin, ["network", "ls", "--filter", `label=${AUDIT_ID_LABEL}=${auditId}`, "--format", "{{.Name}}"], { encoding: "utf8", timeout: 30000 });
+  if (ls.status !== 0) return [];
+  return ls.stdout.split("\n").map((n) => n.trim()).filter(Boolean);
+}
+
+export function removeOrphanedNetworks(): string[] {
+  const runtime = detectRuntime("auto");
+  if (!runtime) return [];
+  const ls = spawnSync(runtime.bin, ["network", "ls", "--filter", `label=${OWNER_PID_LABEL}`, "--format", "{{.Name}}"], { encoding: "utf8", timeout: 30000 });
+  if (ls.status !== 0) return [];
+  const removed: string[] = [];
+  for (const name of ls.stdout.split("\n").map((n) => n.trim()).filter((n) => n.startsWith("readiness-net-"))) {
+    const info = spawnSync(runtime.bin, ["network", "inspect", "-f", `{{index .Labels "${OWNER_PID_LABEL}"}}\t{{index .Labels "${OWNER_HOST_LABEL}"}}`, name], { encoding: "utf8", timeout: 30000 });
+    if (info.status !== 0) continue;
+    const [pid, host] = info.stdout.trim().split("\t");
+    if (!ownerGone(Number(pid), host ?? "")) continue;
+    if (spawnSync(runtime.bin, ["network", "rm", name], { encoding: "utf8", timeout: 30000 }).status === 0) removed.push(`network ${name}`);
+  }
+  return removed;
+}
 
 // Containers whose starting process is gone, whatever their age: an audit stopped by a signal it
 // couldn't catch. A container another audit is still using keeps running.
@@ -351,6 +530,9 @@ export class ContainerSession {
   offline = false;
   // The networks disconnectNetwork() cut, so reconnectNetwork() can attach them again.
   cutFrom: string[] = [];
+  // Audit-owned Docker --internal networks (hosting emulated sidecars) that stay attached after
+  // public egress networks are detached before offline test/smoke phases.
+  internalNetworks: string[] = [];
   lifetimeSec: number;
   // Processes the kernel stopped at the memory limit so far, from the container's cgroup.
   oomKills = 0;
@@ -520,13 +702,24 @@ export class ContainerSession {
     return this.offline;
   }
 
+  // Attaches an audit-owned Docker --internal sidecar network to this container so sidecars remain
+  // reachable by DNS alias after public networks are detached for offline tests and smoke probes.
+  attachInternalNetwork(networkName: string, aliases: string[] = []): boolean {
+    const res = connectNetwork(this.runtime, networkName, this.name, aliases);
+    if (res.ok && !this.internalNetworks.includes(networkName)) {
+      this.internalNetworks.push(networkName);
+    }
+    return res.ok;
+  }
+
   // Podman attaches to "podman" rather than "bridge", and rootless networking lists no network at
-  // all, so every attached network is cut and the container itself must show every interface but
-  // loopback down. Kernels add tunnel devices such as tunl0 that are always down.
+  // all, so every attached public network is cut. When no --internal sidecar network is attached,
+  // every interface but loopback must be down. When --internal sidecar networks are attached, only
+  // those internal networks may remain connected and cloud metadata / public egress stay blocked.
   // After an online retry (reconnectNetwork), confirmation moves to a fresh --network none container
   // from the pre-online post-install snapshot (or wipes online-warmed caches if commit wasn't possible).
   disconnectNetwork(): boolean {
-    if (this.reconnectedOnline) {
+    if (this.reconnectedOnline && this.internalNetworks.length === 0) {
       this.reconnectedOnline = false;
       if (this.confirmInFreshContainer()) return true;
       if (this.onlineMarker) {
@@ -537,8 +730,21 @@ export class ContainerSession {
     const r = spawnSync(this.runtime.bin, networksArgs(this.name), { encoding: "utf8" });
     if (r.status !== 0) return false;
     const nets = r.stdout.trim().split(/\s+/).filter(Boolean);
-    if (nets.length) this.cutFrom = nets;
-    for (const net of nets) spawnSync(this.runtime.bin, disconnectArgs(this.name, net), { encoding: "utf8" });
+    const toCut = this.internalNetworks.length > 0 ? nets.filter((n) => !this.internalNetworks.includes(n)) : nets;
+    if (toCut.length) this.cutFrom = toCut;
+    for (const net of toCut) spawnSync(this.runtime.bin, disconnectArgs(this.name, net), { encoding: "utf8" });
+    if (this.internalNetworks.length > 0) {
+      const after = spawnSync(this.runtime.bin, networksArgs(this.name), { encoding: "utf8" });
+      if (after.status !== 0) {
+        this.offline = false;
+        return false;
+      }
+      const remaining = after.stdout.trim().split(/\s+/).filter(Boolean);
+      const onlyInternal = remaining.length > 0 && remaining.every((n) => this.internalNetworks.includes(n));
+      const meta = this.enforceMetadataBlock(500);
+      this.offline = onlyInternal && meta.ok;
+      return this.offline;
+    }
     const probe = this.asImageUser('for i in /sys/class/net/*; do [ -f "$i/operstate" ] && echo "$(basename "$i") $(cat "$i/operstate")"; done; true', 30000);
     this.offline = probe.ok && probe.output.trim().split("\n").every((l) => l.startsWith("lo ") || l.endsWith(" down"));
     return this.offline;

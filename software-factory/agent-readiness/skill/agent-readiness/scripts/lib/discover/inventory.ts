@@ -74,3 +74,46 @@ export function inventory(files: string[], lockfiles: string[]): InventoryEntry[
   }
   return out.sort((a, b) => (a.dir === "." ? -1 : b.dir === "." ? 1 : a.dir.localeCompare(b.dir)));
 }
+
+export interface StructuralArtifacts {
+  migrations: string[];
+  composeFiles: string[];
+  dockerfiles: string[];
+  apiSpecs: string[];
+  appConfigs: string[];
+  entryPoints: string[];
+}
+
+const MIGRATION_PATH = /(^|\/)(?:migrations?|db\/migrate|prisma\/migrations|alembic\/versions|flyway|liquibase|drizzle)\//i;
+const COMPOSE_FILE = /(^|\/)(?:\.agent-readiness\/compose\.test\.ya?ml|(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml)$/i;
+const DOCKERFILE = /(^|\/)Dockerfile(?:\.[\w.-]+)?$/;
+const API_SPEC_FILE = /(^|\/)(?:openapi|swagger)(?:[._-][\w.-]+)?\.(?:ya?ml|json)$|\.proto$|\.(?:graphql|gql)$|\.schema\.json$/i;
+const APP_CONFIG_FILE = /(^|\/)(?:next|nuxt|astro|svelte|remix)\.config\.[cm]?[jt]s$|(^|\/)(?:angular\.json|manage\.py|artisan|bin\/console|config\/application\.rb)$/;
+const ENTRY_POINT_FILE = /(^|\/)(?:cmd\/[^/]+\/main\.go|src\/(?:main|lib)\.rs|main\.go|bin\/[^/]+)$/;
+
+// Files belonging directly to `dir`, excluding nested sibling components and skip segments.
+export function componentFiles(files: string[], dir: string, otherComponentDirs: string[] = []): string[] {
+  const nested = otherComponentDirs.filter((other) => other !== dir && (dir === "." || other.startsWith(`${dir}/`)));
+  return files.filter((f) => {
+    if (dir !== "." && f !== dir && !f.startsWith(`${dir}/`)) return false;
+    if (nested.some((other) => f === other || f.startsWith(`${other}/`))) return false;
+    const rel = dir === "." ? f : f.slice(dir.length + 1);
+    const segs = rel.split("/").slice(0, -1);
+    if (segs.some((s) => SKIP_SEGMENT.test(s) && s !== ".agent-readiness")) return false;
+    return true;
+  });
+}
+
+// Durable structural files under a component (or repo root for single-component repos) used for
+// archetype classification, emulation discovery, and contract/migration checks.
+export function structuralArtifacts(files: string[], dir: string, otherComponentDirs: string[] = []): StructuralArtifacts {
+  const owned = componentFiles(files, dir, otherComponentDirs);
+  return {
+    migrations: owned.filter((f) => MIGRATION_PATH.test(f)),
+    composeFiles: owned.filter((f) => COMPOSE_FILE.test(f)),
+    dockerfiles: owned.filter((f) => DOCKERFILE.test(f)),
+    apiSpecs: owned.filter((f) => API_SPEC_FILE.test(f)),
+    appConfigs: owned.filter((f) => APP_CONFIG_FILE.test(f)),
+    entryPoints: owned.filter((f) => ENTRY_POINT_FILE.test(f)),
+  };
+}
