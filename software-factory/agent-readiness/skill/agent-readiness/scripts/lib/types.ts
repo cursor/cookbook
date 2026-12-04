@@ -521,7 +521,7 @@ export interface Audit {
 
 // found is null when the signal doesn't apply, for example no AGENTS.md to measure.
 export interface Signal {
-  id: "ci" | "targeted_tests" | "env_sample" | "isolation" | "agents_md_length" | "drive_app";
+  id: "ci" | "targeted_tests" | "env_sample" | "isolation" | "agents_md_length" | "drive_app" | "flaky_tests";
   label: string;
   found: boolean | null;
   detail: string;
@@ -556,6 +556,12 @@ export interface Fix {
 }
 
 export type RoadmapStatus = "done" | "in_progress" | "next" | "start_now" | "waiting" | "later";
+export type RiskLevel = "critical" | "high" | "medium" | "low";
+
+export interface RoadmapRisk {
+  level: RiskLevel;
+  rationale: string;
+}
 
 export interface RoadmapItem {
   id: string;
@@ -577,6 +583,7 @@ export interface RoadmapItem {
   steps: { title: string; detail: string }[];
   expected: { outcome: string; watch: Watch };
   evidence: string[];
+  risk?: RoadmapRisk;
   createdAt: string;
   createdBy: string;
   closedAt: string | null;
@@ -664,9 +671,9 @@ export interface ReportJson {
   // What the audit took as given, shown on the first screen.
   assumptions?: ReportAssumptions;
   scenarios: { id: ScenarioId; label: string; components: string[] }[];
-  // Tier 1: the repo rollup.
+  // Tier 1: the repo rollup. level is null when no component could be assessed or no real check ran.
   maturity: {
-    level: Level;
+    level: Level | null;
     rule: string;
     couldBe: Level | null;
     couldBeReason: string | null;
@@ -693,8 +700,8 @@ export interface ReportJson {
     shape: "single" | "monorepo" | "sampled_monorepo";
     included: ComponentLevel[];
     // placement: a component this audit doesn't assess, a satellite of one, or a manifest the scan
-    // couldn't place.
-    excluded: { id: string; path: string; toolchain: string; manifest: string | null; lockfile: string | null; changeShare: number; placement?: "component" | "satellite" | "unplaced"; reason: string }[];
+    // couldn't place. level is null to distinguish unscored/unsupported stacks from genuine Level 0.
+    excluded: { id: string; path: string; toolchain: string; manifest: string | null; lockfile: string | null; changeShare: number; placement?: "component" | "satellite" | "unplaced"; level?: null; reason: string }[];
     // The share of recent changes that lie in no component or satellite, and the folders holding most.
     unownedShare?: number;
     unownedTop?: string[];
@@ -776,6 +783,48 @@ export interface CapReason {
 
 export type ProofEnvKind = "container" | "disposable_vm" | "host";
 
+export interface FaultReach {
+  reached: number;
+  total: number;
+}
+
+export type PostLevel2GapKind = "toolchain" | "env_sample" | "missed_faults" | "targeted_tests" | "cursor_setup" | "drive_app" | "lockfile";
+
+export interface PostLevel2Gap {
+  id: string;
+  kind: PostLevel2GapKind;
+  title: string;
+  why: string;
+  payoff: string;
+  action: string;
+}
+
+export type SafetyDisposition = "fix" | "waive" | "ignore";
+
+export interface SafetyGuidanceItem {
+  findingId: string;
+  subject: string;
+  kind: SafetyFinding["kind"];
+  detail: string;
+  recommended: SafetyDisposition;
+  fix: string;
+  waive: string;
+  ignore: string;
+}
+
+export interface FlakySignalItem {
+  component: string;
+  command: string | null;
+  detail: string;
+  evidence: string[];
+}
+
+export interface FlakyReport {
+  detected: boolean;
+  summary: string;
+  items: FlakySignalItem[];
+}
+
 // level is null when the audit has no real results to give one from, or the component's Level 1 is
 // undetermined.
 export interface ComponentLevel {
@@ -795,6 +844,8 @@ export interface ComponentLevel {
   settleBy: SettleBy | null;
   capReasons: CapReason[];
   scenarios: { id: ScenarioId; label: string; level: Level | null; couldBe: Level | null; unproven: boolean }[];
+  // How many source files the fault check reached out of the component's source files, when recorded.
+  faultReach?: FaultReach | null;
 }
 
 export interface ReportAction {
@@ -814,6 +865,7 @@ export interface ReportAction {
   effort: Effort;
   // The evidence rows the roadmap item was raised from.
   evidence?: string[];
+  risk?: RoadmapRisk;
 }
 
 export interface ReportRoadmapItem {
@@ -826,6 +878,7 @@ export interface ReportRoadmapItem {
   decision: string | null;
   // The level of the scale this step is part of reaching; null for steps that serve every level.
   level?: Level | null;
+  risk?: RoadmapRisk;
 }
 
 // What changed against the audit before this one, from its sealed report.
@@ -840,6 +893,12 @@ export interface ReportChanges {
   checks: { id: string; name: string; from: boolean | null; to: boolean | null }[];
 }
 
+export interface ReportBaseline {
+  audit: string;
+  date: string;
+  repoLevel: Level | null;
+}
+
 export interface ReportProgress {
   history: { date: string; kind: string; result: string; note: string | null; levels: Record<string, Level | null>; repoLevel: Level | null; rubric: string }[];
   closed: { title: string; closed: string; expected: string; observed: string }[];
@@ -847,6 +906,8 @@ export interface ReportProgress {
   rubricChanges: { date: string; from: string; to: string }[];
   // Null when the previous audit's sealed report isn't readable here.
   changes?: ReportChanges | null;
+  // First (baseline) audit in history when distinct from the previous audit, for cumulative delta.
+  baseline?: ReportBaseline | null;
 }
 
 export interface ReportDetails {
@@ -872,6 +933,12 @@ export interface ReportDetails {
   assets: { kind: string; path: string; authors: string[]; lastChanged: string | null; status: string; ok: boolean }[];
   missingAssets: string[];
   signals: Signal[];
+  // Concrete engineering gaps worth fixing once Level 2 passes, with explicit payoff.
+  engineeringGaps?: PostLevel2Gap[];
+  // Explicit fix / waive / ignore guidance for non-blocking safety items listed for review.
+  safetyGuidance?: SafetyGuidanceItem[];
+  // Flaky test rerun evidence observed during the audit (Part 5 signal).
+  flaky?: FlakyReport | null;
   // Every row, current or not; supersededBy names the row that is now the result for the same check,
   // component and command. repro reruns the step from a clean checkout, or is null when nothing ran.
   evidence: { id: string; check: string; component: string | null; ran: string; where: string; result: string; summary: string; durationMs?: number | null; repro?: string | null; supersededBy?: string | null }[];

@@ -1,6 +1,8 @@
 import { citeOf } from "./cite.ts";
 import { levelResult, stateWord } from "./format.ts";
+import { level3Run, previousAtLevel3 } from "./levels.ts";
 import type { ModelInput } from "./model.ts";
+import { windowLabel } from "./outcomes.ts";
 import { INSTRUCTION_RULES, SAFETY_RULES } from "./static.ts";
 import type { Audit, CondId, CondState, Evidence, Explanation, InstructionItem, ReportJson, ReportWaivers, SafetyFinding } from "./types.ts";
 import { verdictWord } from "./verdict.ts";
@@ -142,6 +144,52 @@ function conditions(input: ModelInput): Explanation[] {
       const offline = (c === "clean.test" || c === "clean.offline" || c === "faults") && evs.some((e) => e.where === "container" && e.result !== "not_run") ? ` ${OFFLINE_RULE}` : "";
       const canary = c === "commands" && rubric.canary?.typecheck ? ` ${CANARY_RULE}` : "";
       out.push({ kind: "condition", subject: repo ? `repo: ${rubric.conditions[c].label}` : `${comp.id}: ${rubric.conditions[c].label}`, result: stateWord(d.state), ran: ranOf(evs, rubric), where: evs.length ? places(audit, evs) : repo ? STATIC_PLACE : "not run", happened: d.reason, rule: conditionRule(input, c, d.state) + offline + canary, cite: citeOf(c) });
+    }
+    const compRes = input.levels.get(comp.id);
+    const o = audit.outcomes;
+    const targets = input.roadmap.targets;
+    if (compRes && compRes.level >= 3 && o && targets) {
+      const a = o.byComponent[comp.id] ?? o.agent;
+      const w = windowLabel(o);
+      const mergePct = a.opened ? Math.round((a.merged / a.opened) * 100) : 0;
+      const targetMergePct = Math.round(targets.mergeRate * 100);
+      const firstPassPct = a.firstTimeCiKnown ? Math.round((a.firstTimeCiPass / a.firstTimeCiKnown) * 100) : 0;
+      const targetFirstPassPct = Math.round(targets.firstPass * 100);
+      const crPct = a.opened ? Math.round((a.changesRequested / a.opened) * 100) : 0;
+      const targetCrPct = Math.round(targets.maxChangesRequested * 100);
+      const floor = Math.max(rubric.level3.absoluteMinAgentPRs, targets.minAgentPrs);
+      const ownerNote = input.roadmap.owner ? `, owner recorded (${input.roadmap.owner})` : "";
+      const sourceWhere = o.source === "gh" ? "read from GitHub pull requests through gh" : "read from a recorded PR file";
+      out.push({
+        kind: "condition",
+        subject: `${comp.id}: agent PRs meet the team's targets`,
+        result: stateWord("met"),
+        ran: `${a.opened} agent PRs and ${o.control.opened} other PRs in ${w}`,
+        where: sourceWhere,
+        happened: `merged ${mergePct}% (${a.merged} of ${a.opened}) against at least ${targetMergePct}%, first-time CI pass ${firstPassPct}% (${a.firstTimeCiPass} of ${a.firstTimeCiKnown}) against at least ${targetFirstPassPct}%, change requests ${crPct}% (${a.changesRequested} of ${a.opened}) against at most ${targetCrPct}%, over ${a.opened} agent PRs (target at least ${floor})${ownerNote}`,
+        rule: `Level 3 needs it: agent PRs meet the team's targets over at least ${floor} agent PRs${rubric.level3.owner === "required" ? " with a recorded owner" : ""}. ${STATE_RULE.met}`,
+        cite: citeOf("outcomes"),
+      });
+      if (compRes.level >= 4) {
+        const runOpts = { production: !audit.seed.pinned && !audit.clockPinned && o.source !== "file", from: o.window.from, minOpened: rubric.level3.absoluteMinAgentPRs };
+        const run = level3Run(input.history, comp.id, runOpts);
+        const base = rubric.level4.rule === "streak" ? run[0] : previousAtLevel3(input.history, comp.id);
+        const windows = run.length + 1;
+        const neededVolume = base ? rubric.level4.volumeMultiplier * base.opened : null;
+        const baseCrPct = base && base.opened ? Math.round((base.changesRequested / base.opened) * 100) : null;
+        out.push({
+          kind: "condition",
+          subject: `${comp.id}: agent PR volume grows while the targets hold`,
+          result: stateWord("met"),
+          ran: base ? `${a.opened} agent PRs in ${w} compared with ${base.opened} in the baseline Level 3 window (${windows} consecutive windows)` : `${a.opened} agent PRs in ${w}`,
+          where: `${sourceWhere} and audit history`,
+          happened: base
+            ? `agent PR volume reached ${a.opened} against at least ${neededVolume} (${rubric.level4.volumeMultiplier}x the baseline ${base.opened}), with change requests at ${crPct}% against at most ${baseCrPct}% across ${windows} consecutive windows (target ${rubric.level4.consecutiveWindows})`
+            : "agent PR volume grew across back-to-back windows while the Level 3 targets held",
+          rule: `Level 4 needs it: targets hold across at least ${rubric.level4.consecutiveWindows} consecutive windows while agent PR volume grows by at least ${rubric.level4.volumeMultiplier}x without change requests rising. ${STATE_RULE.met}`,
+          cite: citeOf("outcomes"),
+        });
+      }
     }
   }
   return out;

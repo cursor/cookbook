@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { activeComponents } from "../skill/agent-readiness/scripts/lib/levels.ts";
-import { updateRoadmap } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
+import { renderRoadmapRisk, riskOf, roadmapRiskReport, updateRoadmap } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
 import type { RoadmapContext } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
+import { validateAgainst } from "../skill/agent-readiness/scripts/lib/schema.ts";
 import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import type { Audit, Roadmap } from "../skill/agent-readiness/scripts/lib/types.ts";
 import type { AuditSpec } from "./helpers.ts";
@@ -139,5 +140,48 @@ describe("roadmap", () => {
     const api = third.roadmap.items.find((i) => i.id === "clean.test:api")!;
     assert.equal(api.observed!.value, "20% (1 of 5) to 78% (7 of 9)");
     assert.deepEqual(api.observed!.sharedWith, ["faults:api"]);
+  });
+
+  test("every roadmap item carries a deterministic risk rating and roadmapRiskReport/renderRoadmapRisk format it cleanly", () => {
+    const secret = { id: "saf-001", kind: "secret" as const, file: "config/prod.env", line: 2, detail: "Stripe live key", blocking: true };
+    const stale = [{ id: "ins-1", source: "AGENTS.md", line: 3, kind: "command" as const, text: "pnpm test", category: "replay" as const, staticResult: "fail" as const, result: "fail" as const, reason: "uses pnpm, but the repo uses npm" }];
+    const audit = makeAudit({ ...mixed, safety: [secret], instructions: stale, toolchainPinned: false });
+    const r = updateRoadmap(null, ctxFor(audit));
+    assert.deepEqual(validateAgainst("roadmap", r.roadmap), []);
+    const byId = new Map(r.roadmap.items.map((i) => [i.id, i]));
+    assert.equal(byId.get("safety:secret")!.risk?.level, "critical");
+    assert.equal(byId.get("clean.test:api")!.risk?.level, "high");
+    assert.equal(byId.get("faults:worker")!.risk?.level, "high");
+    assert.equal(byId.get("instructions:repo")!.risk?.level, "medium");
+    assert.equal(byId.get("toolchain:repo")!.risk?.level, "medium");
+    assert.equal(byId.get("owner")!.risk?.level, "low");
+    assert.equal(byId.get("targets")!.risk?.level, "low");
+
+    const readyRoadmap = updateRoadmap(null, ctxFor(makeAudit({ components: [{ id: "shared", share: 1, faults: "pass" }] }))).roadmap;
+    assert.equal(readyRoadmap.items.find((i) => i.id === "delegate:shared")!.risk?.level, "low");
+
+    const report = roadmapRiskReport(r.roadmap);
+    assert.equal(report.schema, "agent-readiness/roadmap-risk@1");
+    assert.equal(report.counts.critical, 1);
+    assert.ok(report.counts.high >= 2);
+    assert.equal(report.items[0].risk, "critical");
+    assert.equal(report.items[0].id, "safety:secret");
+    // Severity ordering is monotonically non-decreasing.
+    const rank = { critical: 0, high: 1, medium: 2, low: 3 };
+    for (let i = 1; i < report.items.length; i++) {
+      assert.ok(rank[report.items[i - 1].risk] <= rank[report.items[i].risk]);
+    }
+
+    const text = renderRoadmapRisk(r.roadmap);
+    assert.match(text, /^Roadmap risk: \d+ open items \(1 critical, /);
+    assert.match(text, /\[CRITICAL\] Step \d+.*Remove committed secrets/);
+    assert.match(text, /Why: Committed secrets expose live credentials/);
+    assert.deepEqual(JSON.parse(renderRoadmapRisk(r.roadmap, { json: true })), report);
+
+    // Works on legacy items without stored risk.
+    const legacy = { ...r.roadmap, items: r.roadmap.items.map(({ risk: _r, ...rest }) => rest) };
+    assert.equal(roadmapRiskReport(legacy).items[0].risk, "critical");
+    assert.equal(riskOf(legacy.items.find((i) => i.id === "safety:secret")!).level, "critical");
+    assert.equal(renderRoadmapRisk({ ...r.roadmap, items: r.roadmap.items.map((i) => ({ ...i, status: "done" })) }), "Roadmap risk: no open items.");
   });
 });

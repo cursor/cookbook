@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { renderHtml } from "../skill/agent-readiness/scripts/lib/render-html.ts";
-import { ladderLine, nextMove, pageNumbers, shortReason, trendLine } from "../skill/agent-readiness/scripts/lib/format.ts";
+import { changeSummary, ladderLine, nextMove, pageNumbers, shortReason, trendLine } from "../skill/agent-readiness/scripts/lib/format.ts";
+import { baselineAndLastAudits } from "../skill/agent-readiness/scripts/lib/history.ts";
 import { renderMarkdown, scaleLine } from "../skill/agent-readiness/scripts/lib/render.ts";
 import { validatePart1 } from "../support/evals/lib/part1.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
@@ -157,5 +158,62 @@ describe("report.html", () => {
     assert.ok(html.includes("api sets the level: &lt;its tests&gt; &amp; more"));
     for (const [, id] of html.matchAll(/href="#(ev-\d+)"/g)) assert.ok(html.includes(`<tr id="${id}">`), id);
     assert.match(html, /This is the first audit/);
+  });
+
+  test("renders unowned code share, baseline + last audit delta, flaky rerun signal, and source-file fault reach in Markdown and HTML", () => {
+    const firstLine = line("aud-1", "2026-10-01", { api: 0, worker: 0, shared: 0 }, 0);
+    const secondLine = line("aud-2", "2026-10-15", { api: 1, worker: 1, shared: 2 }, 1);
+    const pair = baselineAndLastAudits([firstLine, secondLine]);
+    assert.equal(pair.baseline?.id, "aud-1");
+    assert.equal(pair.last?.id, "aud-2");
+    assert.equal(pair.distinct, true);
+
+    const prevReport = reportFor(makeAudit({ components: [{ id: "api", share: 0.56, faults: "fail" }, { id: "worker", share: 0.27, faults: "fail" }, { id: "shared", share: 0.15, faults: "pass" }] }), [firstLine]);
+    const audit = makeAudit({
+      id: "aud-3",
+      rubric: "2026-12-beta",
+      components: [{ id: "api", share: 0.5, faults: "pass" }, { id: "worker", share: 0.2, faults: "pass" }, { id: "shared", share: 0.1, faults: "pass" }],
+    });
+    audit.profile!.ownership = { changes: 100, unowned: 20, unownedShare: 0.2, unownedTop: ["docs/", "scripts/"], counted: true };
+    // Simulate Wave 2B optional reach fields on faults evidence.
+    const apiFaults = audit.evidence.find((e) => e.component === "api" && e.condition === "faults")!;
+    (apiFaults as unknown as Record<string, unknown>).estimate = { planted: 10, decided: 10, caught: 9, rate: 0.9, low: 0.6, high: 0.99, verdict: "strong", carried: 0, filesReached: 4, sourceFiles: 12 };
+    // Simulate flaky test rerun evidence (superseded fail followed by pass on same command/network).
+    const apiTest = audit.evidence.find((e) => e.component === "api" && e.kind === "test")!;
+    audit.evidence.push({ ...apiTest, id: "ev-098", result: "fail", summary: "test failed before rerun", supersededBy: apiTest.id });
+
+    const r = reportFor(audit, [firstLine, secondLine], null, prevReport);
+    const beta = loadRubric("2026-12-beta");
+    assert.deepEqual(validateAgainst("report", r), []);
+    assert.deepEqual(validatePart1(r, beta), []);
+    // Baseline + last audit delta in Part 1 numbers and changeSummary
+    assert.match(changeSummary(r) ?? "", /Up from Level 1 since Oct 27 \(up from Level 0 since baseline \(Oct 1\)\)/);
+    assert.match(pageNumbers(r)[0].comparison, /first audit: 0 of 3; last audit: 1 of 3/);
+    // Fault reach on component
+    assert.deepEqual(r.components.included.find((c) => c.id === "api")!.faultReach, { reached: 4, total: 12 });
+    // Flaky signal in Part 5
+    assert.equal(r.details.flaky?.detected, true);
+    assert.ok(r.details.signals.some((s) => s.id === "flaky_tests" && s.found === true));
+
+    const md = renderMarkdown(r, beta);
+    const html = renderHtml(r);
+    // Unowned code share in both MD and HTML
+    assert.match(md, /Unowned changes:.*20% of recent changes sit outside any component or satellite \(mostly docs\/ and scripts\/\)/);
+    assert.match(html, /Unowned changes:.*20% of recent changes sit outside any component or satellite \(mostly docs\/ and scripts\/\)/);
+    assert.match(md, /Unowned code share: 20%/);
+    assert.match(html, /Unowned code share:.*20%/);
+    // Baseline + last delta in both MD and HTML
+    assert.match(md, /up from Level 0 since baseline \(Oct 1\)/);
+    assert.match(html, /up from Level 0 since baseline \(Oct 1\)/);
+    // Flaky test rerun signal in both MD and HTML
+    assert.match(md, /\| Flaky test reruns \| yes \|/);
+    assert.match(html, /<td>Flaky test reruns<\/td><td>yes<\/td>/);
+    assert.match(md, /flaky tests \(rerun evidence reported in part 5, not scored\)/);
+    assert.match(html, /flaky tests \(rerun evidence reported in part 5, not scored\)/);
+    // Source-file fault reach in both MD and HTML
+    assert.match(md, /faults planted in 4 of 12 source files/);
+    assert.match(html, /faults planted in 4 of 12 source files/);
+    assert.match(md, /Fault reach: api: faults planted in 4 of 12 source files\./);
+    assert.match(html, /Fault reach: api: faults planted in 4 of 12 source files\./);
   });
 });

@@ -6,7 +6,7 @@ import { provingPlace } from "./rubric.ts";
 import type { CompStates } from "./score.ts";
 import { commandsFor, gatingInstruction, heldForReview } from "./score.ts";
 import { removalAdvice } from "./secrets.ts";
-import type { Audit, CondId, CondState, Component, Effort, Evidence, Fix, Level, OutcomeStats, OutcomesSnapshot, Roadmap, RoadmapItem, SafetyFinding, Watch } from "./types.ts";
+import type { Audit, CondId, CondState, Component, Effort, Evidence, Fix, Level, OutcomeStats, OutcomesSnapshot, RiskLevel, Roadmap, RoadmapItem, RoadmapRisk, RoadmapStatus, SafetyFinding, Watch } from "./types.ts";
 import { fill, nowIso } from "./util.ts";
 import { verdictOf } from "./verdict.ts";
 import { serviceLabel } from "./diagnose.ts";
@@ -247,7 +247,7 @@ function expectedFor(c: Candidate, ctx: RoadmapContext): RoadmapItem["expected"]
     return { outcome: "Agents stop following stale steps.", watch: watchFor("changes_requested", "repo", outcomes, rubric) };
   }
   if (c.template.startsWith("safety")) return { outcome: "Agents can do normal work without production access.", watch: watchFor("first_time_ci_pass", "repo", outcomes, rubric) };
-  if (c.template === "toolchain" || c.template === "lockfile") return { outcome: "Agents, CI and laptops build with the same versions.", watch: watchFor("first_time_ci_pass", "repo", outcomes, rubric) };
+  if (c.template === "toolchain" || c.template === "lockfile") return { outcome: "Agents, CI and laptops build with the same versions, preventing environment-only CI failures.", watch: watchFor("first_time_ci_pass", "repo", outcomes, rubric) };
   if (c.template === "delegate") return { outcome: `The next report has real agent PR numbers for ${scope}, which Level 3 is measured on.`, watch: watchFor("merged", scope, outcomes, rubric) };
   if (c.template === "drive") return { outcome: `Agents can show a change working in the running ${scope}, not only in its tests, so fewer merged agent PRs need reverting.`, watch: watchFor("reverted", scope, outcomes, rubric) };
   if (c.template === "targets") return { outcome: "Each report shows how far agent PRs are from Level 3.", watch: watchFor("merged", "repo", outcomes, rubric) };
@@ -489,12 +489,169 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
   const sn = delegates.filter((d) => d.status === "start_now").sort((a, b) => (shares.get(b.id.split(":").pop()!) ?? 0) - (shares.get(a.id.split(":").pop()!) ?? 0));
   startNow = sn[0] ?? null;
   fillObserved(roadmap, ctx);
+  for (const item of roadmap.items) item.risk = riskOf(item, ctx);
   roadmap.items.sort((a, b) => a.order - b.order);
   if (ctx.decisionsOnly) {
     for (const t of top) t.status = "later";
     return { roadmap, top: [], startNow: null, levels };
   }
   return { roadmap, top, startNow, levels };
+}
+
+export const RISK_ORDER: Record<RiskLevel, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+
+function riskTag(level: RiskLevel): string {
+  switch (level) {
+    case "critical":
+      return "CRITICAL";
+    case "high":
+      return "HIGH";
+    case "medium":
+      return "MEDIUM";
+    case "low":
+      return "LOW";
+    default: {
+      const never: never = level;
+      return never;
+    }
+  }
+}
+
+function itemShare(item: RoadmapItem, ctx?: Pick<RoadmapContext, "components" | "active">): number {
+  if (item.impact > 0) return item.impact;
+  if (!ctx) return 0;
+  const targetComps = new Set(item.fixes.map((f) => f.component));
+  if (targetComps.has("*")) return ctx.components.filter((c) => ctx.active.has(c.id)).reduce((s, c) => s + c.changeShare, 0);
+  return ctx.components.filter((c) => targetComps.has(c.id)).reduce((s, c) => s + c.changeShare, 0);
+}
+
+function itemTouchesActive(item: RoadmapItem, ctx?: Pick<RoadmapContext, "components" | "active">): boolean {
+  if (!ctx || item.impact > 0) return true;
+  if (item.fixes.length === 0) return true;
+  return item.fixes.some((f) => f.component === "*" || ctx.active.has(f.component));
+}
+
+// Deterministic per-gap risk rating based on security blast radius, clean-checkout verifiability,
+// and active change-share exposure.
+export function riskOf(item: RoadmapItem, ctx?: Pick<RoadmapContext, "components" | "active">): RoadmapRisk {
+  const share = itemShare(item, ctx);
+  const sharePct = Math.round(share * 100);
+  const shareNote = sharePct > 0 ? ` (${sharePct}% of recent changes)` : "";
+  const active = itemTouchesActive(item, ctx);
+  const t = item.template;
+
+  if (t === "safety:secret") return { level: "critical", rationale: "Committed secrets expose live credentials directly to agents and build logs." };
+  if (t === "safety:hook") return { level: "critical", rationale: "A network-piped install hook executes unreviewed remote code on every clean install." };
+  if (t === "safety:credential" || t === "clean.test:credential") return { level: "critical", rationale: `Normal builds or tests require production credentials${shareNote}, expanding agent blast radius to live systems.` };
+
+  if (t === "safety:review") return { level: "high", rationale: "Secret-like literals in shipped code risk credential exposure until reviewed, removed, or waived." };
+  if (t === "clean.install") {
+    return active
+      ? { level: "high", rationale: `Clean checkouts cannot install dependencies${shareNote}, blocking every automated agent run.` }
+      : { level: "medium", rationale: `Clean checkouts cannot install dependencies in a low-activity component${shareNote}.` };
+  }
+  if (t === "clean.build") {
+    return active
+      ? { level: "high", rationale: `Clean checkouts cannot build${shareNote}, blocking agents from compiling changes.` }
+      : { level: "medium", rationale: `Clean checkouts cannot build in a low-activity component${shareNote}.` };
+  }
+  if (t === "clean.test:missing") {
+    return active
+      ? { level: "high", rationale: `No test command exists${shareNote}, leaving agent changes completely unverified.` }
+      : { level: "medium", rationale: `No test command exists in a low-activity component${shareNote}.` };
+  }
+  if (t === "clean.test:service") {
+    return active
+      ? { level: "high", rationale: `Required local services do not start in a clean checkout${shareNote}, blocking agents from running tests.` }
+      : { level: "medium", rationale: `Required local services do not start in a low-activity component${shareNote}.` };
+  }
+  if (t === "clean.test") {
+    return active
+      ? { level: "high", rationale: `Tests fail from a clean checkout${shareNote}, so agents cannot distinguish their own regressions from setup noise.` }
+      : { level: "medium", rationale: `Tests fail from a clean checkout in a low-activity component${shareNote}.` };
+  }
+  if (t === "clean.offline") {
+    return { level: active ? "high" : "medium", rationale: `Tests require live internet access${shareNote}, breaking verification inside offline agent sandboxes.` };
+  }
+  if (t === "commands:canary") {
+    return { level: active ? "high" : "medium", rationale: `The type-check passes even with a planted type error${shareNote}, giving agents a false green signal.` };
+  }
+  if (t === "faults") {
+    return active && share >= 0.25
+      ? { level: "high", rationale: `Weak fault detection${shareNote} lets regressions pass green CI without catching them.` }
+      : { level: "medium", rationale: `Planted faults survive${shareNote}, leaving logic branches unverified by the test suite.` };
+  }
+
+  if (t === "commands") return { level: "medium", rationale: `Failing build, lint, or type-check commands at HEAD${shareNote} disrupt the verification loop agents rely on.` };
+  if (t === "instructions") return { level: "medium", rationale: "Stale agent instructions mislead agents into failing commands or nonexistent paths on every task." };
+  if (t === "toolchain") return { level: "medium", rationale: "Unpinned toolchain versions let agents, CI, and laptops drift onto incompatible runtimes." };
+  if (t === "lockfile") return { level: "medium", rationale: "Unreproducible installs let dependency drift break agent runs independently of code changes." };
+  if (t === "drive") return { level: "medium", rationale: "Without a scripted app-driving harness, unit tests can pass while the running app is broken." };
+
+  if (t === "owner") return { level: "low", rationale: "Naming an owner establishes accountability for setup approvals, targets, and recurring rechecks." };
+  if (t === "targets") return { level: "low", rationale: "Recording Level 3 targets defines the outcome bar for delegating work to agents." };
+  if (t === "delegate") return { level: "low", rationale: "Delegating scoped tasks to agents produces the real PR data needed to measure Level 3 outcomes." };
+  return { level: "low", rationale: "Supports readiness governance and incremental rollout without an active security or build blocker." };
+}
+
+export interface RoadmapRiskEntry {
+  id: string;
+  order: number;
+  title: string;
+  status: RoadmapStatus;
+  kind: RoadmapItem["kind"];
+  risk: RiskLevel;
+  rationale: string;
+  impact: number;
+  effort: Effort;
+  unlocks: string;
+  ownerRole: string;
+}
+
+export interface RoadmapRiskReport {
+  schema: "agent-readiness/roadmap-risk@1";
+  owner: string | null;
+  counts: Record<RiskLevel, number>;
+  items: RoadmapRiskEntry[];
+}
+
+export function roadmapRiskReport(roadmap: Roadmap, opts: { includeDone?: boolean } = {}): RoadmapRiskReport {
+  const source = opts.includeDone ? roadmap.items : roadmap.items.filter((i) => i.status !== "done");
+  const items: RoadmapRiskEntry[] = source.map((i) => {
+    const r = i.risk ?? riskOf(i);
+    return {
+      id: i.id,
+      order: i.order,
+      title: i.title,
+      status: i.status,
+      kind: i.kind,
+      risk: r.level,
+      rationale: r.rationale,
+      impact: i.impact,
+      effort: i.effort,
+      unlocks: i.unlocks,
+      ownerRole: i.ownerRole,
+    };
+  });
+  items.sort((a, b) => RISK_ORDER[a.risk] - RISK_ORDER[b.risk] || b.impact - a.impact || EFFORT_ORDER[a.effort] - EFFORT_ORDER[b.effort] || a.order - b.order);
+  const counts: Record<RiskLevel, number> = { critical: 0, high: 0, medium: 0, low: 0 };
+  for (const item of items) counts[item.risk]++;
+  return { schema: "agent-readiness/roadmap-risk@1", owner: roadmap.owner, counts, items };
+}
+
+export function renderRoadmapRisk(roadmap: Roadmap, opts: { includeDone?: boolean; json?: boolean } = {}): string {
+  const report = roadmapRiskReport(roadmap, opts);
+  if (opts.json) return JSON.stringify(report, null, 2);
+  if (report.items.length === 0) return "Roadmap risk: no open items.";
+  const summary = `Roadmap risk: ${report.items.length} ${opts.includeDone ? "" : "open "}${report.items.length === 1 ? "item" : "items"} (${report.counts.critical} critical, ${report.counts.high} high, ${report.counts.medium} medium, ${report.counts.low} low)`;
+  const lines = [summary, ...(report.owner ? [`Owner: ${report.owner}`] : []), ""];
+  for (const item of report.items) {
+    const impact = item.impact > 0 ? `, impact ${Math.round(item.impact * 100)}%` : "";
+    lines.push(`[${riskTag(item.risk)}] Step ${item.order} (${item.status}, ${item.effort}${impact}): ${item.title}`);
+    lines.push(`  Why: ${item.rationale}`);
+    lines.push(`  Unlocks: ${item.unlocks}`);
+  }
+  return lines.join("\n");
 }
 
 function fillObserved(roadmap: Roadmap, ctx: RoadmapContext): void {

@@ -43,7 +43,7 @@
       "type": "object",
       "required": ["level", "rule", "couldBe", "couldBeReason", "setBy", "partialCoverage", "assessedComponents", "outcome", "confidence", "capReasons", "unproven", "next"],
       "properties": {
-        "level": { "$ref": "#/$defs/level" },
+        "level": { "anyOf": [{ "$ref": "#/$defs/level" }, { "type": "null" }] },
         "rule": { "type": "string", "minLength": 1 },
         "couldBe": { "anyOf": [{ "$ref": "#/$defs/level" }, { "type": "null" }] },
         "setBy": { "type": "array", "items": { "type": "string" } },
@@ -79,6 +79,7 @@
               "status": { "$ref": "#/$defs/levelStatus" },
               "capReasons": { "type": "array", "items": { "$ref": "#/$defs/capReason" } },
               "settleBy": { "anyOf": [{ "$ref": "#/$defs/settleBy" }, { "type": "null" }] },
+              "faultReach": { "anyOf": [{ "$ref": "#/$defs/faultReach" }, { "type": "null" }] },
               "scenarios": {
                 "type": "array",
                 "items": { "type": "object", "required": ["id", "label", "level", "couldBe", "unproven"], "properties": { "id": { "$ref": "#/$defs/activity" }, "level": { "anyOf": [{ "$ref": "#/$defs/level" }, { "type": "null" }] } } }
@@ -86,7 +87,7 @@
             }
           }
         },
-        "excluded": { "type": "array", "items": { "type": "object", "required": ["id", "path", "toolchain", "manifest", "lockfile", "changeShare", "reason"], "properties": { "placement": { "enum": ["component", "satellite", "unplaced"] } } } },
+        "excluded": { "type": "array", "items": { "type": "object", "required": ["id", "path", "toolchain", "manifest", "lockfile", "changeShare", "reason"], "properties": { "placement": { "enum": ["component", "satellite", "unplaced"] }, "level": { "type": "null" } } } },
         "unownedShare": { "type": "number", "minimum": 0, "maximum": 1 },
         "unownedTop": { "type": "array", "items": { "type": "string" } }
       }
@@ -129,7 +130,8 @@
         "required": ["rank", "itemId", "title", "startNow", "why", "movesTheNeedle", "watch", "research", "effortAndOwner", "decision", "doneWhen", "dependsOn", "impact", "effort"],
         "properties": {
           "impact": { "type": "number", "minimum": 0, "maximum": 1 },
-          "effort": { "enum": ["small", "medium", "large"] }
+          "effort": { "enum": ["small", "medium", "large"] },
+          "risk": { "$ref": "#/$defs/roadmapRisk" }
         }
       }
     },
@@ -157,7 +159,10 @@
           "items": {
             "type": "object",
             "required": ["id", "order", "title", "status", "statusText", "unlocks", "decision"],
-            "properties": { "status": { "enum": ["done", "in_progress", "next", "start_now", "waiting", "later"] } }
+            "properties": {
+              "status": { "enum": ["done", "in_progress", "next", "start_now", "waiting", "later"] },
+              "risk": { "$ref": "#/$defs/roadmapRisk" }
+            }
           }
         }
       }
@@ -172,8 +177,48 @@
           "items": {
             "type": "object",
             "required": ["id", "label", "found", "detail"],
-            "properties": { "id": { "enum": ["ci", "targeted_tests", "env_sample", "isolation", "agents_md_length", "drive_app"] }, "found": { "type": ["boolean", "null"] } }
+            "properties": { "id": { "enum": ["ci", "targeted_tests", "env_sample", "isolation", "agents_md_length", "drive_app", "flaky_tests"] }, "found": { "type": ["boolean", "null"] } }
           }
+        },
+        "engineeringGaps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "kind", "title", "why", "payoff", "action"],
+            "properties": {
+              "kind": { "enum": ["toolchain", "env_sample", "missed_faults", "targeted_tests", "cursor_setup", "drive_app", "lockfile"] }
+            }
+          }
+        },
+        "safetyGuidance": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["findingId", "subject", "kind", "detail", "recommended", "fix", "waive", "ignore"],
+            "properties": {
+              "recommended": { "enum": ["fix", "waive", "ignore"] }
+            }
+          }
+        },
+        "flaky": {
+          "anyOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["detected", "summary", "items"],
+              "properties": {
+                "detected": { "type": "boolean" },
+                "summary": { "type": "string", "minLength": 1 },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["component", "command", "detail", "evidence"]
+                  }
+                }
+              }
+            }
+          ]
         },
         "levelRules": { "type": "object", "required": ["level1", "level2", "scenarios"] },
         "checks": {
@@ -254,6 +299,8 @@
     }
   },
   "$defs": {
+    "faultReach": { "type": "object", "required": ["reached", "total"], "properties": { "reached": { "type": "integer", "minimum": 0 }, "total": { "type": "integer", "minimum": 1 } } },
+    "roadmapRisk": { "type": "object", "required": ["level", "rationale"], "properties": { "level": { "enum": ["critical", "high", "medium", "low"] }, "rationale": { "type": "string", "minLength": 1 } } },
     "faultTally": { "type": "object", "required": ["planted", "caught", "survived", "notRun"], "properties": { "planted": { "type": "integer", "minimum": 0 }, "caught": { "type": "integer", "minimum": 0 }, "survived": { "type": "integer", "minimum": 0 }, "notRun": { "type": "integer", "minimum": 0 } } },
     "level": { "type": "integer", "minimum": 0, "maximum": 4 },
     "cite": { "anyOf": [{ "type": "string", "pattern": "^AR-01@[0-9.]+ Q[0-9]+$" }, { "type": "null" }] },

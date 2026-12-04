@@ -31,6 +31,14 @@
           "kind": { "enum": ["fix", "decision", "rollout"] },
           "effort": { "enum": ["small", "medium", "large"] },
           "impact": { "type": "number", "minimum": 0, "maximum": 1 },
+          "risk": {
+            "type": "object",
+            "required": ["level", "rationale"],
+            "properties": {
+              "level": { "enum": ["critical", "high", "medium", "low"] },
+              "rationale": { "type": "string", "minLength": 1 }
+            }
+          },
           "expected": {
             "type": "object",
             "required": ["outcome", "watch"],

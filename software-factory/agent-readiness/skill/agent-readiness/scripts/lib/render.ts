@@ -1,6 +1,6 @@
 import type { Rubric } from "./rubric.ts";
 import type { Level, ReportJson } from "./types.ts";
-import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, fmtDuration, levelResult, levelShort, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, waiverHint } from "./format.ts";
+import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, notAssessedLine, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, unownedLine, waiverHint } from "./format.ts";
 
 export { scaleLine } from "./format.ts";
 
@@ -64,6 +64,12 @@ function explanationLines(r: ReportJson): string[] {
   if (ins.length) out.push("#### Agent instructions", "", "<details><summary>Every instruction item</summary>", "", head, "|---|---|---|---|---|---|", ...ins, "", "</details>", "");
   const saf = rows(["safety"]);
   if (saf.length) out.push("#### Safety findings", "", head, "|---|---|---|---|---|---|", ...saf, "");
+  const guidance = r.details.safetyGuidance ?? [];
+  if (guidance.length) {
+    out.push("#### Non-blocking safety guidance (fix / waive / ignore)", "", "| Finding | Recommended | Fix | Waive | Ignore |", "|---|---|---|---|---|");
+    for (const g of guidance) out.push(`| ${cell(g.subject)} (${cell(g.detail)}) | ${g.recommended} | ${cell(g.fix)} | ${cell(g.waive)} | ${cell(g.ignore)} |`);
+    out.push("");
+  }
   const w = r.waivers;
   if (w) {
     out.push("#### Waivers", "", `Read from ${w.file} at the audited commit${w.digest ? ` (sha256 ${w.digest.slice(0, 12)})` : ""}, never from the working copy. A waiver can't cover a Level 1 check.${w.ignored ? ` ${w.ignored.charAt(0).toUpperCase()}${w.ignored.slice(1)}.` : ""}`, "");
@@ -108,6 +114,8 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     out.push("", "Share of changes: the component's share of changed files over the last 90 days.", "");
   }
   if (ex.unassessed) out.push(`- **Not assessed:** ${ex.unassessed.text}.${supportLink(ex.unassessed.supportDoc)}`, "");
+  const unowned = unownedLine(r);
+  if (unowned) out.push(`- **Unowned changes:** ${unowned}.`, "");
   const assumed = assumptionLines(r);
   if (assumed) out.push("<details><summary>What this audit assumed</summary>", "", ...assumed.map((a) => `- **${a.label}:** ${a.text}.`), "", "</details>", "");
 
@@ -139,6 +147,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     const item = r.roadmap.items.find((x) => x.id === a.itemId);
     out.push(`### Step ${stepOf(r, a.itemId) ?? a.rank}: ${a.title} (${a.startNow ? "can start now" : i === 0 ? "do first" : "then"}${isExperimental(item?.level) ? ", experimental" : ""})`, "");
     out.push(`- **How it moves the needle:** ${a.movesTheNeedle}`, `- **Why it matters:** ${a.why}`, `- **Effort and owner:** ${a.effortAndOwner}`);
+    if (a.risk) out.push(`- **Risk:** ${a.risk.level} — ${a.risk.rationale}`);
     if (a.decision) out.push(`- **Decision needed:** ${a.decision}.`);
     if (a.dependsOn.length) out.push(`- **Depends on:** ${list(a.dependsOn)}`);
     const hint = waiverHint(r, a.itemId);
@@ -146,7 +155,23 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     if (a.evidence?.length) out.push(`- **Evidence:** ${a.evidence.map((e) => `\`${e}\``).join(", ")}`);
     out.push("");
   });
-  if (r.actions.length === 0) out.push(r.maturity.assessedComponents === 0 ? "No actions can be planned yet: no component could be assessed, so nothing was checked. Part 1 says why." : noResults ? "No actions can be planned yet: this audit has no real check results to plan from. Part 1 says why." : r.maturity.outcome === "blocked" ? `No actions are open: nothing in the repo blocks Level ${r.maturity.level + 1}. Proving it needs a rerun where this machine's limits don't apply, such as CI with Docker.` : "No actions are open.", "");
+  const engGaps = r.details.engineeringGaps ?? [];
+  if (engGaps.length) {
+    out.push("### Engineering gaps worth fixing next", "");
+    for (const g of engGaps) {
+      out.push(`- **${g.title}:** ${g.why} **Team payoff:** ${g.payoff} **Next step:** ${g.action}`);
+    }
+    out.push("");
+  }
+  const nonBlockingGuidance = r.details.safetyGuidance ?? [];
+  if ((markedLevel(r) ?? 0) >= 2 && nonBlockingGuidance.length) {
+    out.push("### Non-blocking safety items: fix, waive, or ignore", "");
+    for (const g of nonBlockingGuidance) {
+      out.push(`- **${g.subject}** (${g.detail}) — recommended: **${g.recommended}**. Fix: ${g.fix} Waive: ${g.waive} Ignore: ${g.ignore}`);
+    }
+    out.push("");
+  }
+  if (r.actions.length === 0) out.push(r.maturity.assessedComponents === 0 ? "No actions can be planned yet: no component could be assessed, so nothing was checked. Part 1 says why." : noResults ? "No actions can be planned yet: this audit has no real check results to plan from. Part 1 says why." : r.maturity.outcome === "blocked" ? `No actions are open: nothing in the repo blocks Level ${(r.maturity.level ?? 0) + 1}. Proving it needs a rerun where this machine's limits don't apply, such as CI with Docker.` : "No actions are open.", "");
 
   out.push("## 4. Roadmap to the max level", "");
   if (noResults) out.push("This audit added no steps, because it has no real check results to plan from. The roadmap is as the last audit left it.", "");
@@ -199,7 +224,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     const result = c.ok === false ? c.result.split("; ").map((part) => (/^(failed|toolchain|lockfile):/.test(part) ? `**${part}**` : part)).join("; ") : c.result;
     out.push(`| ${c.name} (\`${c.id}\`) | ${c.why}${src} | ${result} | ${c.evidence.slice(0, 6).map((e) => `\`${e}\``).join(", ")}${c.evidence.length > 6 ? ` and ${c.evidence.length - 6} more` : ""} |`);
   }
-  out.push("", `Not assessed by this rubric version, which is different from unknown: ${list(r.details.notAssessed.map((n) => n.charAt(0).toLowerCase() + n.slice(1)))}.`, "");
+  out.push("", notAssessedLine(r), "");
   const levelCell = (level: Level | null, couldBe: Level | null, unproven = false, status?: string) => levelResult({ level, couldBe, unproven, status }, (l) => levelWord(rubric, l));
   out.push("### Levels by component", "", `Repo shape: ${comps.shape === "sampled_monorepo" ? "monorepo, sampled (only the most active supported components are assessed)" : comps.shape}. Each component gets one standard level; scenarios someone added appear under the components they cover.`, "", "| Component | Path | Toolchain | Manifest | Lockfile | Share of changes | Level |", "|---|---|---|---|---|---|---|");
   const file = (f: string | null) => (f ? `\`${f}\`` : "none");
@@ -209,8 +234,11 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   }
   for (const c of comps.excluded) out.push(`| \`${c.id}\` | \`${c.path}\` | ${c.toolchain} | ${file(c.manifest)} | ${file(c.lockfile)} | ${c.reason.startsWith("not a component") ? "n/a" : `${Math.round(c.changeShare * 100)}%`} | not assessed: ${c.reason} |`);
   out.push("", `Repo level: ${levelResult({ level: noResults ? null : r.maturity.level, couldBe: null, unproven: r.maturity.unproven, status: r.maturity.status }, (l) => levelWord(rubric, l))}. ${r.maturity.rule}`, "");
+  if (unowned) out.push(`Unowned code share: ${unowned}.`, "");
+  const reach = faultReachLine(r);
+  if (reach) out.push(reach, "");
   if (r.maturity.capReasons.length) {
-    out.push(r.maturity.unproven ? "What keeps Level 1 unproven on this machine:" : `What holds the repo at Level ${r.maturity.level}:`, "");
+    out.push(r.maturity.unproven ? "What keeps Level 1 unproven on this machine:" : `What holds the repo at Level ${r.maturity.level ?? 0}:`, "");
     for (const c of r.maturity.capReasons) out.push(`- ${c.component === "*" ? "Repo" : `\`${c.component}\``}: ${c.label}, ${stateWord(c.state)} (${c.reason}).`);
     out.push("");
   }

@@ -88,14 +88,16 @@ export function pageNumbers(r: ReportJson): ReportJson["executive"]["numbers"] {
   const here = markedLevel(r);
   return r.executive.numbers.map((n, i) => {
     if (n.value === "not measured") return { ...n, comparison: "Not measured yet: give the audit read access to pull requests, then rerun it to measure this" };
-    if (here !== null && here >= 2 && i === 0) return { ...n, comparison: "Every active component is at Level 2. Level 3 (experimental) is measured on agent PRs, not components" };
-    if (here !== null && here >= 2 && i === 2) return { ...n, comparison: "Nothing is below Level 2. Level 3 (experimental) needs agent PRs that meet targets your team sets" };
-    // With history the sealed comparison is against past audits; page 1 leads with what Level 2 needs.
+    const first = n.comparison.match(/first audit: ([^;.,]+)/i)?.[1];
     const last = n.comparison.match(/last audit: ([^;.,]+)/i)?.[1];
-    if (!last) return n;
+    const hist = first && last ? `first audit: ${first}; last audit: ${last}` : last ? `last audit: ${last}` : null;
+    if (here !== null && here >= 2 && i === 0) return { ...n, comparison: `Every active component is at Level 2${hist ? ` (${hist})` : ""}. Level 3 (experimental) is measured on agent PRs, not components` };
+    if (here !== null && here >= 2 && i === 2) return { ...n, comparison: `Nothing is below Level 2${hist ? ` (${hist})` : ""}. Level 3 (experimental) needs agent PRs that meet targets your team sets` };
+    // With history the sealed comparison is against past audits; page 1 leads with what Level 2 needs.
+    if (!hist) return n;
     const total = n.value.match(/^\d+ of (\d+)$/)?.[1];
-    if (i === 0 && total) return { ...n, comparison: `Level 2 needs ${total} of ${total}; last audit: ${last}` };
-    if (i === 2 && /%$/.test(n.value)) return { ...n, comparison: `Level 2 needs 0%; last audit: ${last}, counting the last 90 days` };
+    if (i === 0 && total) return { ...n, comparison: `Level 2 needs ${total} of ${total}; ${hist}` };
+    if (i === 2 && /%$/.test(n.value)) return { ...n, comparison: `Level 2 needs 0%; ${hist}, counting the last 90 days` };
     return n;
   });
 }
@@ -209,12 +211,24 @@ export function nowLevelText(l: Level | null, unproven: boolean): string {
   return l === null && unproven ? "unproven on this machine (no level, so not a drop)" : levelText(l);
 }
 
-// One line on what changed since the last audit, or null on a first audit.
+// Cumulative change since the first (baseline) audit when distinct from the last audit.
+export function baselineMove(r: ReportJson): string | null {
+  const b = r.progress?.baseline;
+  const now = markedLevel(r);
+  if (!b || b.repoLevel === null || now === null) return null;
+  const since = fmtShortDate(b.date);
+  if (now > b.repoLevel) return `up from Level ${b.repoLevel} since baseline (${since})`;
+  if (now < b.repoLevel) return `down from Level ${b.repoLevel} since baseline (${since})`;
+  return `unchanged from baseline (${since})`;
+}
+
+// One line on what changed since the last audit (and baseline when distinct), or null on a first audit.
 export function changeSummary(r: ReportJson): string | null {
   const move = changeMove(r);
   if (!move) return null;
+  const base = baselineMove(r);
   const closed = r.progress!.closed.length;
-  return `${move}${closed ? `; ${closed} ${closed === 1 ? "step" : "steps"} closed` : ""}`;
+  return `${move}${base ? ` (${base})` : ""}${closed ? `; ${closed} ${closed === 1 ? "step" : "steps"} closed` : ""}`;
 }
 
 // How the repo level moved since the last audit, or null on a first audit.
@@ -245,4 +259,42 @@ export function shortReason(reason: string): string {
 // Signals never set a level; from 2026-12-beta the drive signal can add a later rollout step.
 export function signalsNote(r: ReportJson): string {
   return r.details.signals.some((s) => s.id === "drive_app") ? "These don't set a level. Only the drive-the-app signal can add a roadmap step: a later one, for a component already at Level 2." : "These don't set a level or add a roadmap step.";
+}
+
+// Unowned code share line, when the audit recorded changes outside components and satellites.
+export function unownedLine(r: ReportJson): string | null {
+  const share = r.components.unownedShare;
+  if (typeof share !== "number" || share <= 0) return null;
+  const pctText = `${Math.round(share * 1000) / 10}%`;
+  const top = r.components.unownedTop?.filter(Boolean) ?? [];
+  return `${pctText} of recent changes sit outside any component or satellite${top.length ? ` (mostly ${list(top)})` : ""}`;
+}
+
+// Part 5 "Not assessed by this rubric version" line, clarifying items reported as informational in Part 5.
+export function notAssessedLine(r: ReportJson): string {
+  const ho = r.details.heldOut;
+  const hoScored = Boolean((ho as { scored?: boolean } | undefined)?.scored);
+  const flakyReported = Boolean(r.details.flaky?.detected);
+  const items: string[] = [];
+  for (const raw of r.details.notAssessed) {
+    const lower = raw.charAt(0).toLowerCase() + raw.slice(1);
+    if (/held-out tasks?/i.test(lower)) {
+      if (hoScored) continue;
+      items.push(ho ? `${lower} (reported in part 5, not scored)` : lower);
+      continue;
+    }
+    if (/^flaky tests$/i.test(lower) && flakyReported) {
+      items.push(`${lower} (rerun evidence reported in part 5, not scored)`);
+      continue;
+    }
+    items.push(lower);
+  }
+  return `Not assessed by this rubric version, which is different from unknown: ${list(items)}.`;
+}
+
+// Summary of source-file fault reach across components, when recorded on report.json.
+export function faultReachLine(r: ReportJson): string | null {
+  const reached = r.components.included.filter((c) => c.faultReach && c.faultReach.total > 0);
+  if (!reached.length) return null;
+  return `Fault reach: ${reached.map((c) => `${c.id}: faults planted in ${c.faultReach!.reached} of ${c.faultReach!.total} source ${c.faultReach!.total === 1 ? "file" : "files"}`).join("; ")}.`;
 }

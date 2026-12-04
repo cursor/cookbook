@@ -4,8 +4,10 @@ import { currentEvidence } from "./evidence.ts";
 import { explanationsOf, imagesUsed, waiversOf } from "./explain.ts";
 import { list } from "./format.ts";
 import { heldOutReport } from "./heldout.ts";
+import { baselineAndLastAudits } from "./history.ts";
 import { pinnedRef } from "./images.ts";
 import { LANGUAGE_LABELS, notCheckedFor } from "./languages/index.ts";
+import { level3Run, previousAtLevel3 } from "./levels.ts";
 import type { LevelResult, OutcomeReason } from "./levels.ts";
 import { describeRate, rate, windowLabel } from "./outcomes.ts";
 import { PREVIEW } from "./preview.ts";
@@ -20,7 +22,7 @@ import { sampledScope } from "./scope.ts";
 import type { ComponentResult } from "./seal.ts";
 import { NOT_SUPPORTED, STACKS, SUPPORTED_DOC } from "./support.ts";
 import { citeOf } from "./cite.ts";
-import type { Asset, Audit, CapReason, CommandKind, CondId, Component, ComponentLevel, Evidence, HistoryLine, Level, LevelStatus, MaskedValue, Narration, OutcomeStats, OutcomesSnapshot, Targets, ProofEnvKind, ReportAction, ReportChanges, ReportJson, RevertsSnapshot, Roadmap, RoadmapItem, ScenarioId, SettleBy } from "./types.ts";
+import type { Asset, Audit, CapReason, CommandKind, CondId, Component, ComponentLevel, Evidence, FaultReach, FlakyReport, FlakySignalItem, HistoryLine, Level, LevelStatus, MaskedValue, Narration, OutcomeStats, OutcomesSnapshot, PostLevel2Gap, ProofEnvKind, ReportAction, ReportChanges, ReportJson, RevertsSnapshot, Roadmap, RoadmapItem, SafetyDisposition, SafetyFinding, SafetyGuidanceItem, ScenarioId, SettleBy, Signal, Targets } from "./types.ts";
 import { fmtShortDate, pct, shellQuote, wordCount } from "./util.ts";
 import { WAIVER_FILE } from "./waivers.ts";
 import { CONFIG_FILE } from "./config.ts";
@@ -141,6 +143,7 @@ function action(item: RoadmapItem, rank: number, rubric: Rubric, roadmap: Roadma
     impact: item.impact,
     effort: item.effort,
     evidence: item.evidence,
+    ...(item.risk ? { risk: item.risk } : {}),
   };
 }
 
@@ -375,7 +378,27 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
     return fit(`Level ${rollup.level + 1} couldn't be proved for ${where} because ${why}.${tail}`, `Level ${rollup.level + 1} couldn't be proved for ${where} because ${shortWhy}.${tail}`, `Level ${rollup.level + 1} couldn't be proved for ${where} on this machine.${tail}`);
   }
   if (rollup.level >= 2 && (top.length === 0 || top.every((t) => t.kind !== "fix"))) {
-    if (rollup.level >= 3) return fit("Agent PRs meet your Level 3 targets. Keep the weekly recheck running and widen the work agents take.");
+    if (rollup.level >= 3) {
+      const setBy = leadFirst(input, rollup.setBy.length ? rollup.setBy : active);
+      const where = setBy.length <= 3 ? list(setBy) : `all ${setBy.length} active components`;
+      const many = setBy.length > 1;
+      const lastRecheck = input.history.filter((h) => h.kind === "recheck").at(-1);
+      const recheckNote = lastRecheck?.result === "passed" ? " Recent rechecks passed." : "";
+      if (rollup.level >= 4) {
+        const levelName = `Level 4, ${rubric.scale[4].plain}`;
+        const leadId = setBy[0];
+        const o = input.audit.outcomes;
+        const runOpts = o ? { production: !input.audit.seed.pinned && !input.audit.clockPinned && o.source !== "file", from: o.window.from, minOpened: rubric.level3.absoluteMinAgentPRs } : {};
+        const run = leadId ? level3Run(input.history, leadId, runOpts) : [];
+        const base = leadId ? (rubric.level4.rule === "streak" ? run[0] : previousAtLevel3(input.history, leadId)) : null;
+        const nowAgent = (leadId ? o?.byComponent[leadId] : undefined) ?? o?.agent;
+        const growth = base && nowAgent && base.opened > 0 ? `agent PR volume grew from ${base.opened} to ${nowAgent.opened} while targets held` : "agent PR volume grew across back-to-back windows while targets held";
+        const verb = many ? "reach" : "reaches";
+        return fit(`${where} ${verb} ${levelName}: ${growth}.${recheckNote}`, `${where} ${verb} ${levelName}: ${growth}.`, `${where} ${verb} ${levelName}.`);
+      }
+      const levelName = `Level 3, ${rubric.scale[3].plain}`;
+      return fit(`Agent PRs in ${where} reach ${levelName}, meeting your team's targets.${recheckNote} Widen the work agents take to grow volume.`, `Agent PRs in ${where} reach ${levelName}, meeting your team's targets.${recheckNote}`, `Agent PRs in ${where} reach ${levelName}.`);
+    }
     const one = active.length === 1;
     const where = active.length <= 3 ? list(active) : `all ${active.length} active components`;
     // "builds" only when every active component has a build step that passed; many have none.
@@ -561,9 +584,7 @@ function stats3(input: ModelInput): ReportJson["executive"]["numbers"] {
   const below = belowComps.reduce((s, c) => s + c.changeShare, 0);
   const unprovenOnly = belowComps.length > 0 && belowComps.every((c) => isUnproven(c.id));
   const someUnproven = belowComps.some((c) => isUnproven(c.id));
-  const leveled = input.history.filter((h) => h.kind === "audit" && !h.noLevel && typeof h.repoLevel === "number");
-  const prev = leveled[leveled.length - 1];
-  const first = leveled[0];
+  const { baseline: first, last: prev, distinct } = baselineAndLastAudits(input.history);
   const days = audit.profile?.historyDays ?? 90;
   const readyThen = (h: HistoryLine) => `${h.active.filter((id) => (h.levels[id] ?? 0) >= 2).length} of ${h.active.length}`;
   const belowThen = (h: HistoryLine) => `${pct(h.active.filter((id) => (h.levels[id] ?? 0) < bar).reduce((s, id) => s + (h.shares[id] ?? 0), 0), 1)}%`;
@@ -572,7 +593,7 @@ function stats3(input: ModelInput): ReportJson["executive"]["numbers"] {
   const inactiveNote = inactive.length ? `; ${list(inactive)} ${inactive.length > 1 ? "get" : "gets"} under ${Math.round(rubric.repoLevel.activeShare * 100)}% of changes, so ${inactive.length > 1 ? "they aren't" : "it isn't"} counted` : "";
   let readyComparison = `Level 2 needs ${activeIds.length} of ${activeIds.length}`;
   let belowComparison = `Level ${bar} needs 0%, counting the last ${days} days`;
-  if (prev && first && first.id !== prev.id) {
+  if (distinct && first && prev) {
     readyComparison = `First audit: ${readyThen(first)}; last audit: ${readyThen(prev)}`;
     belowComparison = `First audit: ${belowThen(first)}; last audit: ${belowThen(prev)}, counting the last ${days} days`;
   } else if (prev) {
@@ -624,7 +645,10 @@ function outcomeLabel(level: Level): string {
 function nextLine(input: ModelInput): string {
   const { rubric, rollup } = input;
   const L = rollup.level;
-  if (L >= 4) return "This is the top of the scale. Keep the weekly recheck running.";
+  if (L >= 4) {
+    const verifiedRecheck = input.history.filter((h) => h.kind === "recheck").at(-1)?.result === "passed";
+    return verifiedRecheck ? "This is the top of the scale. Recent rechecks passed; keep them running to hold Level 4." : "This is the top of the scale. Run regular rechecks to verify Level 4 holds over time.";
+  }
   const next = rubric.scale[L + 1];
   if (noneAssessed(input)) return `Next: Level ${L + 1}, ${next.plain}, once a component can be assessed. No condition has been checked yet.`;
   if (notAssessed(input)) return `Next: Level ${L + 1}, ${next.plain}, once a check can run. No condition has been checked yet.`;
@@ -793,7 +817,11 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
   if (checkId === "verify.behavioral_oracle") {
     const parts = assessed.map((c) => {
       const ev = [...audit.evidence].reverse().find((e) => e.condition === "faults" && e.component === c.id);
-      return `${c.id}: ${ev ? ev.summary.replace(/ \(.*$/, "").replace(/; missed.*$/, "") : "not run"}`;
+      if (!ev) return `${c.id}: not run`;
+      const base = ev.summary.replace(/ \(.*$/, "").replace(/; missed.*$/, "");
+      const reach = faultReachOf(ev);
+      const reachNote = reach && !/\bsource files?\b/i.test(base) ? ` (faults planted in ${reach.reached} of ${reach.total} source files)` : "";
+      return `${c.id}: ${base}${reachNote}`;
     });
     const r = byComp(["faults"]);
     return { result: parts.join("; "), ok: r.ok };
@@ -1043,6 +1071,7 @@ export function buildReport(raw: ModelInput): ReportJson {
   const repoUnproven = !none && unprovenLevel1(L, input.rollup.couldBe, caps);
   const repoStatus = levelStatus(none ? null : L, repoUnproven, undetermined(input));
   const prevAudits = input.history.filter((h) => h.kind === "audit");
+  const { baseline: baselineAudit, distinct: hasDistinctBaseline } = baselineAndLastAudits(input.history);
   const allLines = [...input.history, input.currentLine];
   const progress =
     prevAudits.length > 0
@@ -1058,8 +1087,13 @@ export function buildReport(raw: ModelInput): ReportJson {
             })),
           weakening: input.weakening,
           rubricChanges: allLines.slice(1).filter((h, i) => h.rubric !== allLines[i].rubric).map((h, i) => ({ date: h.date, from: allLines[i].rubric, to: h.rubric })),
+          ...(hasDistinctBaseline && baselineAudit ? { baseline: { audit: baselineAudit.id, date: baselineAudit.date, repoLevel: baselineAudit.noLevel || typeof baselineAudit.repoLevel !== "number" ? null : baselineAudit.repoLevel } } : {}),
         }
       : null;
+  const flaky = flakyReportOf(raw.audit);
+  const engineeringGaps = !none && L >= 2 ? postLevel2GapsOf(input) : [];
+  const safetyGuidance = safetyGuidanceOf(audit);
+  const signals = signalsWithFlaky(audit.signals ?? [], raw.audit, flaky);
   const report: ReportJson = {
     schema: "agent-readiness/report@1",
     repo: audit.repo.name,
@@ -1084,7 +1118,7 @@ export function buildReport(raw: ModelInput): ReportJson {
     assumptions: assumptionsOf(input),
     scenarios: (audit.scenarios ?? []).map((s) => ({ id: s.id, label: rubric.scenarios.find((x) => x.id === s.id)!.label, components: s.components })),
     maturity: {
-      level: L,
+      level: none ? null : L,
       rule: `The repo level is ${rubric.repoLevel.rule}.`,
       couldBe: input.rollup.couldBe,
       couldBeReason: input.rollup.couldBe !== null ? "a check that would decide it couldn't run here" : null,
@@ -1126,7 +1160,7 @@ export function buildReport(raw: ModelInput): ReportJson {
         // Several steps can be next at once; only the first says so, the others say which one they run alongside.
         const firstNext = roadmap.items.find((x) => x.status === "next");
         const text = i.status === "next" && firstNext && firstNext.id !== i.id ? `next, alongside step ${firstNext.order}` : statusText(i, roadmap);
-        return { id: i.id, order: i.order, title: i.title, status: i.status, statusText: text, unlocks: i.unlocks, decision: i.decision, level: itemLevel(rubric, i) };
+        return { id: i.id, order: i.order, title: i.title, status: i.status, statusText: text, unlocks: i.unlocks, decision: i.decision, level: itemLevel(rubric, i), ...(i.risk ? { risk: i.risk } : {}) };
       }),
     },
     progress,
@@ -1173,7 +1207,10 @@ export function buildReport(raw: ModelInput): ReportJson {
         : null,
       assets: audit.assets.map((a: Asset) => ({ kind: a.kind, path: a.path, authors: a.authors.map((x) => x.name), lastChanged: a.lastChanged, status: a.status, ok: a.ok })),
       missingAssets: missingList(audit.assets),
-      signals: audit.signals ?? [],
+      signals,
+      ...(engineeringGaps.length ? { engineeringGaps } : {}),
+      ...(safetyGuidance.length ? { safetyGuidance } : {}),
+      ...(flaky ? { flaky } : {}),
       evidence: raw.audit.evidence.map((e) => {
         const blocked = blockedBy(e);
         return {
@@ -1466,12 +1503,14 @@ function componentsOf(input: ModelInput): ReportJson["components"] {
         const undet = !none && Boolean(l?.undetermined);
         const status = levelStatus(level, unproven, undet);
         const scenarios = [...(input.scenarioLevels.get(c.id) ?? new Map<ScenarioId, LevelResult>()).entries()].map(([sid, s]) => ({ id: sid, label: input.rubric.scenarios.find((x) => x.id === sid)!.label, level: none ? null : s.level, couldBe: none ? null : s.couldBe, unproven: unproven && s.level === 0 && s.couldBe === 1 }));
-        return { ...row(c), placement: "component" as const, active: input.active.has(c.id), level: undet ? null : level, couldBe, unproven, status, provenIn: level === null || undet ? null : provenIn(input, [c.id], status, level), settleBy: settleBy(input, status, caps), capReasons: caps, scenarios };
+        const faultEv = [...input.audit.evidence].reverse().find((e) => e.condition === "faults" && e.component === c.id);
+        const reach = faultEv ? faultReachOf(faultEv) : null;
+        return { ...row(c), placement: "component" as const, active: input.active.has(c.id), level: undet ? null : level, couldBe, unproven, status, provenIn: level === null || undet ? null : provenIn(input, [c.id], status, level), settleBy: settleBy(input, status, caps), capReasons: caps, scenarios, ...(reach ? { faultReach: reach } : {}) };
       }),
     excluded: [
-      ...comps.filter((c) => !c.assessed).map((c) => ({ ...row(c), placement: "component" as const, reason: c.notAssessedReason ?? "not assessed" })),
-      ...(input.audit.profile?.satellites ?? []).map((s) => ({ id: s.path.split("/").pop() || s.path, path: s.path, toolchain: s.toolchain, manifest: s.manifest, lockfile: null, changeShare: s.changeShare ?? 0, placement: "satellite" as const, reason: `not a component: ${s.reason}` })),
-      ...(input.audit.profile?.units ?? []).filter((u) => u.placement === "unplaced").map((u) => ({ id: u.path.split("/").pop() || u.path, path: u.path, toolchain: "unknown", manifest: u.manifest, lockfile: null, changeShare: 0, placement: "unplaced" as const, reason: `not placed: ${u.reason}` })),
+      ...comps.filter((c) => !c.assessed).map((c) => ({ ...row(c), placement: "component" as const, level: null, reason: c.notAssessedReason ?? "not assessed" })),
+      ...(input.audit.profile?.satellites ?? []).map((s) => ({ id: s.path.split("/").pop() || s.path, path: s.path, toolchain: s.toolchain, manifest: s.manifest, lockfile: null, changeShare: s.changeShare ?? 0, placement: "satellite" as const, level: null, reason: `not a component: ${s.reason}` })),
+      ...(input.audit.profile?.units ?? []).filter((u) => u.placement === "unplaced").map((u) => ({ id: u.path.split("/").pop() || u.path, path: u.path, toolchain: "unknown", manifest: u.manifest, lockfile: null, changeShare: 0, placement: "unplaced" as const, level: null, reason: `not placed: ${u.reason}` })),
     ],
     ...(ownership ? { unownedShare: ownership.unownedShare, unownedTop: ownership.unownedTop } : {}),
   };
@@ -1512,4 +1551,270 @@ function missingList(assets: Asset[]): string[] {
   if (!assets.some((a) => a.kind === "skill")) missing.push("skills");
   if (!assets.some((a) => a.kind === "hooks")) missing.push("hooks");
   return missing;
+}
+
+// Reads optional source-file fault reach recorded on the faults evidence row (from Wave 2B's
+// FaultEstimate/Evidence reach fields or summary text) without tightly coupling to FaultEstimate.
+export function faultReachOf(ev: Evidence): FaultReach | null {
+  const rec = ev as unknown as Record<string, unknown>;
+  const est = ev.estimate as unknown as Record<string, unknown> | undefined;
+  const pickPair = (obj: unknown): FaultReach | null => {
+    if (!obj || typeof obj !== "object") return null;
+    const o = obj as Record<string, unknown>;
+    const reached = [o.reached, o.reachedFiles, o.filesReached, o.plantedFiles, o.sourceFilesReached].find((x) => typeof x === "number" && Number.isFinite(x)) as number | undefined;
+    const total = [o.total, o.totalFiles, o.sourceFiles, o.totalSourceFiles, o.candidateFiles].find((x) => typeof x === "number" && Number.isFinite(x)) as number | undefined;
+    if (typeof reached === "number" && typeof total === "number" && total > 0 && reached >= 0) return { reached: Math.floor(reached), total: Math.floor(total) };
+    return null;
+  };
+  const direct = pickPair(est?.reach) ?? pickPair(est?.sourceFileReach) ?? pickPair(est) ?? pickPair(rec.faultReach) ?? pickPair(rec.sourceFileReach);
+  if (direct) return direct;
+  const m = ev.summary.match(/\bin (\d+) of (\d+) source files?\b/i);
+  if (m) {
+    const reached = Number(m[1]);
+    const total = Number(m[2]);
+    if (Number.isFinite(reached) && Number.isFinite(total) && total > 0 && reached >= 0) return { reached, total };
+  }
+  return null;
+}
+
+// Concrete post-Level-2 engineering improvements with explicit "why it matters" and team payoff.
+function postLevel2GapsOf(input: ModelInput): PostLevel2Gap[] {
+  const { audit, components, states } = input;
+  const gaps: PostLevel2Gap[] = [];
+  const assessed = components.filter((c) => c.assessed);
+  const anyState = assessed[0] ? states.get(assessed[0].id) : undefined;
+  const signals = audit.signals ?? [];
+
+  const missingTools = audit.profile?.toolchain && !audit.profile.toolchain.pinned ? audit.profile.toolchain.missing : [];
+  if (anyState?.toolchain.state === "not_met" || missingTools.length > 0) {
+    const what = missingTools.length ? list(missingTools) : "the runtime version (.nvmrc or engines.node)";
+    const advice = missingTools.length
+      ? missingTools.map((m) => (m.includes("Node") ? "add `.nvmrc` or `engines.node` in `package.json`" : m.includes("Python") ? "add `.python-version`" : `set \`packageManager\` for ${m}`)).join("; ")
+      : "add `.nvmrc` or `engines.node` (or the equivalent toolchain version file)";
+    gaps.push({
+      id: "eng:toolchain",
+      kind: "toolchain",
+      title: `Pin toolchain versions (${what})`,
+      why: `Without ${what}, agents, CI, and developer laptops can silently run different runtime versions and hit environment-only failures.`,
+      payoff: "Eliminates version-drift flakes across local dev, CI, and cloud sandboxes so red runs point to real code defects.",
+      action: `Commit version pins (${advice}).`,
+    });
+  }
+
+  const envSig = signals.find((s) => s.id === "env_sample");
+  if (envSig && envSig.found === false) {
+    gaps.push({
+      id: "eng:env_sample",
+      kind: "env_sample",
+      title: "Add or complete `.env.example`",
+      why: `${envSig.detail}. Without a checked-in variable template, agents have to grep source files or guess required configuration names.`,
+      payoff: "Gives agents and new engineers one self-documenting config contract, cutting setup trial-and-error and preventing hardcoded defaults.",
+      action: "Commit `.env.example` naming every required variable with safe non-secret defaults or placeholders.",
+    });
+  }
+
+  const missedByComp: { id: string; count: number }[] = [];
+  for (const c of assessed) {
+    const ev = [...audit.evidence].reverse().find((e) => e.condition === "faults" && e.component === c.id);
+    if (!ev) continue;
+    const currentMissed = ev.missedFaults?.length ?? (ev.estimate ? Math.max(0, ev.estimate.decided - ev.estimate.caught) : 0);
+    const carriedMissed = ev.estimate ? Math.max(0, ev.estimate.carried - (ev.estimate.carriedCaught ?? 0)) : 0;
+    const totalMissed = Math.max(currentMissed, carriedMissed);
+    if (totalMissed > 0) missedByComp.push({ id: c.id, count: totalMissed });
+  }
+  if (missedByComp.length > 0) {
+    const total = missedByComp.reduce((s, x) => s + x.count, 0);
+    const names = list(missedByComp.map((x) => x.id));
+    gaps.push({
+      id: "eng:missed_faults",
+      kind: "missed_faults",
+      title: `Cover ${total} missed fault ${total === 1 ? "branch" : "branches"} in ${names}`,
+      why: `Even though the suite passes Level 2, ${total} planted ${total === 1 ? "fault" : "faults"} still survived in ${names}, leaving real logic branches unguarded.`,
+      payoff: "Closes blind spots where regressions slip past green CI, reducing manual reviewer catches and post-merge reverts.",
+      action: "Inspect the missed fault locations in Part 5's evidence log and add focused assertions for those edge-case branches.",
+    });
+  }
+
+  const targetedSig = signals.find((s) => s.id === "targeted_tests");
+  if (targetedSig && targetedSig.found === false) {
+    gaps.push({
+      id: "eng:targeted_tests",
+      kind: "targeted_tests",
+      title: "Support running a single test file",
+      why: `${targetedSig.detail}. Agents must rerun the full suite on every edit instead of checking the touched file first.`,
+      payoff: "Cuts agent edit-test turnaround time and token burn during iteration before running the full suite.",
+      action: "Expose a test command that accepts a file path or test filter (for example `vitest run <file>`, `node --test <file>`, or `pytest <file>`) and document it in `AGENTS.md`.",
+    });
+  }
+
+  const hasEnv = audit.assets.some((a) => a.kind === "environment");
+  const hasHooks = audit.assets.some((a) => a.kind === "hooks");
+  if (!hasEnv || !hasHooks) {
+    const missingNames = [...(!hasEnv ? ["`.cursor/environment.json`"] : []), ...(!hasHooks ? ["`.cursor/hooks.json`"] : [])];
+    gaps.push({
+      id: "eng:cursor_setup",
+      kind: "cursor_setup",
+      title: `Add ${list(missingNames)} for Cursor agents`,
+      why: `Without ${list(missingNames)}, cloud agents must rediscover setup on every run and lack automated pre-edit or pre-push guardrails.`,
+      payoff: "Makes cloud agent startup faster and deterministic while enforcing safety and verification checks automatically.",
+      action: !hasEnv ? "Run `readiness draft-env` to draft `.cursor/environment.json`, and add `.cursor/hooks.json` for automated guardrails." : "Commit `.cursor/hooks.json` to run lightweight guardrails automatically in agent sessions.",
+    });
+  }
+
+  const driveSig = signals.find((s) => s.id === "drive_app");
+  if (driveSig && driveSig.found === false) {
+    const undriven = driveSig.undriven?.map((u) => u.id) ?? [];
+    gaps.push({
+      id: "eng:drive_app",
+      kind: "drive_app",
+      title: undriven.length ? `Add an app-driving harness for ${list(undriven)}` : "Add a scripted app-driving harness",
+      why: `Unit tests can pass while the running app is broken (${driveSig.detail}).`,
+      payoff: "Lets agents boot the real app, verify user journeys end-to-end, and attach live proof (responses, screenshots, transcripts) to PRs.",
+      action: "Add a Playwright, Cypress, or HTTP smoke harness (or a verify skill with a `Drive` section) and verify one end-to-end journey from a clean checkout.",
+    });
+  }
+
+  const unlocked = assessed.filter((c) => states.get(c.id)?.lockfile.state === "not_met");
+  if (unlocked.length > 0) {
+    gaps.push({
+      id: "eng:lockfile",
+      kind: "lockfile",
+      title: `Make dependency installs reproducible from a lockfile (${list(unlocked.map((c) => c.id))})`,
+      why: `Unreproducible installs (${states.get(unlocked[0].id)!.lockfile.reason}) let transitive package updates break agent runs independently of code changes.`,
+      payoff: "Guarantees identical dependency trees across agents, CI, and developer machines.",
+      action: "Commit the package manager lockfile and install with frozen/locked flags.",
+    });
+  }
+
+  return gaps;
+}
+
+// Explicit fix / waive / ignore guidance for non-blocking safety items listed for review.
+export function safetyGuidanceOf(audit: Audit): SafetyGuidanceItem[] {
+  const nonBlocking = audit.safety.filter((s) => !s.blocking && !s.waived && !s.review);
+  return nonBlocking.map((s) => {
+    const subject = s.file === "." ? "this audit" : `${s.file}${s.line ? `:${s.line}` : ""}`;
+    const match = s.name ? `${s.file}#${s.name}` : `${s.file}${s.line ? `:${s.line}` : ""}`;
+    let recommended: SafetyDisposition;
+    let fix: string;
+    let waive: string;
+    let ignore: string;
+    switch (s.kind) {
+      case "secret": {
+        const synthetic = /\b(test|mock|fixture|example|sample|doc|comment|private|placeholder|dummy)\b/i.test(`${s.file} ${s.detail}`);
+        recommended = synthetic ? "waive" : "fix";
+        fix = "Replace with an obvious dummy placeholder (or read from an env var at runtime) and rotate if it ever granted real access.";
+        waive = `If confirmed synthetic and intentional to keep, commit a waiver in ${WAIVER_FILE} (check: "safety.execution_boundary", match: "${match}") with an expiry <= 180 days.`;
+        ignore = "Safe to leave listed without blocking Level 2 only if confirmed synthetic and non-sensitive.";
+        break;
+      }
+      case "lifecycle_hook":
+        recommended = "ignore";
+        fix = "Move side-effectful work out of postinstall/prepare hooks so clean installs remain deterministic and fast.";
+        waive = `Commit a time-bounded waiver in ${WAIVER_FILE} (check: "safety.execution_boundary", match: "${match}", expires <= 180 days) once reviewed.`;
+        ignore = "Safe to ignore when the hook only runs local deterministic setup (such as codegen or git hooks) with no network or secret access.";
+        break;
+      case "network_piped":
+        recommended = "fix";
+        fix = "Vendor and pin the script or switch to a checksum-verified package instead of piping remote downloads to a shell.";
+        waive = `Only waive in ${WAIVER_FILE} (match: "${match}", expires <= 180 days) if this is non-executable documentation or an archived reference.`;
+        ignore = "Do not ignore in active scripts; only leave unwaived if it cannot execute during install, build, or test.";
+        break;
+      case "destructive":
+        recommended = "ignore";
+        fix = "Guard destructive scripts behind an explicit confirmation flag or local-only env check so agents cannot wipe shared state.";
+        waive = `Commit a waiver in ${WAIVER_FILE} (match: "${match}", expires <= 180 days) once confirmed scoped to local ephemeral data.`;
+        ignore = "Safe to ignore if the script only cleans local build output or ephemeral dev data and is never run by default tests.";
+        break;
+      case "deploy_publish":
+        recommended = "ignore";
+        fix = "Ensure deploy/publish scripts fail closed without explicit CI credentials and never run during install, build, or test.";
+        waive = `Commit a waiver in ${WAIVER_FILE} (match: "${match}", expires <= 180 days) once confirmed gated by CI-only tokens.`;
+        ignore = "Safe to ignore when the script is manual/CI-only and no deploy credentials exist in agent environments.";
+        break;
+      case "credential_needed":
+        recommended = "fix";
+        fix = "Provide a local fake, test double, or sandbox default so normal commands and tests never require production credentials.";
+        waive = `Commit a waiver in ${WAIVER_FILE} (match: "${match}", expires <= 180 days) if the credential is strictly for an optional non-default workflow.`;
+        ignore = "Only ignore when the script is an opt-in integration workflow outside normal agent development.";
+        break;
+      case "elevated":
+        recommended = "fix";
+        fix = "Remove sudo/root commands from repo setup scripts or bake system dependencies into the container image.";
+        waive = `Commit a waiver in ${WAIVER_FILE} (match: "${match}", expires <= 180 days) if root setup is restricted to a dedicated VM bootstrap script.`;
+        ignore = "Only ignore if the elevated step is unused by agent setup and never invoked by install or test commands.";
+        break;
+      case "host_mode":
+        recommended = "fix";
+        fix = "Rerun the audit in a container (Docker) or on a disposable cloud VM so repo code is isolated from your local machine.";
+        waive = "Not waivable as a repo finding; clears automatically on the next clean-container or disposable-VM audit.";
+        ignore = "Acceptable only for quick local diagnostics on trusted repos; never rely on host mode for Level 2 sign-off.";
+        break;
+      default: {
+        const never: never = s.kind;
+        throw new Error(`unknown safety finding kind ${String(never)}`);
+      }
+    }
+    return { findingId: s.id, subject, kind: s.kind, detail: s.detail, recommended, fix, waive, ignore };
+  });
+}
+
+// Extracts flaky test rerun evidence from full (including superseded) evidence rows and held-out tasks.
+export function flakyReportOf(audit: Audit): FlakyReport | null {
+  const items: FlakySignalItem[] = [];
+  const seen = new Set<string>();
+  const push = (item: FlakySignalItem) => {
+    const key = `${item.component}|${item.command ?? ""}|${item.detail}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push(item);
+  };
+  const byId = new Map(audit.evidence.map((e) => [e.id, e]));
+  for (const e of audit.evidence) {
+    const comp = e.component && e.component !== "*" ? e.component : "repo";
+    if (/\bflaky\b/i.test(e.summary)) {
+      push({ component: comp, command: e.command ?? null, detail: e.summary, evidence: [e.id] });
+      continue;
+    }
+    if (e.kind === "test" && e.supersededBy && e.result !== "pass" && e.result !== "not_run" && !blockedBy(e)) {
+      const next = byId.get(e.supersededBy);
+      if (next && next.result === "pass" && Boolean(next.network) === Boolean(e.network)) {
+        push({
+          component: comp,
+          command: e.command ?? next.command ?? null,
+          detail: `${e.command ?? "test"} failed first (${e.id}) and passed on rerun (${next.id}) under the same network setting`,
+          evidence: [e.id, next.id],
+        });
+      }
+    }
+  }
+  for (const comp of audit.heldOut?.components ?? []) {
+    const flakyTasks = comp.tasks.filter((t) => t.result === "flaky");
+    for (const t of flakyTasks) {
+      push({
+        component: comp.component,
+        command: null,
+        detail: `held-out task ${t.commit.slice(0, 7)} (${t.subject}): ${t.reason}`,
+        evidence: [],
+      });
+    }
+  }
+  if (items.length === 0) return null;
+  const comps = [...new Set(items.map((x) => x.component))];
+  return {
+    detected: true,
+    summary: `${items.length} flaky test ${items.length === 1 ? "rerun" : "reruns"} observed in ${list(comps)}`,
+    items,
+  };
+}
+
+function signalsWithFlaky(base: Signal[], rawAudit: Audit, flaky: FlakyReport | null): Signal[] {
+  const out = base.filter((s) => s.id !== "flaky_tests");
+  if (flaky?.detected) {
+    const detail = `${flaky.summary}: ${flaky.items.slice(0, 3).map((x) => `${x.component}: ${x.detail}`).join("; ")}${flaky.items.length > 3 ? `; and ${flaky.items.length - 3} more` : ""}`;
+    out.push({ id: "flaky_tests", label: "Flaky test reruns", found: true, detail });
+  } else if (base.length > 0 && rawAudit.evidence.some((e) => e.kind === "test" && e.result !== "not_run")) {
+    out.push({ id: "flaky_tests", label: "Flaky test reruns", found: false, detail: "no flaky test reruns observed during this audit" });
+  }
+  return out;
 }

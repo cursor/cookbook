@@ -120,6 +120,20 @@ export function readHistory(p: Paths): HistoryLine[] {
   return parseHistory(mergeHistory(branchHistory(p.repo) ?? "", exists(f) ? readText(f) : ""));
 }
 
+export interface BaselineAndLast {
+  baseline: HistoryLine | null;
+  last: HistoryLine | null;
+  distinct: boolean;
+}
+
+// First (baseline) and most recent leveled sealed audits in history, for cumulative + incremental deltas.
+export function baselineAndLastAudits(history: HistoryLine[]): BaselineAndLast {
+  const leveled = history.filter((h) => h.kind === "audit" && !h.noLevel && typeof h.repoLevel === "number");
+  const baseline = leveled[0] ?? null;
+  const last = leveled[leveled.length - 1] ?? null;
+  return { baseline, last, distinct: Boolean(baseline && last && baseline.id !== last.id) };
+}
+
 // Lines from every copy, each id once, in date order and otherwise in the order first written.
 export function mergeHistory(...texts: string[]): string {
   const seen = new Set<string>();
@@ -162,9 +176,9 @@ export function auditIds(p: Paths): string[] {
 
 export function loadSealedAudit(p: Paths, ref: string): { audit: Audit; dir: string } {
   let id = ref;
-  if (ref === "latest" || ref === "previous") {
+  if (ref === "latest" || ref === "previous" || ref === "first" || ref === "baseline") {
     const audits = readHistory(p).filter((h) => h.kind === "audit");
-    const pick = ref === "latest" ? audits[audits.length - 1] : audits[audits.length - 2];
+    const pick = ref === "latest" ? audits[audits.length - 1] : ref === "previous" ? audits[audits.length - 2] : audits[0];
     if (!pick) fail(`No ${ref} sealed audit in ${p.history}`);
     id = pick.id;
   }
