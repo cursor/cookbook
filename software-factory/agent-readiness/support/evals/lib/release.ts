@@ -2,11 +2,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { POOLED_FLOOR } from "./baseline.ts";
-import type { Baseline } from "./baseline.ts";
+import type { Baseline, CaseSummary } from "./baseline.ts";
 import { bindingProblems } from "./binding.ts";
 import type { Binding } from "./binding.ts";
 import { PANEL_SIZE, family } from "./judge.ts";
 import { DETERMINISTIC_REPEATS } from "./plan.ts";
+import type { CaseDiff } from "./stats.ts";
 
 // The release-gate policy (November 15, 2026, for 0.2.0):
 // - Repeats (November 27): 5 per case in the agent arm. The scripted arm runs no agent, so a case
@@ -93,6 +94,8 @@ export interface ReleaseVerdict {
   judge: { mean: number | null; low: number | null; high: number | null; pass: boolean };
   page: { mean: number | null; low: number | null; high: number | null };
   lift: { gates: { mean: number | null; low: number | null }; judge: { mean: number | null; low: number | null } } | null;
+  // Per-case summaries for the scripted control arm, when recorded in the baseline.
+  scriptedCases?: Record<string, CaseSummary>;
 }
 
 // How many of the cases that pull the headline judge lift down the release check names.
@@ -206,7 +209,23 @@ export function releaseVerdict(b: Baseline, ctx: ReleaseContext = {}): ReleaseVe
   lines.push(`REPORT hard gates, k of n: ${cases.length - flags - regressions} cases clean, ${flags} flagged (1 short), ${regressions} regressed (2 or more short); every gate in every repeat: ${strict} cases (not a release criterion)`);
   const pass = !lines.some((l) => l.startsWith("FAIL "));
   lines.push(`RELEASE ${pass ? "PASS" : "FAIL"}`);
-  return { pass, lines, cases, strict, judge: { mean: j.mean, low: j.low, high: j.high, pass: judgePass }, page: { mean: p.mean, low: p.low, high: p.high }, lift };
+  return {
+    pass,
+    lines,
+    cases,
+    strict,
+    judge: { mean: j.mean, low: j.low, high: j.high, pass: judgePass },
+    page: { mean: p.mean, low: p.low, high: p.high },
+    lift,
+    ...(control?.cases ? { scriptedCases: control.cases } : {}),
+  };
+}
+
+export interface ReleaseScriptedSummary {
+  cases?: Record<string, CaseSummary>;
+  judgeByCase?: CaseDiff[];
+  pageByCase?: CaseDiff[];
+  gatesByCase?: CaseDiff[];
 }
 
 // What a release pass records: the commit and digests it passed on, and the numbers behind it.
@@ -219,8 +238,27 @@ export interface ReleaseRecord {
   repeats: number;
   recordedAt: string;
   lines: string[];
+  // Per-case scripted control scores and lift breakdowns, when recorded in the baseline.
+  scripted?: ReleaseScriptedSummary;
 }
 
 export function releaseRecord(b: Baseline, v: ReleaseVerdict, checkedAt: string): ReleaseRecord {
-  return { schema: "agent-readiness/release-record@1", checkedAt, verdict: v.pass ? "PASS" : "FAIL", binding: b.binding ?? null, instrument: b.instrument, repeats: b.repeats, recordedAt: b.recordedAt, lines: v.lines };
+  const control = b.controls?.[RELEASE_POLICY.liftOver];
+  const scripted: ReleaseScriptedSummary = {
+    ...(control?.cases ? { cases: control.cases } : {}),
+    ...(control?.lift.judgeByCase ? { judgeByCase: control.lift.judgeByCase } : {}),
+    ...(control?.lift.pageByCase ? { pageByCase: control.lift.pageByCase } : {}),
+    ...(control?.lift.gatesByCase ? { gatesByCase: control.lift.gatesByCase } : {}),
+  };
+  return {
+    schema: "agent-readiness/release-record@1",
+    checkedAt,
+    verdict: v.pass ? "PASS" : "FAIL",
+    binding: b.binding ?? null,
+    instrument: b.instrument,
+    repeats: b.repeats,
+    recordedAt: b.recordedAt,
+    lines: v.lines,
+    ...(Object.keys(scripted).length ? { scripted } : {}),
+  };
 }

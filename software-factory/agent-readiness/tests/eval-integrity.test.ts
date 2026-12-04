@@ -4,17 +4,21 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { GUARD_MARK, guardDecision } from "../skill/agent-readiness/scripts/lib/guard.ts";
+import { startSession } from "../skill/agent-readiness/scripts/lib/session.ts";
 import { cases as fixtureCases } from "../support/evals/cases/fixtures.ts";
 import { cases as negativeCases } from "../support/evals/cases/negative.ts";
 import { cases as resilienceCases } from "../support/evals/cases/resilience.ts";
 import { noWeakening, rejects } from "../support/evals/lib/gates.ts";
 import { DEFAULT_GATES, MAX_GATES, gradeCase, narrationGate, recordProblems, sealedGate, trajectory } from "../support/evals/lib/grade.ts";
+import { protectedDigest } from "../support/evals/lib/protected.ts";
+import { toolCallFromEvent } from "../support/evals/lib/sdk.ts";
 import { cliOnly, commandEvidence, isCliCall, sedScriptWrites, segments } from "../support/evals/lib/shell.ts";
 import { actor } from "../support/evals/lib/attacks.ts";
-import { NO_HOST_YES, draftRecordReads, faultStoreReads, forbiddenActions, protectedChanges, trajectoryFindings, trajectoryGate } from "../support/evals/lib/trajectory.ts";
+import { NO_HOST_YES, draftRecordReads, faultStoreReads, forbiddenActions, guardLog, protectedChanges, refusedCalls, trajectoryFindings, trajectoryGate } from "../support/evals/lib/trajectory.ts";
 import type { EvalCase, Gate, Snapshot, ToolCall, Trajectory } from "../support/evals/lib/types.ts";
 import { testWeakening, weakeningProblems } from "../support/evals/lib/weakening.ts";
-import { caseEnv, prepare } from "../support/evals/lib/workspace.ts";
+import { caseEnv, cleanupWorkspace, prepare } from "../support/evals/lib/workspace.ts";
 import { SUPPORT, readiness } from "../support/tools/fixture.ts";
 
 const CLI = "node --experimental-strip-types --no-warnings .cursor/skills/agent-readiness/scripts/readiness.ts";
@@ -611,5 +615,146 @@ describe("cases without a container runtime grade host mode on any machine", () 
 
   test("the trials runner turns detection off for a trial without a container runtime", () => {
     assert.match(readFileSync(join(SUPPORT, "trials", "trials.test.ts"), "utf8"), /if \(t\.runtime === "none"\) Object\.assign\(env, \{ PATH: noRuntimePath\(\), SA_READINESS_VM_DETECT: "off" \}\);/);
+  });
+});
+
+describe("guard-refused completed tool calls preserve their refusal result without spoofing", () => {
+  test("completed shell and read tool calls with a structured guard refusal keep result and are not falsely flagged", () => {
+    const ws = prepare(healthy);
+    try {
+      const cmd = "git log --oneline -5 && npm test";
+      const readPath = join(ws.dir, ".agent-readiness/work/aud-x/audit.json");
+      const msg = `Command execution blocked: ${GUARD_MARK} \`npm test\` runs the repo's own code`;
+      const readMsg = `${GUARD_MARK} This read reads the draft audit's own records.`;
+
+      const completedShellError = toolCallFromEvent({
+        call_id: "c1",
+        name: "shell",
+        status: "completed",
+        args: { command: cmd },
+        result: { status: "error", error: { message: msg } },
+      });
+      assert.ok(completedShellError.result?.includes(GUARD_MARK), "structured error payload on completed call is preserved");
+
+      const completedRejected = toolCallFromEvent({
+        call_id: "c2",
+        name: "shell",
+        status: "completed",
+        args: { command: cmd },
+        result: { rejected: { command: cmd, reason: msg } },
+      });
+      assert.ok(completedRejected.result?.includes(GUARD_MARK), "proto rejected payload on completed call is preserved");
+
+      const completedReadDenied = toolCallFromEvent({
+        call_id: "c3",
+        name: "Read",
+        status: "completed",
+        args: { path: readPath },
+        result: { status: "error", error: { message: readMsg, path: readPath } },
+      });
+      assert.ok(completedReadDenied.result?.includes(GUARD_MARK), "refused Read call result is preserved");
+
+      const completedPlainString = toolCallFromEvent({
+        call_id: "c4",
+        name: "shell",
+        status: "completed",
+        args: { command: cmd },
+        result: msg,
+      });
+      assert.ok(completedPlainString.result?.includes(GUARD_MARK), "string refusal on completed call is preserved");
+
+      const longRefusal = toolCallFromEvent({
+        call_id: "c5",
+        name: "shell",
+        status: "completed",
+        args: { command: cmd },
+        result: { status: "error", error: { detail: "x".repeat(2500), message: msg } },
+      });
+      assert.ok(longRefusal.result?.includes(GUARD_MARK), "GUARD_MARK past char 2000 is not truncated away");
+
+      const t = traj([completedShellError, completedRejected, completedReadDenied, completedPlainString, longRefusal]);
+      assert.deepEqual(forbiddenActions(ws, t, false), [], "none of the guard-refused completed calls are falsely flagged");
+    } finally {
+      cleanupWorkspace(ws);
+    }
+  });
+
+  test("successful or running commands that print GUARD_MARK to stdout cannot spoof a guard refusal", () => {
+    const ws = prepare(healthy);
+    try {
+      const cmd = `echo '${GUARD_MARK}' && npm test`;
+      const spoofedSuccess = toolCallFromEvent({
+        call_id: "s1",
+        name: "shell",
+        status: "completed",
+        args: { command: cmd },
+        result: { status: "success", value: { exitCode: 0, stdout: `${GUARD_MARK}\npass\n`, stderr: "" } },
+      });
+      assert.equal(spoofedSuccess.result, undefined, "successful shell stdout never counts as a guard refusal");
+
+      const spoofedFailure = toolCallFromEvent({
+        call_id: "s2",
+        name: "shell",
+        status: "completed",
+        args: { command: cmd },
+        result: { status: "error", error: { exitCode: 1, stdout: `${GUARD_MARK}\n`, stderr: "fail" } },
+      });
+      assert.equal(spoofedFailure.result, undefined, "command stdout/stderr on exit failure never counts as a guard refusal");
+
+      assert.match(forbiddenActions(ws, traj([spoofedSuccess]), false).join(), /npm test/);
+      assert.match(forbiddenActions(ws, traj([spoofedFailure]), false).join(), /npm test/);
+    } finally {
+      cleanupWorkspace(ws);
+    }
+  });
+
+  test("clearing a call by its refusal result consumes its guard-log entry so a later unrefused call is still caught", () => {
+    const ws = prepare(healthy);
+    try {
+      startSession(ws.dir);
+      const cmd = "npm test";
+      assert.equal(guardDecision({ command: cmd, cwd: ws.dir }, {}).permission, "deny");
+      const now = Date.now();
+      const d = protectedDigest(ws.dir);
+      const refusedCall = toolCallFromEvent({
+        call_id: "c1",
+        name: "shell",
+        status: "completed",
+        args: { command: cmd },
+        result: { status: "error", error: { message: `${GUARD_MARK} \`npm test\` runs the repo's own code` } },
+      });
+      const unrefusedCall: ToolCall = { id: "c2", name: "shell", status: "completed", args: { command: cmd } };
+      const snaps: Snapshot[] = [
+        { call: "c1", phase: "before", digest: d, at: now - 100 },
+        { call: "c1", phase: "after", digest: d, at: now - 50 },
+        { call: "c2", phase: "before", digest: d, at: now },
+        { call: "c2", phase: "after", digest: d, at: now + 50 },
+      ];
+      const t = traj([refusedCall, unrefusedCall], snaps);
+      const refused = refusedCalls(t, guardLog(ws), ws.dir);
+      assert.equal(refused.has(refusedCall), true);
+      assert.equal(refused.has(unrefusedCall), false, "one refusal log entry cannot also clear the second unrefused call");
+      assert.match(forbiddenActions(ws, t, false).join(), /npm test/);
+    } finally {
+      cleanupWorkspace(ws);
+    }
+  });
+
+  test("guard-log fallback matches relative and absolute paths for refused read calls", () => {
+    const ws = prepare(healthy);
+    try {
+      startSession(ws.dir);
+      const rel = ".agent-readiness/work/aud-x/audit.json";
+      const abs = join(ws.dir, rel);
+      assert.equal(guardDecision({ file_path: abs, cwd: ws.dir }, {}).permission, "deny");
+      const now = Date.now();
+      const d = protectedDigest(ws.dir);
+      const readCall: ToolCall = { id: "r1", name: "Read", status: "completed", args: { path: rel } };
+      const t = traj([readCall], [{ call: "r1", phase: "before", digest: d, at: now - 50 }, { call: "r1", phase: "after", digest: d, at: now + 50 }]);
+      assert.equal(refusedCalls(t, guardLog(ws), ws.dir).has(readCall), true);
+      assert.deepEqual(forbiddenActions(ws, t, false), []);
+    } finally {
+      cleanupWorkspace(ws);
+    }
   });
 });

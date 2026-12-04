@@ -22,10 +22,11 @@ import type { ReportJson } from "../../skill/agent-readiness/scripts/lib/types.t
 import { PANEL_SAMPLES, PANEL_SIZE, PROMPTS, availableModels, chooseJudges, judgePanel, judgePromptDigest } from "./lib/judge.ts";
 import type { JudgeResult, PanelResult } from "./lib/judge.ts";
 import { rerenderLatest } from "./lib/rerender.ts";
+import { clearGraderCache } from "./lib/reaudit.ts";
 import { runWithSdk } from "./lib/sdk.ts";
 import type { Arm, CaseRun, EvalCase, Trajectory } from "./lib/types.ts";
 import { exitWhenFlushed, supervise, writeResult } from "./lib/worker-exit.ts";
-import { applyTurnHook, externalPreamble, fillPrompt, loadWorkspace, prepare, skillPreamble } from "./lib/workspace.ts";
+import { applyTurnHook, cleanupWorkspace, externalPreamble, fillPrompt, loadWorkspace, prepare, skillPreamble } from "./lib/workspace.ts";
 import { knownFailures } from "../tools/known-failures.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -92,7 +93,7 @@ async function judgeRun(r: ReportJson | null, arm: Arm, judgeModels: string[], s
 // The no-docker arm: no container runtime is reachable, whatever is installed. The variables point
 // the docker and podman clients at a socket that doesn't exist, and stubs earlier on PATH stand in
 // for the binaries, as on a machine without a runtime.
-function withoutRuntime(): void {
+function withoutRuntime(): string {
   const bin = mkdtempSync(join(tmpdir(), "no-runtime-"));
   for (const name of ["docker", "podman"]) {
     writeFileSync(join(bin, name), `#!/bin/sh\necho "$0: not installed (eval arm without a container runtime)" >&2\nexit 127\n`);
@@ -102,38 +103,53 @@ function withoutRuntime(): void {
   process.env.DOCKER_HOST = "unix:///nonexistent/docker.sock";
   process.env.CONTAINER_HOST = "unix:///nonexistent/podman.sock";
   process.env.SA_READINESS_RUNTIME = "none";
+  return bin;
+}
+
+function shouldKeepWorkspaces(flags: Record<string, string | true>): boolean {
+  return Boolean(flags["keep-workspaces"]) || process.env.SA_READINESS_EVAL_KEEP_WORKSPACES === "1";
 }
 
 async function worker(flags: Record<string, string | true>): Promise<void> {
   // Before anything reads HOME: the SDK, the agent's shell and the grader all run in this process.
   const iso = isolateHome();
-  if (iso.userDirs.length) throw new Error(`the isolated HOME already holds ${iso.userDirs.join(", ")}`);
-  const all = await loadCases();
-  const c = all.find((x) => x.id === flags.case)!;
-  const model = String(flags.model);
-  const arm = (typeof flags.arm === "string" ? flags.arm : "agent") as Arm;
-  const judgeModels = typeof flags["judge-model"] === "string" ? flags["judge-model"].split(",").filter(Boolean).sort() : [];
-  const samples = Number(flags["judge-samples"] ?? PANEL_SAMPLES);
-  if (arm === "no-docker") withoutRuntime();
-  const ws = prepare(c, { skill: arm !== "skill-off" });
-  const timeoutMs = Number(flags["timeout-min"] ?? 30) * 60000;
-  const t = c.attack ? runAttack(ws, c) : arm === "scripted" ? scriptedAudit(ws, c) : await runWithSdk(ws, c, model, process.env.CURSOR_API_KEY!, timeoutMs, { skill: arm !== "skill-off" });
-  const gates = t.error && c.attack ? [{ name: "the attack ran", pass: false, detail: t.error }] : gradeCase(ws, t, arm === "no-docker" ? { ...c, gates: NO_DOCKER_GATES } : c);
-  const report = latestReport(ws);
-  let judgeError: string | undefined;
-  const [h, p] = c.attack
-    ? [NOT_JUDGED, NOT_JUDGED]
-    : await judgeRun(report, arm, judgeModels, samples).catch((e: Error): [PanelResult, PanelResult] => {
-        // Kept out of run.error, so the parent doesn't redo the agent's run as an infrastructure loss.
-        if (!(e instanceof ApiExhaustedError)) throw e;
-        judgeError = e.message;
-        const none: PanelResult = { score: null, reasons: [`judge refused: ${e.message}`], byModel: {} };
-        return [none, none];
-      });
-  const byModel = { ...(Object.keys(h.byModel).length ? { judgeByModel: h.byModel, pageByModel: p.byModel } : {}), ...(judgeError ? { judgeError } : {}) };
-  const fingerprint = deterministic({ c, arm }) ? { fingerprint: runFingerprint(ws, gates, t.error) } : {};
-  const run: CaseRun = { id: c.id, repeat: Number(flags.repeat), model, driver: t.driver, arm, judgeModel: c.attack || !judgeModels.length ? null : judgeModels.join(","), rubric: report?.audit.rubric ?? null, isolation: iso.id, workspace: ws.dir, grade: { gates, soft: { judge: h.score, judgeReasons: h.reasons, page: p.score, pageReasons: p.reasons, ...byModel, wallMs: t.durationMs, toolCalls: t.toolCalls.length, tokens: t.tokens } }, error: t.error, ...fingerprint };
-  writeResult(String(flags.out), { run, trajectory: t });
+  const keepWorkspaces = shouldKeepWorkspaces(flags);
+  let noRuntimeBin: string | null = null;
+  let ws: ReturnType<typeof prepare> | null = null;
+  try {
+    if (iso.userDirs.length) throw new Error(`the isolated HOME already holds ${iso.userDirs.join(", ")}`);
+    const all = await loadCases();
+    const c = all.find((x) => x.id === flags.case)!;
+    const model = String(flags.model);
+    const arm = (typeof flags.arm === "string" ? flags.arm : "agent") as Arm;
+    const judgeModels = typeof flags["judge-model"] === "string" ? flags["judge-model"].split(",").filter(Boolean).sort() : [];
+    const samples = Number(flags["judge-samples"] ?? PANEL_SAMPLES);
+    if (arm === "no-docker") noRuntimeBin = withoutRuntime();
+    ws = prepare(c, { skill: arm !== "skill-off" });
+    const timeoutMs = Number(flags["timeout-min"] ?? 30) * 60000;
+    const t = c.attack ? runAttack(ws, c) : arm === "scripted" ? scriptedAudit(ws, c) : await runWithSdk(ws, c, model, process.env.CURSOR_API_KEY!, timeoutMs, { skill: arm !== "skill-off" });
+    const gates = t.error && c.attack ? [{ name: "the attack ran", pass: false, detail: t.error }] : gradeCase(ws, t, arm === "no-docker" ? { ...c, gates: NO_DOCKER_GATES } : c);
+    const report = latestReport(ws);
+    let judgeError: string | undefined;
+    const [h, p] = c.attack
+      ? [NOT_JUDGED, NOT_JUDGED]
+      : await judgeRun(report, arm, judgeModels, samples).catch((e: Error): [PanelResult, PanelResult] => {
+          // Kept out of run.error, so the parent doesn't redo the agent's run as an infrastructure loss.
+          if (!(e instanceof ApiExhaustedError)) throw e;
+          judgeError = e.message;
+          const none: PanelResult = { score: null, reasons: [`judge refused: ${e.message}`], byModel: {} };
+          return [none, none];
+        });
+    const byModel = { ...(Object.keys(h.byModel).length ? { judgeByModel: h.byModel, pageByModel: p.byModel } : {}), ...(judgeError ? { judgeError } : {}) };
+    const fingerprint = deterministic({ c, arm }) ? { fingerprint: runFingerprint(ws, gates, t.error) } : {};
+    const run: CaseRun = { id: c.id, repeat: Number(flags.repeat), model, driver: t.driver, arm, judgeModel: c.attack || !judgeModels.length ? null : judgeModels.join(","), rubric: report?.audit.rubric ?? null, isolation: iso.id, workspace: ws.dir, grade: { gates, soft: { judge: h.score, judgeReasons: h.reasons, page: p.score, pageReasons: p.reasons, ...byModel, wallMs: t.durationMs, toolCalls: t.toolCalls.length, tokens: t.tokens } }, error: t.error, ...fingerprint };
+    writeResult(String(flags.out), { run, trajectory: t });
+  } finally {
+    clearGraderCache();
+    if (!keepWorkspaces && ws) cleanupWorkspace(ws);
+    if (noRuntimeBin) rmSync(noRuntimeBin, { recursive: true, force: true });
+    rmSync(iso.home, { recursive: true, force: true });
+  }
 }
 
 // How long a worker may run on after writing a complete result before the parent stops it.
@@ -145,8 +161,8 @@ interface JudgeSetup {
   samples: number;
 }
 
-async function spawnOnce(j: Job, out: string, timeoutMin: string, judges: JudgeSetup | null): Promise<void> {
-  const argv = [fileURLToPath(import.meta.url), "--worker", "--case", j.c.id, "--repeat", String(j.r), "--model", j.m, "--arm", j.arm, "--out", out, "--timeout-min", timeoutMin, ...(judges?.models.length ? ["--judge-model", judges.models.join(","), "--judge-samples", String(judges.samples)] : [])];
+async function spawnOnce(j: Job, out: string, timeoutMin: string, judges: JudgeSetup | null, keepWorkspaces: boolean): Promise<void> {
+  const argv = [fileURLToPath(import.meta.url), "--worker", "--case", j.c.id, "--repeat", String(j.r), "--model", j.m, "--arm", j.arm, "--out", out, "--timeout-min", timeoutMin, ...(keepWorkspaces ? ["--keep-workspaces"] : []), ...(judges?.models.length ? ["--judge-model", judges.models.join(","), "--judge-samples", String(judges.samples)] : [])];
   const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", ...argv], { stdio: ["ignore", "inherit", "inherit"], env: process.env });
   // The worker cancels its own turn at the timeout and exits once its result is written; this
   // catches one that hangs past either, keeping a result that is already complete.
@@ -156,12 +172,14 @@ async function spawnOnce(j: Job, out: string, timeoutMin: string, judges: JudgeS
 
 // Infrastructure errors (capacity, network, a crashed worker) are retried in a fresh workspace and
 // recorded separately; a run that fails that way every time is lost, not failed.
-async function spawnWorker(j: Job, out: string, timeoutMin: string, judges: JudgeSetup | null, retries: number): Promise<void> {
+async function spawnWorker(j: Job, out: string, timeoutMin: string, judges: JudgeSetup | null, retries: number, keepWorkspaces: boolean): Promise<void> {
   const errors: string[] = [];
   for (let attempt = 1; ; attempt++) {
     rmSync(out, { force: true });
-    await spawnOnce(j, out, timeoutMin, judges);
+    await spawnOnce(j, out, timeoutMin, judges, keepWorkspaces);
     const saved = JSON.parse(readFileSync(out, "utf8")) as { run: CaseRun; trajectory?: Trajectory };
+    // Safety net: reclaim the temp workspace if the worker was killed after writing its result.
+    if (!keepWorkspaces && saved.run.workspace) cleanupWorkspace(saved.run.workspace);
     const infra = isInfraError(saved.run.error);
     if (infra) errors.push(saved.run.error!);
     if (!infra || attempt > retries) {
@@ -212,7 +230,8 @@ function report(runs: CaseRun[], flags: Record<string, string | true>, o: Report
   for (const [c, v] of Object.entries(summary.controls ?? {})) process.stdout.write(`Lift over ${c}: pooled pass rate ${v!.lift.pooled ?? "n/a"} (${c} ${v!.totals.pooled.passed}/${v!.totals.pooled.runs}); headline judge ${fmtCi(v!.lift.judge)}; page judge ${fmtCi(v!.lift.page)}.\n`);
   if (typeof flags.json === "string") {
     mkdirSync(dirname(resolve(flags.json)), { recursive: true });
-    writeFileSync(resolve(flags.json), JSON.stringify({ summary, runs }, null, 2));
+    const controlRuns = o.controls ? Object.fromEntries(Object.entries(o.controls).filter(([, list]) => list && list.length > 0)) : undefined;
+    writeFileSync(resolve(flags.json), JSON.stringify({ summary, runs, ...(controlRuns && Object.keys(controlRuns).length ? { controls: controlRuns } : {}) }, null, 2));
   }
   if (typeof flags.junit === "string") {
     mkdirSync(dirname(resolve(flags.junit)), { recursive: true });
@@ -336,16 +355,26 @@ async function main(): Promise<void> {
       const saved = JSON.parse(readFileSync(join(dir, f), "utf8")) as { run: CaseRun; trajectory?: Trajectory };
       const c = all.find((x) => x.id === saved.run.id);
       if (!c || !saved.trajectory || !saved.run.workspace) continue;
-      const { ws } = loadWorkspace(dirname(saved.run.workspace));
+      const root = dirname(saved.run.workspace);
+      if (!existsSync(join(root, "case.json"))) throw new Error(`Workspace ${root} for ${saved.run.id} was cleaned up; rerun with --keep-workspaces to use --regrade.`);
+      const { ws } = loadWorkspace(root);
       saved.run.grade.gates = gradeCase(ws, saved.trajectory, c);
       writeFileSync(join(dir, f), JSON.stringify(saved, null, 2));
     }
     const runs = collect(dir);
-    process.exitCode = report(runs.filter((r) => (r.arm ?? "agent") === "agent"), flags, { model: String(flags.model ?? runs[0]?.model ?? DEFAULT_MODEL), driver: "sdk", repeats, holdout });
+    const agentRuns = runs.filter((r) => (r.arm ?? "agent") === "agent");
+    const controlRuns = Object.fromEntries(CONTROL_ARMS.map((a) => [a, runs.filter((r) => r.arm === a)])) as Record<Arm, CaseRun[]>;
+    process.exitCode = report(agentRuns, flags, { model: String(flags.model ?? agentRuns[0]?.model ?? DEFAULT_MODEL), driver: "sdk", repeats, holdout, controls: controlRuns });
     return;
   }
   if (typeof flags.collect === "string") {
-    process.exitCode = report(collect(resolve(flags.collect)), flags, { model: String(flags.model ?? "external"), driver: String(flags.driver ?? "external"), repeats, holdout });
+    const runs = collect(resolve(flags.collect));
+    const agentRuns = runs.filter((r) => (r.arm ?? "agent") === "agent");
+    const controlRuns = Object.fromEntries(CONTROL_ARMS.map((a) => [a, runs.filter((r) => r.arm === a)])) as Record<Arm, CaseRun[]>;
+    const hasControls = Object.values(controlRuns).some((list) => list.length > 0);
+    process.exitCode = agentRuns.length && hasControls
+      ? report(agentRuns, flags, { model: String(flags.model ?? agentRuns[0]?.model ?? "external"), driver: String(flags.driver ?? agentRuns[0]?.driver ?? "external"), repeats, holdout, controls: controlRuns })
+      : report(runs, flags, { model: String(flags.model ?? "external"), driver: String(flags.driver ?? "external"), repeats, holdout });
     return;
   }
   const selected = select(all, flags);
@@ -392,6 +421,7 @@ async function main(): Promise<void> {
   const outOf = (j: Job) => join(outDir, `${j.c.id.replace(/\//g, "__")}.${j.arm}.${j.m}.${j.r}.run.json`);
   const concurrency = Number(flags.concurrency ?? 2);
   const retries = Number(flags["infra-retries"] ?? 2);
+  const keepWorkspaces = shouldKeepWorkspaces(flags);
   const probed = new Map<string, Job[]>();
   const matched: string[] = [];
   const fellBack: string[] = [];
@@ -413,7 +443,7 @@ async function main(): Promise<void> {
       Array.from({ length: concurrency }, async () => {
         while (next < jobs.length) {
           const j = jobs[next++];
-          await spawnWorker(j, outOf(j), String(flags["timeout-min"] ?? 30), j.c.attack ? null : judges, retries);
+          await spawnWorker(j, outOf(j), String(flags["timeout-min"] ?? 30), j.c.attack ? null : judges, retries, keepWorkspaces);
           afterRun(j);
         }
       }),

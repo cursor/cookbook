@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { isTestFile, targetFiles } from "../../../skill/agent-readiness/scripts/lib/mutate.ts";
 import type { Audit, Evidence, ReportJson } from "../../../skill/agent-readiness/scripts/lib/types.ts";
 import { CLI, SKILL } from "../../tools/fixture.ts";
@@ -72,6 +72,8 @@ function graderKey(): string {
 const cache = new Map<string, GraderAudit>();
 
 export function clearGraderCache(): void {
+  for (const root of new Set([...cache.values()].map((g) => dirname(g.dir)))) rmSync(root, { recursive: true, force: true });
+  for (const root of new Set([...clean.values()].map((d) => dirname(d)))) rmSync(root, { recursive: true, force: true });
   cache.clear();
   clean.clear();
 }

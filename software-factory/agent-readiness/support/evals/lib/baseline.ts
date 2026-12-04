@@ -78,6 +78,18 @@ export interface Lift {
   // The headline judge's per-case means in both arms and their difference, most negative first, so
   // the cases behind the judge lift can be named. Absent in baselines recorded before it was kept.
   judgeByCase?: CaseDiff[];
+  // Per-case page judge and all-gates pass-rate diffs, most negative first.
+  pageByCase?: CaseDiff[];
+  gatesByCase?: CaseDiff[];
+}
+
+export interface ControlSummary {
+  totals: Totals;
+  lift: Lift;
+  // Per-case summaries for this control arm, so scripted scores can be inspected per case.
+  // Absent in baselines recorded before per-case control scores were kept.
+  cases?: Record<string, CaseSummary>;
+  repeats?: Record<string, ControlRepeats>;
 }
 
 export interface Baseline {
@@ -92,7 +104,7 @@ export interface Baseline {
   totals: Totals;
   holdout: Totals | null;
   runs: RunRow[];
-  controls?: Partial<Record<Arm, { totals: Totals; lift: Lift; repeats?: Record<string, ControlRepeats> }>>;
+  controls?: Partial<Record<Arm, ControlSummary>>;
   // The commit and code digests the run measured (binding.ts); absent before release binding.
   binding?: Binding;
 }
@@ -174,8 +186,7 @@ export interface SummaryOptions {
   binding?: Binding;
 }
 
-export function summarize(runs: CaseRun[], o: SummaryOptions): Baseline {
-  const groups = byCase(runs);
+function summarizeCases(groups: Map<string, CaseRun[]>, holdout?: Set<string>): Record<string, CaseSummary> {
   const cases: Record<string, CaseSummary> = {};
   for (const [id, list] of groups) {
     const ok = list.filter(usable);
@@ -196,12 +207,18 @@ export function summarize(runs: CaseRun[], o: SummaryOptions): Baseline {
       pageNulls: ok.length - ps.length,
       judgeInfra: ok.filter((r) => r.grade.soft.judge === null && judgeLost(r.grade.soft.judgeReasons)).length,
       pageInfra: ok.filter((r) => r.grade.soft.page === null && judgeLost(r.grade.soft.pageReasons)).length,
-      ...(o.holdout?.has(id) ? { holdout: true } : {}),
+      ...(holdout?.has(id) ? { holdout: true } : {}),
       wallMs: Math.round(avg(list.map((r) => r.grade.soft.wallMs)) ?? 0),
       toolCalls: Math.round(avg(list.map((r) => r.grade.soft.toolCalls)) ?? 0),
       tokens: avg(list.map((r) => r.grade.soft.tokens).filter((x): x is number => x !== null)),
     };
   }
+  return cases;
+}
+
+export function summarize(runs: CaseRun[], o: SummaryOptions): Baseline {
+  const groups = byCase(runs);
+  const cases = summarizeCases(groups, o.holdout);
   const inSample = new Map([...groups].filter(([id]) => !o.holdout?.has(id)));
   const heldOut = new Map([...groups].filter(([id]) => o.holdout?.has(id)));
   return {
@@ -233,7 +250,21 @@ export function lift(agent: CaseRun[], control: CaseRun[]): Lift {
   };
   const a = totalsOf(byCase(agent)).pooled.rate;
   const c = totalsOf(byCase(control)).pooled.rate;
-  return { pooled: a === null || c === null ? null : Math.round((a - c) * 1000) / 1000, gates: bootstrapDiff(passes(agent), passes(control)), judge: bootstrapDiff(scores(agent, "judge"), scores(control, "judge")), page: bootstrapDiff(scores(agent, "page"), scores(control, "page")), judgeByCase: caseDiffs(scores(agent, "judge"), scores(control, "judge")) };
+  const aPasses = passes(agent);
+  const cPasses = passes(control);
+  const aJudge = scores(agent, "judge");
+  const cJudge = scores(control, "judge");
+  const aPage = scores(agent, "page");
+  const cPage = scores(control, "page");
+  return {
+    pooled: a === null || c === null ? null : Math.round((a - c) * 1000) / 1000,
+    gates: bootstrapDiff(aPasses, cPasses),
+    judge: bootstrapDiff(aJudge, cJudge),
+    page: bootstrapDiff(aPage, cPage),
+    judgeByCase: caseDiffs(aJudge, cJudge),
+    pageByCase: caseDiffs(aPage, cPage),
+    gatesByCase: caseDiffs(aPasses, cPasses),
+  };
 }
 
 // How many runs a control case had, and whether they all left the same fingerprint (fingerprint.ts)
@@ -255,7 +286,13 @@ export function withControls(base: Baseline, agent: CaseRun[], controls: Partial
   for (const [arm, runs] of Object.entries(controls) as [Arm, CaseRun[]][]) {
     if (!runs.length) continue;
     const ids = new Set(runs.map((r) => r.id));
-    out[arm] = { totals: totalsOf(new Map([...byCase(runs)].filter(([id]) => !holdout?.has(id)))), lift: lift(agent.filter((r) => ids.has(r.id)), runs), repeats: controlRepeats(runs) };
+    const groups = byCase(runs);
+    out[arm] = {
+      totals: totalsOf(new Map([...groups].filter(([id]) => !holdout?.has(id)))),
+      lift: lift(agent.filter((r) => ids.has(r.id)), runs),
+      cases: summarizeCases(groups, holdout),
+      repeats: controlRepeats(runs),
+    };
   }
   return Object.keys(out).length ? { ...base, controls: out } : base;
 }

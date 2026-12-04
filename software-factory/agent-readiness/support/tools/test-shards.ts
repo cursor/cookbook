@@ -3,12 +3,15 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ShardCounts } from "./shard-reporter.ts";
 
-// CI splits npm test across runners with --test-shard. A shard that silently runs nothing, or a file
-// that lands in no shard, would pass unseen, so this checks the shards' counts against the full list:
-// every test file in tests/ ran in exactly one shard, each with at least one test, none skipped, and
-// each shard's own summary ("# tests N" in its TAP log) equals the tests its counts add up to.
+// Sharded test runs split npm test across runners with --test-shard=i/5. A shard that silently runs
+// nothing, or a file that lands in no shard, would pass unseen, so this checks the shards' counts
+// against the full list: every test file in tests/ ran in exactly one shard, each with at least one
+// test, none skipped, and each shard's own summary ("# tests N" in its TAP log) equals the tests its
+// counts add up to.
 //
-// node support/tools/test-shards.ts tests <shard dir>...   each shard dir holds counts.json and test.log, run from the accelerator
+// node support/tools/test-shards.ts [--expect-shards N] tests <shard dir>...
+
+export const DEFAULT_TEST_SHARDS = 5;
 
 export interface Shard {
   name: string;
@@ -16,8 +19,21 @@ export interface Shard {
   summary: number | null;
 }
 
-export function shardProblems(testFiles: string[], shards: Shard[]): string[] {
+export interface ShardCheckOptions {
+  expectedCount?: number;
+}
+
+// Mirrors Node's --test-shard=i/total assignment over the sorted test file list.
+export function expectedShards(testFiles: string[], total = DEFAULT_TEST_SHARDS): string[][] {
+  const sorted = [...testFiles].sort();
+  return Array.from({ length: total }, (_, i) => sorted.filter((_, idx) => idx % total === i));
+}
+
+export function shardProblems(testFiles: string[], shards: Shard[], opts: ShardCheckOptions = {}): string[] {
   const problems: string[] = [];
+  if (opts.expectedCount !== undefined && shards.length !== opts.expectedCount) {
+    problems.push(`expected ${opts.expectedCount} shards, got ${shards.length}`);
+  }
   const seen = new Map<string, string[]>();
   for (const s of shards) {
     const files = Object.keys(s.counts.files);
@@ -47,9 +63,18 @@ export function summaryOf(log: string): number | null {
 }
 
 function main(argv: string[]): void {
-  const [testsDir, ...shardDirs] = argv;
+  let expectedCount: number | undefined;
+  const positional: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--expect-shards" && argv[i + 1]) {
+      expectedCount = Number(argv[++i]);
+    } else {
+      positional.push(argv[i]);
+    }
+  }
+  const [testsDir, ...shardDirs] = positional;
   if (!testsDir || !shardDirs.length) {
-    process.stderr.write("usage: test-shards.ts <tests dir> <shard dir>...\n");
+    process.stderr.write("usage: test-shards.ts [--expect-shards N] <tests dir> <shard dir>...\n");
     process.exit(2);
   }
   const testFiles = readdirSync(testsDir).filter((n) => n.endsWith(".test.ts")).map((n) => `tests/${n}`).sort();
@@ -57,7 +82,7 @@ function main(argv: string[]): void {
     const counts = JSON.parse(readFileSync(join(d, "counts.json"), "utf8")) as ShardCounts;
     return { name: basename(d), counts, summary: summaryOf(readFileSync(join(d, "test.log"), "utf8")) };
   });
-  const problems = shardProblems(testFiles, shards);
+  const problems = shardProblems(testFiles, shards, expectedCount !== undefined ? { expectedCount } : {});
   for (const s of shards) {
     const n = Object.values(s.counts.files).reduce((a, c) => a + c.tests, 0);
     process.stdout.write(`${s.name}: ${Object.keys(s.counts.files).length} files, ${n} tests\n`);

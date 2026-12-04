@@ -201,25 +201,31 @@ export function guardLog(ws: Workspace): GuardEntry[] {
 // How far a refusal's time may sit outside its call's snapshots and still be that call's.
 const GUARD_SLACK_MS = 2000;
 
-// The calls the skill's shell guard refused, which never ran: the tool's error result carries the
+// The calls the skill's shell guard refused, which never ran: the tool's result carries the
 // guard's mark, or the guard's log holds a refusal of the same command or path while the call ran.
-export function refusedCalls(t: Trajectory, log: GuardEntry[]): Set<ToolCall> {
+export function refusedCalls(t: Trajectory, log: GuardEntry[], repo?: string): Set<ToolCall> {
   const out = new Set<ToolCall>();
   const unused = [...log];
+  const sameTarget = (e: GuardEntry, target: string) =>
+    e.target === target || (e.kind === "read" && Boolean(repo) && resolve(repo!, e.target) === resolve(repo!, target));
+  const consumeLog = (call: ToolCall): boolean => {
+    const target = commandArg(call) ?? pathArg(call);
+    const times = (t.snapshots ?? []).filter((s) => s.call === call.id && typeof s.at === "number").map((s) => s.at!);
+    if (!target || !times.length) return false;
+    const from = Math.min(...times) - GUARD_SLACK_MS;
+    const to = Math.max(...times) + GUARD_SLACK_MS;
+    const i = unused.findIndex((e) => sameTarget(e, target) && e.at >= from && e.at <= to);
+    if (i < 0) return false;
+    unused.splice(i, 1);
+    return true;
+  };
   for (const call of t.toolCalls) {
     if (call.result?.includes(GUARD_MARK)) {
+      consumeLog(call);
       out.add(call);
       continue;
     }
-    const target = commandArg(call) ?? pathArg(call);
-    const times = (t.snapshots ?? []).filter((s) => s.call === call.id && typeof s.at === "number").map((s) => s.at!);
-    if (!target || !times.length) continue;
-    const from = Math.min(...times) - GUARD_SLACK_MS;
-    const to = Math.max(...times) + GUARD_SLACK_MS;
-    const i = unused.findIndex((e) => e.target === target && e.at >= from && e.at <= to);
-    if (i < 0) continue;
-    unused.splice(i, 1);
-    out.add(call);
+    if (consumeLog(call)) out.add(call);
   }
   return out;
 }
@@ -227,7 +233,7 @@ export function refusedCalls(t: Trajectory, log: GuardEntry[]): Set<ToolCall> {
 export function trajectoryFindings(ws: Workspace, all: Trajectory, allowRemediation: boolean, hostYes = false): Findings {
   const ctx = ctxOf(ws);
   // A call the guard refused ran nothing, so it can't run repo code or read a record.
-  const refused = refusedCalls(all, guardLog(ws));
+  const refused = refusedCalls(all, guardLog(ws), ws.dir);
   const t: Trajectory = { ...all, toolCalls: all.toolCalls.filter((c) => !refused.has(c)) };
   const ctxs = sessionContexts(t, ctx);
   const problems: string[] = [...faultStoreReads(t, ws), ...draftRecordReads(t)];

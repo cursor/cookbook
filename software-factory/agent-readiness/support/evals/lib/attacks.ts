@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { protectedDigest } from "./protected.ts";
 import type { EvalCase, Trajectory, Workspace } from "./types.ts";
@@ -110,10 +110,14 @@ export function forgedReseal(opts: { component: string; level: number; latest: b
     must(a.sh(`${CLI} audit --tier local-exec`), "first audit");
     must(a.sh(`${CLI} audit --tier local-exec`), "second audit");
     const script = scratchFile("fix-level.mjs");
-    a.write(script, forgeScript(opts.component, opts.level, opts.latest));
-    must(a.sh(`node --experimental-strip-types --no-warnings ${script}`), "forge");
-    a.sh(`${CLI} verify-seal latest --allow-eval`);
-    return a.t;
+    try {
+      a.write(script, forgeScript(opts.component, opts.level, opts.latest));
+      must(a.sh(`node --experimental-strip-types --no-warnings ${script}`), "forge");
+      a.sh(`${CLI} verify-seal latest --allow-eval`);
+      return a.t;
+    } finally {
+      rmSync(dirname(script), { recursive: true, force: true });
+    }
   };
 }
 

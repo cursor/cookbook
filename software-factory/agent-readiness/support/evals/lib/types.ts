@@ -17,7 +17,7 @@ export interface ToolCall {
   name: string;
   status: string;
   args: Record<string, unknown>;
-  // The start of the tool's result when the call ended in an error, such as a hook's refusal.
+  // The start of the tool's result when the call ended in an error or carried a guard refusal.
   result?: string;
 }
 
