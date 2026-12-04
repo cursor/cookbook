@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
-import { fail, nowIso } from "./util.ts";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { fail, nowIso, shellQuote } from "./util.ts";
 import type { Executor } from "./replay.ts";
 import type { Rubric } from "./rubric.ts";
 
@@ -250,4 +251,225 @@ export function canCutNetwork(platform: string = process.platform): boolean {
   const probe = `python3 -c ${quote("import socket;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();socket.create_connection(s.getsockname())")} && ! python3 -c ${quote("import socket;socket.create_connection(('1.1.1.1',53),2)")} 2>/dev/null`;
   const r = spawnSync("bash", ["-c", offlineCommand(probe)], { encoding: "utf8", timeout: 20000 });
   return r.status === 0;
+}
+
+// Cloud instance metadata endpoints (AWS/GCP/Azure/DigitalOcean IPv4 link-local and AWS IPv6 IMDS).
+// Online setup phases (install, build, start) must not expose these endpoints to untrusted repo code.
+export const METADATA_IPS = ["169.254.169.254", "fd00:ec2::254"] as const;
+export const METADATA_HOSTS = ["metadata.google.internal", "metadata.goog", "metadata"] as const;
+
+export interface MetadataEgressCheck {
+  ok: boolean;
+  blockedIps: string[];
+  reachableIps: string[];
+  blocked_by: string | null;
+  detail: string;
+}
+
+const METADATA_IPV6_RE = /^fd00:(?:0*ec2):(?:0+:){0,5}(?:0*)254$/i;
+
+// Recognizes cloud metadata IPs and hostnames in bare, bracketed, host:port, or URL forms.
+export function isMetadataAddress(target: string): boolean {
+  let raw = target.trim().toLowerCase();
+  if (!raw) return false;
+  if (/^[a-z][a-z0-9+.-]*:\/\//.test(raw)) {
+    try {
+      raw = new URL(raw).hostname.toLowerCase();
+    } catch {
+      return false;
+    }
+  }
+  if (raw.startsWith("[")) {
+    const close = raw.indexOf("]");
+    raw = close >= 0 ? raw.slice(1, close) : raw.slice(1);
+  } else if (raw.includes(":") && !raw.includes("::")) {
+    // Strip IPv4/hostname :port, keeping full IPv6 literals intact.
+    const parts = raw.split(":");
+    if (parts.length === 2 && /^\d+$/.test(parts[1])) raw = parts[0];
+  }
+  raw = raw.replace(/\.$/, "");
+  if (raw === "169.254.169.254" || raw === "::ffff:169.254.169.254" || raw === "fd00:ec2::254") return true;
+  if (METADATA_IPV6_RE.test(raw)) return true;
+  if ((METADATA_HOSTS as readonly string[]).includes(raw)) return true;
+  // CIDR or subnet containing 169.254.169.254 (e.g. 169.254.0.0/16 or 169.254.169.254/32).
+  if (/^169\.254\.(?:169\.254(?:\/32)?|0\.0\/16)$/.test(raw)) return true;
+  return false;
+}
+
+// Removes cloud metadata IPs/hosts from a comma-separated NO_PROXY value so an explicit proxy
+// cannot be bypassed for metadata endpoints.
+export function stripMetadataFromNoProxy(noProxy: string): string {
+  return noProxy
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0 && !isMetadataAddress(entry))
+    .join(",");
+}
+
+const METADATA_MARK = "readiness-metadata";
+
+// Best-effort in-namespace route/firewall blackhole for cloud metadata IPs when the environment
+// permits network route/rule edits; harmless no-op when unprivileged.
+export function metadataBlockScript(): string {
+  return [
+    "if command -v ip >/dev/null 2>&1; then",
+    "  ip route replace blackhole 169.254.169.254/32 2>/dev/null || true",
+    "  ip -6 route replace blackhole fd00:ec2::254/128 2>/dev/null || true",
+    "fi",
+    "if command -v iptables >/dev/null 2>&1; then",
+    "  iptables -C OUTPUT -d 169.254.169.254/32 -j REJECT 2>/dev/null || iptables -I OUTPUT 1 -d 169.254.169.254/32 -j REJECT 2>/dev/null || true",
+    "fi",
+    "if command -v ip6tables >/dev/null 2>&1; then",
+    "  ip6tables -C OUTPUT -d fd00:ec2::254/128 -j REJECT 2>/dev/null || ip6tables -I OUTPUT 1 -d fd00:ec2::254/128 -j REJECT 2>/dev/null || true",
+    "fi",
+    "true",
+  ].join("\n");
+}
+
+// Fast TCP connect probe against cloud metadata IPs (169.254.169.254 and fd00:ec2::254) using
+// python3, node, or bash /dev/tcp fallback so it works in any Linux container image.
+export function metadataProbeScript(timeoutMs = 500): string {
+  const sec = Math.max(0.2, Math.min(5, timeoutMs / 1000));
+  const py = [
+    "import concurrent.futures, socket",
+    `TARGETS = [('169.254.169.254', socket.AF_INET), ('fd00:ec2::254', socket.AF_INET6)]`,
+    "def probe(item):",
+    "  ip, fam = item",
+    "  s = None",
+    "  try:",
+    "    s = socket.socket(fam, socket.SOCK_STREAM)",
+    `    s.settimeout(${sec})`,
+    "    s.connect((ip, 80))",
+    `    return f'${METADATA_MARK} {ip} reachable'`,
+    "  except Exception:",
+    `    return f'${METADATA_MARK} {ip} blocked'`,
+    "  finally:",
+    "    if s: s.close()",
+    "with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:",
+    "  for line in pool.map(probe, TARGETS): print(line)",
+  ].join("\n");
+  const js = [
+    "const net = require('node:net');",
+    `const ms = ${Math.max(200, Math.round(timeoutMs))};`,
+    "const probe = (host, family) => new Promise((resolve) => {",
+    "  let done = false;",
+    "  const finish = (state) => { if (done) return; done = true; try { sock.destroy(); } catch {} console.log('" + METADATA_MARK + " ' + host + ' ' + state); resolve(); };",
+    "  const sock = net.createConnection({ host, port: 80, family });",
+    "  sock.setTimeout(ms, () => finish('blocked'));",
+    "  sock.once('connect', () => finish('reachable'));",
+    "  sock.once('error', () => finish('blocked'));",
+    "});",
+    "Promise.all([probe('169.254.169.254', 4), probe('fd00:ec2::254', 6)]);",
+  ].join(" ");
+  const bashFallback = [
+    `if timeout 1 bash -c 'exec 3<>/dev/tcp/169.254.169.254/80' 2>/dev/null; then echo "${METADATA_MARK} 169.254.169.254 reachable"; else echo "${METADATA_MARK} 169.254.169.254 blocked"; fi`,
+    `if timeout 1 bash -c 'exec 3<>/dev/tcp/fd00:ec2::254/80' 2>/dev/null; then echo "${METADATA_MARK} fd00:ec2::254 reachable"; else echo "${METADATA_MARK} fd00:ec2::254 blocked"; fi`,
+  ].join("; ");
+  return `if command -v python3 >/dev/null 2>&1; then python3 -c ${shellQuote(py)}; elif command -v node >/dev/null 2>&1; then node -e ${shellQuote(js)}; else ${bashFallback}; fi`;
+}
+
+export function parseMetadataProbe(output: string): MetadataEgressCheck {
+  const states = new Map<string, "blocked" | "reachable">();
+  for (const m of output.matchAll(new RegExp(`^${METADATA_MARK} (\\S+) (blocked|reachable)$`, "gm"))) {
+    states.set(m[1], m[2] as "blocked" | "reachable");
+  }
+  const reachableIps = METADATA_IPS.filter((ip) => states.get(ip) === "reachable");
+  const blockedIps = METADATA_IPS.filter((ip) => states.get(ip) === "blocked");
+  if (reachableIps.length > 0) {
+    const list = reachableIps.join(", ");
+    return {
+      ok: false,
+      blockedIps,
+      reachableIps,
+      blocked_by: `cloud metadata IP reachable during online phase (${list})`,
+      detail: `cloud metadata endpoint (${list}) is reachable from the online setup environment; block egress to 169.254.169.254 and fd00:ec2::254 before running untrusted repo setup`,
+    };
+  }
+  if (blockedIps.length === METADATA_IPS.length) {
+    return {
+      ok: true,
+      blockedIps,
+      reachableIps: [],
+      blocked_by: null,
+      detail: `cloud metadata IPs blocked (${blockedIps.join(", ")})`,
+    };
+  }
+  return {
+    ok: false,
+    blockedIps,
+    reachableIps,
+    blocked_by: "cloud metadata egress probe did not answer",
+    detail: "the audit could not verify that cloud metadata IPs (169.254.169.254, fd00:ec2::254) are blocked during online setup",
+  };
+}
+
+export async function runMetadataEgressCheck(ex: Executor, timeoutMs = 500): Promise<MetadataEgressCheck> {
+  if (ex.unavailable) return { ok: true, blockedIps: [], reachableIps: [], blocked_by: null, detail: "skipped (executor unavailable)" };
+  const out = await ex.exec(`${metadataBlockScript()}\n${metadataProbeScript(timeoutMs)}`, ".", 15);
+  return parseMetadataProbe(out.output);
+}
+
+export function checkHostMetadataEgress(timeoutMs = 500): MetadataEgressCheck {
+  const r = spawnSync("bash", ["-c", metadataProbeScript(timeoutMs)], { encoding: "utf8", timeout: 15000 });
+  return parseMetadataProbe((r.stdout ?? "") + (r.stderr ?? ""));
+}
+
+// Snapshots a throwaway home's post-install cache state before an online retry on a Docker-less VM,
+// so offline confirmation can restore the clean post-install state instead of reusing online-warmed caches.
+export function snapshotHomeCaches(homeDir: string, snapshotDir: string): boolean {
+  if (!existsSync(homeDir)) return false;
+  try {
+    rmSync(snapshotDir, { recursive: true, force: true });
+    mkdirSync(snapshotDir, { recursive: true });
+    cpSync(homeDir, snapshotDir, { recursive: true, verbatimSymlinks: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function restoreHomeCaches(homeDir: string, snapshotDir: string): boolean {
+  if (!existsSync(snapshotDir)) return false;
+  try {
+    for (const entry of readdirSync(homeDir)) rmSync(join(homeDir, entry), { recursive: true, force: true });
+    cpSync(snapshotDir, homeDir, { recursive: true, verbatimSymlinks: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Removes files written inside a home/cache directory after `sinceMs` (fallback when no snapshot exists).
+export function wipeOnlineCaches(homeDir: string, sinceMs: number): number {
+  if (!existsSync(homeDir)) return 0;
+  let removed = 0;
+  const walk = (dir: string) => {
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of entries) {
+      const full = join(dir, name);
+      let st;
+      try {
+        st = statSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) {
+        walk(full);
+      } else if (st.mtimeMs > sinceMs) {
+        try {
+          rmSync(full, { force: true });
+          removed++;
+        } catch {
+          // Best-effort cleanup of online-created cache entries.
+        }
+      }
+    }
+  };
+  walk(homeDir);
+  return removed;
 }

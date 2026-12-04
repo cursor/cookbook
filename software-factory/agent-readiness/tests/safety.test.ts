@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, symlink
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { CAPS_ADDED, ContainerSession, detectRuntime, execArgs, hostUser, killCommand, limitsFor, reclaimCommand, startArgs } from "../skill/agent-readiness/scripts/lib/container.ts";
+import { CAPS_ADDED, ContainerSession, METADATA_ADD_HOSTS, detectRuntime, execArgs, hostUser, killCommand, limitsFor, metadataBlockArgs, reclaimCommand, startArgs } from "../skill/agent-readiness/scripts/lib/container.ts";
 import { addContractCommand, commandKind, discoverContract, nodeMajor, rootTestRunner } from "../skill/agent-readiness/scripts/lib/contract.ts";
 import { IMAGE_DIGESTS, pinnedRef } from "../skill/agent-readiness/scripts/lib/images.ts";
 import { componentLevel, repoLevel } from "../skill/agent-readiness/scripts/lib/levels.ts";
@@ -14,7 +14,7 @@ import { scanText } from "../skill/agent-readiness/scripts/lib/secrets.ts";
 import { ALLOW_HOST_ENV, HOST_NOT_ALLOWED, assertPlatformSupported, noRuntimeReason, copyWorkTree, failingComponents, hostExecutor, newBudget, runContract, unavailableExecutor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { Executor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
-import { ACCOUNT_CREDENTIAL, scrubbedEnv } from "../skill/agent-readiness/scripts/lib/run.ts";
+import { ACCOUNT_CREDENTIAL, INHERITED_SECRET_ENV, SUDO_SHIM_MARK, findSudoInCommand, isInheritedSecretEnv, runCommand, scrubbedEnv, strippedInheritedEnv } from "../skill/agent-readiness/scripts/lib/run.ts";
 import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import type { ContractCommand } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { commitAll, materialize, readiness } from "../support/tools/fixture.ts";
@@ -181,27 +181,72 @@ describe("no silent host fallback: without a container nothing runs, and the res
 });
 
 describe("host mode's environment", () => {
-  test("a throwaway home, and no cloud, GitHub or SSH credentials even with --inherit-env", () => {
-    process.env.GH_TOKEN = "gh-secret-value";
-    process.env.GITHUB_TOKEN = "github-secret-value";
-    process.env.NODE_ENV = "plain";
+  test("a throwaway home, and no cloud, GitHub, SSH or secret-named credentials even with --inherit-env unless whitelisted in --registry-env", () => {
+    const vars: [string, string][] = [
+      ["GH_TOKEN", "gh-secret-value"],
+      ["GITHUB_TOKEN", "github-secret-value"],
+      ["NPM_TOKEN", "npm-secret-value"],
+      ["STRIPE_API_KEY", "stripe-secret-value"],
+      ["OPENAI_API_KEY", "openai-secret-value"],
+      ["DATABASE_URL", "postgres://u:p@db.acme.io/prod"],
+      ["APP_DSN", "https://dsn@sentry.acme.io/1"],
+      ["NODE_ENV", "plain"],
+    ];
+    for (const [k, v] of vars) process.env[k] = v;
     try {
       for (const inheritEnv of [false, true]) {
         const env = scrubbedEnv({ inheritEnv });
         assert.notEqual(env.HOME, homedir(), `inheritEnv ${inheritEnv}: HOME is a throwaway`);
         assert.ok(env.HOME.startsWith(tmpdir()));
-        assert.equal(env.GH_TOKEN, undefined);
-        assert.equal(env.GITHUB_TOKEN, undefined);
+        for (const [k] of vars) {
+          if (k === "NODE_ENV") continue;
+          assert.equal(env[k], undefined, `inheritEnv ${inheritEnv}: ${k} must be stripped`);
+        }
         assert.ok(env.npm_config_store_dir.startsWith(env.HOME), "pnpm's store stays out of the work tree");
       }
       assert.equal(scrubbedEnv({ inheritEnv: true }).NODE_ENV, "plain", "--inherit-env still passes ordinary variables");
       for (const name of ["AWS_SECRET_ACCESS_KEY", "AZURE_CLIENT_SECRET", "SSH_AUTH_SOCK", "GOOGLE_APPLICATION_CREDENTIALS", "KUBECONFIG"]) assert.ok(ACCOUNT_CREDENTIAL.test(name), name);
-      assert.equal(scrubbedEnv({ inheritEnv: true, registryEnv: ["GH_TOKEN"] }).GH_TOKEN, "gh-secret-value", "a credential named in --registry-env is passed");
+      for (const name of ["STRIPE_SECRET_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DATABASE_URL", "SENTRY_DSN", "SQL_CONNECTION_STRING"]) assert.ok(INHERITED_SECRET_ENV.test(name) && isInheritedSecretEnv(name), name);
+      const whitelisted = scrubbedEnv({ inheritEnv: true, registryEnv: ["GH_TOKEN", "NPM_TOKEN"] });
+      assert.equal(whitelisted.GH_TOKEN, "gh-secret-value", "a credential named in --registry-env is passed");
+      assert.equal(whitelisted.NPM_TOKEN, "npm-secret-value", "a secret-named var in --registry-env is passed");
+      const stripped = strippedInheritedEnv(process.env, ["NPM_TOKEN"]);
+      assert.ok(stripped.includes("STRIPE_API_KEY") && stripped.includes("DATABASE_URL") && !stripped.includes("NPM_TOKEN"));
     } finally {
-      delete process.env.GH_TOKEN;
-      delete process.env.GITHUB_TOKEN;
-      delete process.env.NODE_ENV;
+      for (const [k] of vars) delete process.env[k];
     }
+  });
+
+  test("pre-run sudo refusal stops sudo scripts before any pre-sudo side effects execute on the host", async () => {
+    const dir = tmp();
+    writeFileSync(join(dir, "setup.sh"), "touch ran-before-sudo.txt\nsudo apt-get update\n");
+    writeFileSync(join(dir, "outer.sh"), "touch outer-ran.txt\nbash ./inner.sh\n");
+    writeFileSync(join(dir, "inner.sh"), "sudo service redis start\n");
+    writeFileSync(join(dir, "safe.sh"), "# sudo is commented out\necho \"never use sudo\"\ntouch safe-ran.txt\n");
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "sudo-pkg", scripts: { setup: "bash setup.sh" } }));
+    writeFileSync(join(dir, "Makefile"), "install:\n\ttouch make-ran.txt\n\tsudo apt-get install -y jq\n");
+
+    const env = scrubbedEnv({});
+    const direct = await runCommand("bash setup.sh", dir, env, 30);
+    assert.equal(direct.exitCode, 126);
+    assert.ok(direct.output.includes(SUDO_SHIM_MARK));
+    assert.match(direct.output, /refused before execution started/);
+    assert.equal(existsSync(join(dir, "ran-before-sudo.txt")), false, "nothing before sudo executed");
+
+    const nested = await runCommand("bash outer.sh", dir, env, 30);
+    assert.equal(nested.exitCode, 126);
+    assert.equal(existsSync(join(dir, "outer-ran.txt")), false, "nested sudo script refused before outer script ran");
+
+    const npmScript = await runCommand("npm run setup", dir, env, 30);
+    assert.equal(npmScript.exitCode, 126);
+    assert.equal(existsSync(join(dir, "ran-before-sudo.txt")), false, "package.json script invoking sudo refused up front");
+
+    const makeHit = findSudoInCommand("make install", dir);
+    assert.ok(makeHit && /Makefile:3/.test(`${makeHit.where}:${makeHit.line}`), JSON.stringify(makeHit));
+
+    const safe = await runCommand("bash safe.sh", dir, env, 30);
+    assert.equal(safe.exitCode, 0, safe.output);
+    assert.equal(existsSync(join(dir, "safe-ran.txt")), true, "comments and quoted strings mentioning sudo are not refused");
   });
 
   test("registry variables reach the setup steps only", async () => {
@@ -235,6 +280,10 @@ describe("containers", () => {
     assert.equal(pinnedRef("readiness-env-abc"), "readiness-env-abc", "a repo's own image is used as built");
     assert.deepEqual(limitsFor(null, null), { cpus: null, memoryMb: 8192, pids: 4096 }, "with no figures from the runtime, no CPU limit that could fail the start");
     assert.equal(limitsFor(2, 2 * 1024 ** 3).memoryMb, 2048, "never below 2 GiB");
+    for (const host of METADATA_ADD_HOSTS) assert.ok(pairs.includes(`--add-host ${host}`), `missing --add-host ${host}`);
+    assert.deepEqual(metadataBlockArgs(), METADATA_ADD_HOSTS.flatMap((h) => ["--add-host", h]));
+    const noProxyArgs = startArgs("c", "node:22-bookworm", "/w", null, { NO_PROXY: "localhost,169.254.169.254,fd00:ec2::254,internal.local" });
+    assert.ok(noProxyArgs.includes("NO_PROXY=localhost,internal.local"), noProxyArgs.join(" "));
   });
 
   test("the pinned images are multi-arch index digests for every image the audit picks", () => {

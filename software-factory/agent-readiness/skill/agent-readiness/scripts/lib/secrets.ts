@@ -1,6 +1,7 @@
 import type { SecretClass } from "./types.ts";
 import { rustTestLines } from "./languages/rust.ts";
-import { ASSIGNMENT, ENV_ASSIGNMENT, ENV_PLACEHOLDER, EXAMPLE_KEYS, LOCAL_HOST, PATTERNS, PLACEHOLDER, TOKEN_PLACEHOLDER, URL_CREDENTIAL, URL_PLACEHOLDER, describesItself, envSecret, placeholderValue, shannonEntropy } from "./redact.ts";
+import { ASSIGNMENT, ENV_ASSIGNMENT, ENV_PLACEHOLDER, EXAMPLE_KEYS, LOCAL_HOST, PATTERNS, PLACEHOLDER, TOKEN_PLACEHOLDER, URL_CREDENTIAL, URL_PLACEHOLDER, describesItself, envSecret, isSecretEnvAssignmentName, placeholderValue, shannonEntropy } from "./redact.ts";
+import { sha256 } from "./util.ts";
 
 // Findings become advice, so they are precision-biased: redact.ts hides anything that might be a
 // secret, and this file decides which of those are worth a reader's action.
@@ -147,6 +148,18 @@ function isExampleToken(type: string, value: string): boolean {
   return /^(?:[0xX_]+|(\d)\1+)$/.test(body) || /abcdefghij|ABCDEFGHIJ/.test(body) || isRepeatedChunk(body) || TOKEN_PLACEHOLDER.test(body);
 }
 
+// Generic-assignment values that are clearly documented examples or trivial placeholder patterns
+// rather than live secret material (listed as secret-example instead of holding Level 2).
+function isExampleGenericValue(value: string): boolean {
+  if (EXAMPLE_KEYS.has(value)) return true;
+  if (/^(.)\1+$/.test(value)) return true;
+  if (/^(?:0123456789|1234567890|abcdefghij|ABCDEFGHIJ)/.test(value)) return true;
+  if (TOKEN_PLACEHOLDER.test(value)) return true;
+  const mixed = /[A-Z]/.test(value) && /[a-z]/.test(value) && /\d/.test(value);
+  if (!mixed && isRepeatedChunk(value)) return true;
+  return false;
+}
+
 export function scanText(text: string): SecretHit[] {
   const hits: SecretHit[] = [];
   const lines = text.split("\n");
@@ -166,14 +179,14 @@ export function scanText(text: string): SecretHit[] {
     let m: RegExpExecArray | null;
     while ((m = ASSIGNMENT.exec(line))) {
       if (EXAMPLE_KEYS.has(m[2])) generic(m[1], m[2], true);
-      else if (!placeholderValue(m[1], m[2])) generic(m[1], m[2], false);
+      else if (!placeholderValue(m[1], m[2])) generic(m[1], m[2], isExampleGenericValue(m[2]));
     }
     if (hits.some((h) => h.line === i + 1)) return;
     ENV_ASSIGNMENT.lastIndex = 0;
     const env = ENV_ASSIGNMENT.exec(line);
     const value = env ? (env[4] ?? env[6]) : "";
     if (env && EXAMPLE_KEYS.has(value)) generic(env[2], value, true);
-    else if (env && envSecret(env[2], value)) generic(env[2], value, false);
+    else if (env && isSecretEnvAssignmentName(env[2]) && envSecret(env[2], value)) generic(env[2], value, isExampleGenericValue(value));
     URL_CREDENTIAL.lastIndex = 0;
     while ((m = URL_CREDENTIAL.exec(line))) {
       const found = urlCredential(m[1], m[2], m[3]);
@@ -184,6 +197,56 @@ export function scanText(text: string): SecretHit[] {
     }
   });
   return hits;
+}
+
+// Salted SHA-256 digest binding a secret waiver to a specific secret value without ever persisting
+// the secret literal in audit records or waiver files.
+export const SECRET_WAIVER_DIGEST_PREFIX = "sha256:";
+
+export function secretValueDigest(value: string, salt: string): string {
+  return `${SECRET_WAIVER_DIGEST_PREFIX}${sha256(`agent-readiness/secret-waiver@1\0${salt}\0${value}`)}`;
+}
+
+// Extracts the matched secret literal(s) at 1-based `line` in memory strictly for salted digest
+// verification in waivers.ts. Callers must never persist or log the returned strings.
+export function secretValuesAt(text: string, line: number, name?: string): string[] {
+  const lines = text.split("\n");
+  const idx = line - 1;
+  if (idx < 0 || idx >= lines.length) return [];
+  const raw = lines[idx];
+  const values: string[] = [];
+  for (const p of PATTERNS) {
+    p.re.lastIndex = 0;
+    const matches = (raw.match(p.re) ?? []).filter((v) => !p.keyShaped || p.keyShaped(v));
+    if (!matches.length) continue;
+    if (p.type === "Private key") {
+      // Collect full PEM block through its END line (up to 32 lines) so any key change invalidates the digest.
+      const block: string[] = [raw];
+      if (!/-----END/.test(raw)) {
+        for (let j = idx + 1; j < Math.min(lines.length, idx + 32); j++) {
+          block.push(lines[j]);
+          if (/-----END/.test(lines[j])) break;
+        }
+      }
+      values.push(block.join("\n").trim());
+    } else {
+      values.push(...matches);
+    }
+  }
+  ASSIGNMENT.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = ASSIGNMENT.exec(raw))) {
+    if (!name || m[1] === name) values.push(m[2]);
+  }
+  ENV_ASSIGNMENT.lastIndex = 0;
+  const env = ENV_ASSIGNMENT.exec(raw);
+  const envVal = env ? (env[4] ?? env[6]) : "";
+  if (env && envVal && (!name || env[2] === name)) values.push(envVal);
+  URL_CREDENTIAL.lastIndex = 0;
+  while ((m = URL_CREDENTIAL.exec(raw))) {
+    if (urlCredential(m[1], m[2], m[3])) values.push(m[2]);
+  }
+  return [...new Set(values)];
 }
 
 // Values vendors publish in their docs as examples; they appear in many repos and grant nothing.

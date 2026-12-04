@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
+import { CAPS_ADDED, freshOfflineStartArgs, limitsFor, postInstallImageTag, wipeOnlineCachesCommand } from "../skill/agent-readiness/scripts/lib/container.ts";
 import { diagnose, registryFetch } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
 import { componentLevel, statesOf } from "../skill/agent-readiness/scripts/lib/levels.ts";
+import { restoreHomeCaches, snapshotHomeCaches, wipeOnlineCaches } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
 import { OFFLINE_CONFIRMED, confirmationEvidence, evidenceFromPhase, newBudget, runContract } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { Executor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
@@ -215,5 +220,50 @@ describe("a build tool's fetch from a package registry, told apart from tests th
     assert.equal(registryFetch(node), null);
     assert.equal(diagnose(node, false, "test").fetchFrom, undefined);
     assert.equal(diagnose(node, false, "test").cause, "network");
+  });
+});
+
+describe("fresh-container and cache-wiped offline confirmation after an online retry", () => {
+  test("freshOfflineStartArgs boots the post-install snapshot with --network none and hardened limits", () => {
+    const tag = postInstallImageTag("readiness-aud-123");
+    assert.equal(tag, "readiness-postinstall-readiness-aud-123:latest");
+    const args = freshOfflineStartArgs("readiness-aud-123-confirm", tag, "/tmp/work", limitsFor(4, 8 * 1024 ** 3));
+    const pairs = args.map((a, i) => `${a} ${args[i + 1]}`);
+    assert.ok(pairs.includes("--network none"), "fresh confirmation container starts offline with --network none");
+    assert.ok(args.includes("--cap-drop=ALL"));
+    assert.deepEqual(args.filter((a) => a.startsWith("--cap-add=")), CAPS_ADDED.map((c) => `--cap-add=${c}`));
+    assert.ok(pairs.includes("--security-opt no-new-privileges"));
+    assert.ok(args.includes(tag));
+    assert.match(wipeOnlineCachesCommand("/tmp/.readiness-online-abc"), /-newer '\/tmp\/\.readiness-online-abc' -delete/);
+  });
+
+  test("VM home cache snapshot/restore and timestamp wipe discard online-warmed caches while keeping post-install caches", () => {
+    const base = mkdtempSync(join(tmpdir(), "readiness-cache-"));
+    try {
+      const home = join(base, "home");
+      const snap = join(base, "snap");
+      mkdirSync(join(home, "cache"), { recursive: true });
+      writeFileSync(join(home, "cache", "installed.tgz"), "post-install");
+      assert.equal(snapshotHomeCaches(home, snap), true);
+
+      // Simulate an online retry warming a new browser/model cache entry.
+      writeFileSync(join(home, "cache", "downloaded-online.bin"), "warmed-online");
+      assert.equal(existsSync(join(home, "cache", "downloaded-online.bin")), true);
+
+      assert.equal(restoreHomeCaches(home, snap), true);
+      assert.equal(existsSync(join(home, "cache", "downloaded-online.bin")), false, "online-warmed cache is gone before offline confirmation");
+      assert.equal(readFileSync(join(home, "cache", "installed.tgz"), "utf8"), "post-install");
+
+      // Timestamp-based wipe fallback deletes only entries written after the online retry started.
+      const before = Date.now() - 5000;
+      const oldFile = join(home, "cache", "installed.tgz");
+      utimesSync(oldFile, new Date(before - 5000), new Date(before - 5000));
+      writeFileSync(join(home, "cache", "late-online.bin"), "late");
+      assert.equal(wipeOnlineCaches(home, before), 1);
+      assert.equal(existsSync(join(home, "cache", "late-online.bin")), false);
+      assert.equal(existsSync(oldFile), true);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
