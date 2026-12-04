@@ -1,5 +1,7 @@
 import { attributes, attributionOf } from "./attribute.ts";
 import { currentEvidence } from "./evidence.ts";
+import { atLook, detectPanelOverfitting, estimateRule, missedSitesFromMutants, sourceFileReach } from "./mutate.ts";
+import type { CalibratedFaultEstimate, MissedFaultSite, PanelOverfittingWarning, SourceFileReach } from "./mutate.ts";
 import type { Rubric } from "./rubric.ts";
 import { provingPlace } from "./rubric.ts";
 import { agentFacing } from "./profile.ts";
@@ -143,14 +145,112 @@ function noTestCommand(audit: Audit, rubric: Rubric, componentId: string): CondD
 }
 
 export const CANARY_MISSING = "the type-check hasn't been seen to fail on a planted type error";
+export const LINT_CANARY_MISSING = "the lint command hasn't been seen to fail on a planted lint violation";
 
-// From 2026-12-beta a passing type-check must also fail on the type error the replay plants. A
-// component with no file to plant it in is exempt; one where planting didn't finish is unproven.
-function canaryPart(rubric: Rubric, evs: Evidence[], componentId: string): CondDetail & { exempt?: boolean } {
-  const ev = latest(evs.filter((e) => e.canary?.kind === "typecheck" && e.component === componentId));
-  if (!ev) return { state: "unknown", reason: CANARY_MISSING, evidence: [] };
+type CanaryKind = "typecheck" | "lint";
+type CanaryEvidence = { kind: CanaryKind; file: string | null; files?: string[]; line?: string; exempt?: boolean };
+type RubricCanary = { typecheck?: boolean; lint?: boolean };
+
+function canaryMissingMessage(kind: CanaryKind): string {
+  switch (kind) {
+    case "typecheck":
+      return CANARY_MISSING;
+    case "lint":
+      return LINT_CANARY_MISSING;
+    default: {
+      const never: never = kind;
+      throw new Error(`unknown canary kind ${String(never)}`);
+    }
+  }
+}
+
+// From 2026-12-beta a passing type-check must also fail on the type error the replay plants;
+// under rubrics with `canary.lint` enabled, a passing lint command must also fail on a planted
+// lint violation. A component with no eligible file is exempt; one where planting didn't finish is unproven.
+function canaryPart(rubric: Rubric, evs: Evidence[], componentId: string, kind: CanaryKind): CondDetail & { exempt?: boolean } {
+  const missing = canaryMissingMessage(kind);
+  const ev = latest(evs.filter((e) => (e.canary as CanaryEvidence | undefined)?.kind === kind && e.component === componentId));
+  if (!ev) return { state: "unknown", reason: missing, evidence: [] };
   if (ev.canary!.exempt) return { state: "met", reason: ev.summary, evidence: [ev.id], exempt: true };
-  return fromEvidence(rubric, ev, "verify.canonical_interface", CANARY_MISSING);
+  return fromEvidence(rubric, ev, "verify.canonical_interface", missing);
+}
+
+function canaryMetPhrase(kind: CanaryKind, detail: CondDetail & { exempt?: boolean }): string {
+  if (detail.state !== "met") return "";
+  if (detail.exempt) return `; ${detail.reason}`;
+  switch (kind) {
+    case "typecheck":
+      return ", and the type-check failed on a planted type error";
+    case "lint":
+      return ", and the lint command failed on a planted lint violation";
+    default: {
+      const never: never = kind;
+      throw new Error(`unknown canary kind ${String(never)}`);
+    }
+  }
+}
+
+function overfittingOf(est: CalibratedFaultEstimate | undefined): PanelOverfittingWarning | null {
+  if (!est) return null;
+  if (est.panelOverfitting) return est.panelOverfitting.detected ? est.panelOverfitting : null;
+  if (est.freshSalt) {
+    const w = detectPanelOverfitting(est.freshSalt.fixed, est.freshSalt.fresh);
+    return w.detected ? w : null;
+  }
+  return null;
+}
+
+// Enforces batch-only stops under calibrated Q3 rules and surfaces panel-overfitting warnings.
+function faultsState(rubric: Rubric, evs: Evidence[], componentId: string, cleanTest: CondDetail): CondDetail {
+  const faults = latest(evs.filter((e) => e.condition === "faults" && e.component === componentId));
+  let detail = fromEvidence(rubric, faults, "verify.behavioral_oracle", "faults haven't been planted");
+  const est = faults?.estimate as CalibratedFaultEstimate | undefined;
+  if (faults && est) {
+    const rule = estimateRule(rubric.mutation);
+    if (rule?.batchOnly && (!atLook(est.decided, rule) || est.offBatchStop) && (detail.state === "met" || detail.state === "not_met")) {
+      detail = {
+        state: "unknown",
+        reason: `${UNDETERMINED}fault planting stopped off-batch at ${est.decided} decided faults (batch size ${rule.batch}), so the estimate is inconclusive`,
+        evidence: [faults.id],
+      };
+    } else if (est.verdict === "inconclusive" && (detail.state === "met" || detail.state === "not_met")) {
+      detail = { state: "unknown", reason: `${UNDETERMINED}${faults.summary}`, evidence: [faults.id] };
+    }
+    const warning = overfittingOf(est);
+    if (warning && !detail.reason.includes(warning.message)) {
+      detail = { ...detail, reason: `${detail.reason}; ${warning.message}` };
+    }
+  }
+  if (detail.state === "unknown" && cleanTest.state === "blocked" && !faults?.skipped) {
+    return { state: "blocked", reason: "not checked: the clean test run was blocked on this machine", evidence: detail.evidence };
+  }
+  return detail;
+}
+
+// Structured panel-overfitting warnings recorded on a component's current faults evidence.
+export function faultWarnings(audit: Audit, componentId: string): PanelOverfittingWarning[] {
+  const faults = latest(currentEvidence(audit).filter((e) => e.condition === "faults" && e.component === componentId));
+  const warning = overfittingOf(faults?.estimate as CalibratedFaultEstimate | undefined);
+  return warning ? [warning] : [];
+}
+
+// Persistent missed fault sites retained across re-audits for roadmap state.
+export function persistentMissedFaults(audit: Audit, componentId: string): MissedFaultSite[] {
+  const faults = latest(currentEvidence(audit).filter((e) => e.condition === "faults" && e.component === componentId));
+  const est = faults?.estimate as CalibratedFaultEstimate | undefined;
+  if (est?.persistentMissed) return est.persistentMissed;
+  const mine = audit.mutants.filter((m) => m.component === componentId);
+  return missedSitesFromMutants(mine, audit.id);
+}
+
+// Sentinel-verified source-file reach for a component's fault check.
+export function faultReachOf(audit: Audit, componentId: string, allSourceFiles?: readonly string[]): SourceFileReach | null {
+  const faults = latest(currentEvidence(audit).filter((e) => e.condition === "faults" && e.component === componentId));
+  const est = faults?.estimate as CalibratedFaultEstimate | undefined;
+  if (est?.reach) return est.reach;
+  const mine = audit.mutants.filter((m) => m.component === componentId && Boolean(m.file));
+  if (mine.length === 0 && !allSourceFiles?.length) return null;
+  return sourceFileReach(allSourceFiles ?? [], mine);
 }
 
 // A test command whose result ran with the network cut: met where the network was cut, blocked where
@@ -233,17 +333,17 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
     states.commands = noTestCommand(audit, rubric, componentId);
   } else {
     const parts = discovered.map((c) => fromEvidence(rubric, commandEvidence(evs, c.id, false), "verify.canonical_interface", `${c.kind} hasn't run`, componentId));
-    // The canary is asked of a type-check only once it passed; a failing or blocked one decides alone.
+    // Canaries are asked of a type-check or lint command only once it passed; a failing or blocked one decides alone.
+    const rubricCanary = rubric.canary as RubricCanary | undefined;
     const typechecksMet = parts.filter((_, i) => discovered[i].kind === "typecheck");
-    const canary = rubric.canary?.typecheck && typechecksMet.length && typechecksMet.every((p) => p.state === "met") ? canaryPart(rubric, evs, componentId) : null;
-    const caught = canary?.state === "met" ? (canary.exempt ? `; ${canary.reason}` : ", and the type-check failed on a planted type error") : "";
-    states.commands = allPass(canary ? [...parts, canary] : parts, `${discovered.length} commands pass${caught}`, true);
+    const typeCanary = rubricCanary?.typecheck && typechecksMet.length && typechecksMet.every((p) => p.state === "met") ? canaryPart(rubric, evs, componentId, "typecheck") : null;
+    const lintsMet = parts.filter((_, i) => discovered[i].kind === "lint");
+    const lintCanary = rubricCanary?.lint && lintsMet.length && lintsMet.every((p) => p.state === "met") ? canaryPart(rubric, evs, componentId, "lint") : null;
+    const canaries = [typeCanary, lintCanary].filter((c): c is CondDetail & { exempt?: boolean } => c !== null);
+    const caught = (typeCanary ? canaryMetPhrase("typecheck", typeCanary) : "") + (lintCanary ? canaryMetPhrase("lint", lintCanary) : "");
+    states.commands = allPass([...parts, ...canaries], `${discovered.length} commands pass${caught}`, true);
   }
-  const faults = latest(evs.filter((e) => e.condition === "faults" && e.component === componentId));
-  states.faults = fromEvidence(rubric, faults, "verify.behavioral_oracle", "faults haven't been planted");
-  if (states.faults.state === "unknown" && states["clean.test"].state === "blocked" && !faults?.skipped) {
-    states.faults = { state: "blocked", reason: "not checked: the clean test run was blocked on this machine", evidence: states.faults.evidence };
-  }
+  states.faults = faultsState(rubric, evs, componentId, states["clean.test"]);
   states.lockfile = lockfileState(audit, rubric, componentId);
   const repo = repoStates(audit, rubric);
   states.instructions = repo.instructions;

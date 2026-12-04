@@ -191,3 +191,272 @@ export function quotedLines(text: string, lang: Language): Set<number> {
   for (const t of templates) span(t.start, line);
   return out;
 }
+
+// Language-agnostic file strata for D4=B stratified sampling: boundary-critical files (auth,
+// middleware, routes, handlers, controllers, DB/repositories/models) are sampled proportionally
+// alongside general source files without adding per-framework AST mutators.
+export type FileStratum = "auth_middleware" | "route_handler" | "db_model" | "general";
+
+export const FILE_STRATA: readonly FileStratum[] = ["auth_middleware", "route_handler", "db_model", "general"];
+
+const AUTH_MIDDLEWARE_TOKENS = new Set([
+  "auth",
+  "authn",
+  "authz",
+  "authentication",
+  "authorization",
+  "middleware",
+  "middlewares",
+  "guard",
+  "guards",
+  "permission",
+  "permissions",
+  "policy",
+  "policies",
+  "rbac",
+  "acl",
+  "security",
+  "session",
+  "sessions",
+  "oauth",
+  "oidc",
+  "jwt",
+  "csrf",
+  "cors",
+]);
+
+const ROUTE_HANDLER_TOKENS = new Set([
+  "route",
+  "routes",
+  "router",
+  "routers",
+  "handler",
+  "handlers",
+  "controller",
+  "controllers",
+  "endpoint",
+  "endpoints",
+  "resolver",
+  "resolvers",
+  "view",
+  "views",
+  "api",
+  "apis",
+  "http",
+  "grpc",
+  "rpc",
+  "graphql",
+  "webhook",
+  "webhooks",
+]);
+
+const DB_MODEL_TOKENS = new Set([
+  "db",
+  "database",
+  "databases",
+  "repo",
+  "repos",
+  "repository",
+  "repositories",
+  "model",
+  "models",
+  "entity",
+  "entities",
+  "dao",
+  "daos",
+  "store",
+  "stores",
+  "storage",
+  "persistence",
+  "query",
+  "queries",
+  "sql",
+  "orm",
+  "prisma",
+  "drizzle",
+  "sequelize",
+  "typeorm",
+  "sqlalchemy",
+  "migration",
+  "migrations",
+  "schema",
+  "schemas",
+]);
+
+function pathTokens(filePath: string): string[] {
+  const clean = filePath.replace(/\\/g, "/");
+  const segments = clean.split("/").filter(Boolean);
+  const tokens: string[] = [];
+  for (let i = 0; i < segments.length; i++) {
+    const seg = i === segments.length - 1 ? segments[i].replace(/\.[^.]+$/, "") : segments[i];
+    const split = seg
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean);
+    tokens.push(...split);
+  }
+  return tokens;
+}
+
+export function fileStratum(filePath: string): FileStratum {
+  const tokens = pathTokens(filePath);
+  if (tokens.some((t) => AUTH_MIDDLEWARE_TOKENS.has(t))) return "auth_middleware";
+  if (tokens.some((t) => ROUTE_HANDLER_TOKENS.has(t))) return "route_handler";
+  if (tokens.some((t) => DB_MODEL_TOKENS.has(t))) return "db_model";
+  return "general";
+}
+
+function dedupePick<T extends { file: string; line: number }>(sites: T[], count: number): T[] {
+  const picked: T[] = [];
+  const usedLines = new Set<string>();
+  for (const s of sites) {
+    if (picked.length >= count) break;
+    const key = `${s.file}:${s.line}`;
+    if (usedLines.has(key)) continue;
+    usedLines.add(key);
+    picked.push(s);
+  }
+  for (const s of sites) {
+    if (picked.length >= count) break;
+    if (!picked.includes(s)) picked.push(s);
+  }
+  return picked;
+}
+
+// Proportionally samples up to `count` sites across present file strata while preserving each
+// stratum's internal ranking and interleaving boundary strata across batches. When every site falls
+// in a single stratum (e.g., pure libraries with only general files), preserves the exact input order.
+export function stratifySites<T extends { file: string; line: number }>(sites: T[], count: number): T[] {
+  if (count <= 0 || sites.length === 0) return [];
+  const target = Math.min(count, sites.length);
+  const buckets = new Map<FileStratum, T[]>();
+  const filesByStratum = new Map<FileStratum, Set<string>>();
+  for (const s of sites) {
+    const st = fileStratum(s.file);
+    let list = buckets.get(st);
+    if (!list) {
+      list = [];
+      buckets.set(st, list);
+      filesByStratum.set(st, new Set());
+    }
+    list.push(s);
+    filesByStratum.get(st)!.add(s.file);
+  }
+  const present = FILE_STRATA.filter((st) => (buckets.get(st)?.length ?? 0) > 0);
+  if (present.length <= 1) return dedupePick(sites, target);
+
+  const totalFiles = present.reduce((sum, st) => sum + filesByStratum.get(st)!.size, 0);
+  const shares = new Map<FileStratum, number>();
+  const quota = new Map<FileStratum, number>();
+  const ensureFloor = target >= present.length;
+  for (const st of present) {
+    const cap = buckets.get(st)!.length;
+    const share = (filesByStratum.get(st)!.size / totalFiles) * target;
+    shares.set(st, share);
+    const base = st !== "general" && ensureFloor ? Math.max(1, Math.floor(share)) : Math.floor(share);
+    quota.set(st, Math.min(cap, base));
+  }
+
+  let allocated = present.reduce((sum, st) => sum + quota.get(st)!, 0);
+  while (allocated > target) {
+    const trim = [...present].reverse().find((st) => quota.get(st)! > (st !== "general" && ensureFloor ? 1 : 0));
+    if (!trim) break;
+    quota.set(trim, quota.get(trim)! - 1);
+    allocated--;
+  }
+  while (allocated < target) {
+    const candidates = present.filter((st) => quota.get(st)! < buckets.get(st)!.length);
+    if (candidates.length === 0) break;
+    candidates.sort((a, b) => {
+      const remA = shares.get(a)! - quota.get(a)!;
+      const remB = shares.get(b)! - quota.get(b)!;
+      if (Math.abs(remB - remA) > 1e-12) return remB - remA;
+      return FILE_STRATA.indexOf(a) - FILE_STRATA.indexOf(b);
+    });
+    const next = candidates[0];
+    quota.set(next, quota.get(next)! + 1);
+    allocated++;
+  }
+
+  const picked: T[] = [];
+  const usedLines = new Set<string>();
+  const pickedSet = new Set<T>();
+  const taken = new Map<FileStratum, number>(present.map((st) => [st, 0]));
+  const cursor = new Map<FileStratum, number>(present.map((st) => [st, 0]));
+
+  const nextFromStratum = (st: FileStratum, allowSameLine: boolean): T | null => {
+    const list = buckets.get(st)!;
+    let i = cursor.get(st)!;
+    while (i < list.length) {
+      const s = list[i++];
+      if (pickedSet.has(s)) continue;
+      const key = `${s.file}:${s.line}`;
+      if (!allowSameLine && usedLines.has(key)) continue;
+      cursor.set(st, i);
+      return s;
+    }
+    cursor.set(st, list.length);
+    return null;
+  };
+
+  // Interleave across strata proportionally so early batches cover every present boundary stratum.
+  while (picked.length < target) {
+    const eligible = present.filter((st) => taken.get(st)! < quota.get(st)! && cursor.get(st)! < buckets.get(st)!.length);
+    if (eligible.length === 0) break;
+    eligible.sort((a, b) => {
+      const ratioA = (quota.get(a)! - taken.get(a)!) / Math.max(1, quota.get(a)!);
+      const ratioB = (quota.get(b)! - taken.get(b)!) / Math.max(1, quota.get(b)!);
+      if (Math.abs(ratioB - ratioA) > 1e-12) return ratioB - ratioA;
+      return FILE_STRATA.indexOf(a) - FILE_STRATA.indexOf(b);
+    });
+    let progressed = false;
+    for (const st of eligible) {
+      const s = nextFromStratum(st, false);
+      if (s) {
+        picked.push(s);
+        pickedSet.add(s);
+        usedLines.add(`${s.file}:${s.line}`);
+        taken.set(st, taken.get(st)! + 1);
+        progressed = true;
+        break;
+      }
+    }
+    if (!progressed) break;
+  }
+
+  // Backfill any unfilled slots (e.g., if one stratum had fewer unique lines than its quota).
+  for (const allowSameLine of [false, true]) {
+    if (picked.length >= target) break;
+    for (const s of sites) {
+      if (picked.length >= target) break;
+      if (pickedSet.has(s)) continue;
+      const key = `${s.file}:${s.line}`;
+      if (!allowSameLine && usedLines.has(key)) continue;
+      picked.push(s);
+      pickedSet.add(s);
+      usedLines.add(key);
+    }
+  }
+  return picked;
+}
+
+export const SENTINEL_OPERATOR_PRIORITY: readonly string[] = [
+  "drop_throw_or_return",
+  "swap_return",
+  "negate_condition",
+  "boundary_flip",
+  "shift_by_one",
+  "change_constant",
+];
+
+// Picks one high-signal sentinel site from a source file's candidate sites for reach verification.
+export function pickSentinelSite<T extends Pick<Site, "operator" | "line">>(sites: readonly T[]): T | null {
+  if (sites.length === 0) return null;
+  const rank = (op: string) => {
+    const i = SENTINEL_OPERATOR_PRIORITY.indexOf(op);
+    return i < 0 ? SENTINEL_OPERATOR_PRIORITY.length : i;
+  };
+  return [...sites].sort((a, b) => rank(a.operator) - rank(b.operator) || a.line - b.line)[0];
+}

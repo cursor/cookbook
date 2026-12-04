@@ -1,14 +1,33 @@
+import { randomBytes } from "node:crypto";
 import { join, normalize } from "node:path";
 import { inComponent } from "./languages/coverage.ts";
-import { quotedLines, sitesForLine } from "./languages/fault-sites.ts";
+import { FILE_STRATA, fileStratum, pickSentinelSite, quotedLines, sitesForLine, stratifySites } from "./languages/fault-sites.ts";
+import type { FileStratum } from "./languages/fault-sites.ts";
 import { languageOf } from "./languages/index.ts";
+import { DEFAULT_TYPE_CANARY_DIRS, LINT_CANARIES, TYPE_CANARIES, lintCanaryLineFor, selectDistinctDirSites, typeCanaryLineFor, withCanary } from "./languages/probes.ts";
+import type { CanarySite } from "./languages/probes.ts";
 import { isTestFile } from "./languages/test-paths.ts";
-import type { Component, FaultEstimate, Language } from "./types.ts";
+import type { Component, FaultEstimate, Language, Mutant } from "./types.ts";
 import { lastChanged, listFiles, readText, sha256 } from "./util.ts";
 
 export { isTestFile };
-export { cosmetic, quotedLines, sitesForLine } from "./languages/fault-sites.ts";
+export { FILE_STRATA, SENTINEL_OPERATOR_PRIORITY, cosmetic, fileStratum, pickSentinelSite, quotedLines, sitesForLine, stratifySites } from "./languages/fault-sites.ts";
+export type { FileStratum } from "./languages/fault-sites.ts";
 export { parseJsonc, resolveJs } from "./languages/imports.ts";
+export {
+  DEFAULT_TYPE_CANARY_DIRS,
+  LINT_CANARIES,
+  TYPE_CANARIES,
+  lintCanaryLineFor,
+  lintProbe,
+  runLintCanary,
+  runTypeCanary,
+  selectDistinctDirSites,
+  typeCanaryLineFor,
+  typecheckProbe,
+  withCanary,
+} from "./languages/probes.ts";
+export type { CanaryCommand, CanaryExec, CanaryExecOutcome, CanaryRunOptions, CanaryRunResult, CanarySite, CanaryTemplate } from "./languages/probes.ts";
 
 export interface Site {
   file: string;
@@ -16,6 +35,8 @@ export interface Site {
   operator: string;
   before: string;
   after: string;
+  stratum?: FileStratum;
+  slice?: "fixed" | "fresh";
 }
 
 // A language file's fault hooks; none for a language faults aren't planted in.
@@ -26,6 +47,46 @@ function hooksFor(lang: Language) {
 export function testFiles(tree: string, comp: Component): string[] {
   const hooks = hooksFor(comp.language);
   return hooks ? inComponent(listFiles(tree), comp.path).filter((f) => hooks.isTest(f)) : [];
+}
+
+function sourceExtFor(lang: Language): RegExp | null {
+  switch (lang) {
+    case "ts":
+    case "js":
+      return /\.(?:[cm]?[jt]s|[jt]sx)$/;
+    case "py":
+      return /\.py$/;
+    case "go":
+      return /\.go$/;
+    case "rust":
+      return /\.rs$/;
+    case "java":
+      return /\.java$/;
+    case "kotlin":
+      return /\.kts?$/;
+    case "csharp":
+      return /\.cs$/;
+    case "php":
+      return /\.php$/;
+    case "ruby":
+      return /\.rb$/;
+    case "other":
+      return null;
+    default: {
+      const never: never = lang;
+      throw new Error(`unknown language ${String(never)}`);
+    }
+  }
+}
+
+// Every plantable, non-test source file in the component, regardless of whether tests import it.
+export function sourceFiles(tree: string, comp: Component): string[] {
+  const hooks = hooksFor(comp.language);
+  const ext = sourceExtFor(comp.language);
+  if (!hooks || !ext) return [];
+  return inComponent(listFiles(tree), comp.path)
+    .filter((f) => ext.test(f) && hooks.isSource(f) && !hooks.isTest(f))
+    .sort();
 }
 
 // The source files the component's tests cover, by its language file: for JavaScript and Python,
@@ -174,10 +235,35 @@ export function allSites(tree: string, files: string[], lang: Language): Site[] 
   return sites;
 }
 
+// One high-signal sentinel site per source file, used to verify whether tests truly reach a file.
+export function sentinelSitesForFiles(tree: string, files: readonly string[], lang: Language): Site[] {
+  const out: Site[] = [];
+  for (const file of files) {
+    const chosen = pickSentinelSite(allSites(tree, [file], lang));
+    if (chosen) out.push({ ...chosen, stratum: fileStratum(file) });
+  }
+  return out;
+}
+
 // A fault's identity: its file, its line with whitespace normalised, and its operator. The line's
 // number isn't part of it, so a fault keeps its identity when code above it moves.
 export function faultId(site: Pick<Site, "file" | "before" | "operator">): string {
   return sha256(`${site.file}\n${site.before.trim().replace(/\s+/g, " ")}\n${site.operator}`).slice(0, 16);
+}
+
+export const FRESH_SALT_FRACTION = 0.25;
+
+// Per-audit CSPRNG salt for the 25% fresh-salt slice.
+export function freshFaultSalt(): string {
+  return randomBytes(16).toString("hex");
+}
+
+// How many faults out of `total` belong to the fresh-salt slice.
+export function freshSliceCount(total: number, fraction = FRESH_SALT_FRACTION): number {
+  if (total <= 0 || fraction <= 0) return 0;
+  if (fraction >= 1) return total;
+  const raw = Math.round(total * fraction);
+  return Math.min(total, total >= 4 ? Math.max(1, raw) : Math.floor(total * fraction));
 }
 
 export interface PickOptions {
@@ -188,15 +274,60 @@ export interface PickOptions {
   prior?: string[];
   // Fault ids never to pick: ones an earlier sealed report named as missed that `prior` doesn't replant.
   exclude?: string[];
+  // Proportional stratified sampling across route/handler/auth/DB/general strata (D4=B). Defaults to true.
+  stratify?: boolean;
+  // Fresh per-run salt reserving `freshFraction` (default 25%) of new faults outside the fixed panel.
+  freshSalt?: string;
+  // Fraction of new faults reserved for the fresh-salt slice (default 0.25).
+  freshFraction?: number;
+}
+
+function dedupeByLine(sites: Site[], count: number): Site[] {
+  const picked: Site[] = [];
+  const usedLines = new Set<string>();
+  for (const s of sites) {
+    if (picked.length >= count) break;
+    const key = `${s.file}:${s.line}`;
+    if (usedLines.has(key)) continue;
+    usedLines.add(key);
+    picked.push(s);
+  }
+  for (const s of sites) {
+    if (picked.length >= count) break;
+    if (!picked.includes(s)) picked.push(s);
+  }
+  return picked;
+}
+
+// Interleaves fixed-salt and fresh-salt sites uniformly so even an early batch stop sees ~25% fresh
+// faults (e.g., 3 fixed + 1 fresh per 4 faults).
+function interleaveSlices(fixed: Site[], fresh: Site[]): Site[] {
+  const total = fixed.length + fresh.length;
+  if (fresh.length === 0) return fixed;
+  if (fixed.length === 0) return fresh;
+  const out: Site[] = [];
+  let fi = 0;
+  let ri = 0;
+  for (let i = 0; i < total; i++) {
+    const wantFresh = Math.floor(((i + 1) * fresh.length) / total);
+    if (ri < fresh.length && (ri < wantFresh || fi >= fixed.length)) {
+      out.push(fresh[ri++]);
+    } else {
+      out.push(fixed[fi++]);
+    }
+  }
+  return out;
 }
 
 // The pick depends on the component's code and on `seed`. An empty seed leaves the code alone to
 // decide, so the same code always gets the same faults; an eval or a grader passes its own seed to
-// get faults the code's own pick didn't plant.
+// get faults the code's own pick didn't plant. When route/handler/auth/DB files are present, D4=B
+// stratified sampling represents each boundary stratum proportionally. When `freshSalt` is given,
+// 25% of new faults come from a distinct fresh-salt ranking interleaved across batches.
 export function chooseSites(repo: string, tree: string, comp: Component, seed: string, count: number, commit = "HEAD", opts: PickOptions = {}): Site[] {
   const files = targetFiles(tree, comp);
   const sites = allSites(tree, files, comp.language);
-  if (sites.length === 0) return [];
+  if (sites.length === 0 || count <= 0) return [];
   const recency = lastChanged(repo, files, { commit });
   const sortedFiles = [...files].sort((a, b) => (recency.get(b) ?? "").localeCompare(recency.get(a) ?? "") || a.localeCompare(b));
   const recentTier = new Set(sortedFiles.slice(0, Math.max(1, Math.ceil(sortedFiles.length / 2))));
@@ -211,50 +342,113 @@ export function chooseSites(repo: string, tree: string, comp: Component, seed: s
   }
   const excluded = new Set(opts.exclude ?? []);
   const tiered = [...shuffled.filter((s) => recentTier.has(s.file)), ...shuffled.filter((s) => !recentTier.has(s.file))].filter((s) => !excluded.has(faultId(s)));
+  const useStratify = opts.stratify !== false;
+  const select = (pool: Site[], n: number) => (useStratify ? stratifySites(pool, n) : dedupeByLine(pool, n));
+
+  const priorPicked: Site[] = [];
+  const priorIds = new Set<string>();
+  const usedLines = new Set<string>();
   if (opts.prior?.length) {
     const order = new Map(opts.prior.map((id, i) => [id, i]));
     const again = tiered.filter((s) => order.has(faultId(s))).sort((a, b) => order.get(faultId(a))! - order.get(faultId(b))!);
-    tiered.splice(0, tiered.length, ...again, ...tiered.filter((s) => !order.has(faultId(s))));
+    for (const s of again) {
+      if (priorPicked.length >= count) break;
+      const key = `${s.file}:${s.line}`;
+      if (usedLines.has(key)) continue;
+      usedLines.add(key);
+      priorPicked.push(s);
+      priorIds.add(faultId(s));
+    }
+    for (const s of again) {
+      if (priorPicked.length >= count) break;
+      if (!priorPicked.includes(s)) {
+        priorPicked.push(s);
+        priorIds.add(faultId(s));
+      }
+    }
   }
-  const picked: Site[] = [];
-  const usedLines = new Set<string>();
-  for (const s of tiered) {
-    if (picked.length >= count) break;
-    const key = `${s.file}:${s.line}`;
-    if (usedLines.has(key)) continue;
-    usedLines.add(key);
-    picked.push(s);
+
+  const remainingCount = count - priorPicked.length;
+  if (remainingCount <= 0) return priorPicked;
+  const freshPoolBase = tiered.filter((s) => !priorIds.has(faultId(s)));
+
+  if (!opts.freshSalt) {
+    const newPicked = select(freshPoolBase, remainingCount);
+    return [...priorPicked, ...newPicked];
   }
-  for (const s of tiered) {
-    if (picked.length >= count) break;
-    if (!picked.includes(s)) picked.push(s);
-  }
-  return picked;
+
+  const fraction = opts.freshFraction ?? FRESH_SALT_FRACTION;
+  const wantFresh = freshSliceCount(remainingCount, fraction);
+  const wantFixed = remainingCount - wantFresh;
+  const fixedPicked = select(freshPoolBase, wantFixed).map((s) => ({ ...s, slice: "fixed" as const, stratum: fileStratum(s.file) }));
+  const fixedIds = new Set(fixedPicked.map(faultId));
+  const freshRank = (s: Site) => sha256(`${opts.freshSalt}:fresh:${comp.id}:${faultId(s)}`);
+  const freshShuffled = freshPoolBase
+    .filter((s) => !fixedIds.has(faultId(s)))
+    .map((s) => ({ s, k: freshRank(s) }))
+    .sort((a, b) => a.k.localeCompare(b.k) || a.s.line - b.s.line)
+    .map((x) => x.s);
+  const freshTiered = [...freshShuffled.filter((s) => recentTier.has(s.file)), ...freshShuffled.filter((s) => !recentTier.has(s.file))];
+  const freshPicked = select(freshTiered, wantFresh).map((s) => ({ ...s, slice: "fresh" as const, stratum: fileStratum(s.file) }));
+  const interleaved = interleaveSlices(fixedPicked, freshPicked);
+  return [...priorPicked, ...interleaved];
 }
 
-// A type error every checker of the language reports at any strictness: a string assigned to a
-// variable annotated as a number, appended at the end of a file the component's tests import.
-// Languages without a line here get no canary, so their type-check counts on its exit code alone.
-export const TYPE_CANARIES: { label: string; ext: RegExp; line: string }[] = [
-  { label: "TypeScript", ext: /\.(tsx?|mts|cts)$/, line: 'const __readinessTypeCanary: number = "agent-readiness";' },
-  { label: "Python", ext: /\.py$/, line: '__readiness_type_canary: int = "agent-readiness"' },
-];
+export interface FreshSliceSelection {
+  sites: Site[];
+  freshSalt: string;
+  fixedCount: number;
+  freshCount: number;
+}
+
+// Convenience wrapper that always reserves 25% of new faults for a fresh-salt slice.
+export function chooseSitesWithFreshSlice(
+  repo: string,
+  tree: string,
+  comp: Component,
+  seed: string,
+  count: number,
+  commit = "HEAD",
+  opts: Omit<PickOptions, "freshSalt"> & { freshSalt?: string } = {},
+): FreshSliceSelection {
+  const freshSalt = opts.freshSalt ?? freshFaultSalt();
+  const sites = chooseSites(repo, tree, comp, seed, count, commit, { ...opts, freshSalt });
+  const freshCount = sites.filter((s) => s.slice === "fresh").length;
+  const fixedCount = sites.filter((s) => s.slice === "fixed").length;
+  return { sites, freshSalt, fixedCount, freshCount };
+}
+
+// Up to `maxSites` (default 3) files across distinct directories that the tests import and that can
+// receive a type-check canary, ordered by most recently changed first.
+export function typeCanarySites(repo: string, tree: string, comp: Component, commit = "HEAD", maxSites = DEFAULT_TYPE_CANARY_DIRS): CanarySite[] {
+  const files = targetFiles(tree, comp).filter((f) => typeCanaryLineFor(f) !== null);
+  if (files.length === 0) return [];
+  const recency = lastChanged(repo, files, { commit });
+  const ordered = [...files].sort((a, b) => (recency.get(b) ?? "").localeCompare(recency.get(a) ?? "") || a.localeCompare(b));
+  return selectDistinctDirSites(ordered, typeCanaryLineFor, maxSites);
+}
 
 // The most recently changed file the tests import that a canary line can go in, so the error lands
 // in code agents change. The same commit always gets the same file.
-export function typeCanarySite(repo: string, tree: string, comp: Component, commit = "HEAD"): { file: string; line: string } | null {
-  const lineFor = (f: string) => (/\.d\.[mc]?ts$/.test(f) ? undefined : TYPE_CANARIES.find((c) => c.ext.test(f))?.line);
-  const files = targetFiles(tree, comp).filter((f) => lineFor(f));
-  if (files.length === 0) return null;
-  const recency = lastChanged(repo, files, { commit });
-  const file = [...files].sort((a, b) => (recency.get(b) ?? "").localeCompare(recency.get(a) ?? "") || a.localeCompare(b))[0];
-  return { file, line: lineFor(file)! };
+export function typeCanarySite(repo: string, tree: string, comp: Component, commit = "HEAD"): CanarySite | null {
+  return typeCanarySites(repo, tree, comp, commit, 1)[0] ?? null;
 }
 
-// Keeps the file's own line endings, so a CRLF checkout on Windows gets a CRLF line.
-export function withCanary(text: string, line: string): string {
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  return `${text}${text === "" || text.endsWith("\n") ? "" : eol}${line}${eol}`;
+// Picks up to `maxSites` (default 1) source files across distinct directories for a lint canary,
+// preferring test-covered files and falling back to all component source files when none are covered.
+export function lintCanarySites(repo: string, tree: string, comp: Component, commit = "HEAD", maxSites = 1): CanarySite[] {
+  const covered = targetFiles(tree, comp);
+  const candidates = covered.length > 0 ? covered : sourceFiles(tree, comp);
+  const lineFor = (f: string) => lintCanaryLineFor(f, readText(join(tree, f)));
+  const eligible = candidates.filter((f) => lineFor(f) !== null);
+  if (eligible.length === 0) return [];
+  const recency = lastChanged(repo, eligible, { commit });
+  const ordered = [...eligible].sort((a, b) => (recency.get(b) ?? "").localeCompare(recency.get(a) ?? "") || a.localeCompare(b));
+  return selectDistinctDirSites(ordered, lineFor, maxSites);
+}
+
+export function lintCanarySite(repo: string, tree: string, comp: Component, commit = "HEAD"): CanarySite | null {
+  return lintCanarySites(repo, tree, comp, commit, 1)[0] ?? null;
 }
 
 // A change that can't alter what a file does: a comment line at its end, after one blank line, written
@@ -288,8 +482,8 @@ export function killRateOf(mutation: { minForPass?: number; killRate?: number })
   return typeof k === "number" && k > 0 && k <= 1 ? k : DEFAULT_KILL_RATE;
 }
 
-// The sequential estimate (from 2026-12-beta). Faults are planted in batches until the share caught is
-// decided either way, or a cap is reached:
+// The sequential estimate (from 2026-12-beta, retuned for 2027-01 / AR-01). Faults are planted in
+// batches until the share caught is decided either way, or a cap is reached:
 // strong: the one-sided `strongConfidence` Wilson lower bound is at least `strongLow`, and the share
 //   caught at least `strongRate`;
 // weak: the one-sided `weakConfidence` Wilson upper bound is below `weakHigh`;
@@ -303,7 +497,34 @@ export interface EstimateRule {
   strongRate: number;
   weakConfidence: number;
   weakHigh: number;
+  // Minimum decided new faults before a strong or weak verdict is allowed; falls back to
+  // `minForPass` when unset so 2026-12-beta rubrics behave identically.
+  minDecided?: number;
+  // When true, verdicts are only decided at whole batch looks (`atLook(decided, rule)`).
+  // Off-batch or interrupted stops resolve as `inconclusive`.
+  batchOnly?: boolean;
 }
+
+// Calibrated AR-01 Q3 rule ready for rubric 2027-01:
+// - Tightens the 40–70% grey zone to 50–60% (`strongLow: 0.5`, `weakHigh: 0.6`, `strongRate: 0.65`)
+// - Requires at least 2 full batches (`minDecided: 10`), eliminating 5-mutant random-seed swings
+// - Enforces batch-only stops (`batchOnly: true`) so interrupted/off-batch runs resolve inconclusive
+// - Exact multi-look OC: P(strong|40%) = 0.5%, P(strong|50%) = 4.7%, P(weak|60%) = 6.2%,
+//   P(weak|80%) < 0.1%, P(strong|80%) = 95.3%, mean 11.6–16.1 faults on clear suites.
+export const AR01_Q3_ESTIMATE_RULE: EstimateRule = {
+  batch: 5,
+  minDecided: 10,
+  maxDecided: 30,
+  maxPlanted: 40,
+  strongConfidence: 0.975,
+  strongLow: 0.5,
+  strongRate: 0.65,
+  weakConfidence: 0.975,
+  weakHigh: 0.6,
+  batchOnly: true,
+};
+
+export const AR01_Q3_MIN_FOR_PASS = 10;
 
 export function estimateRule(mutation: { estimate?: EstimateRule }): EstimateRule | null {
   return mutation.estimate ?? null;
@@ -337,26 +558,339 @@ export function wilsonBound(k: number, n: number, confidence: number, side: "low
   return Math.min(1, Math.max(0, bound));
 }
 
+export interface MissedFaultSite {
+  faultId: string;
+  file: string;
+  line: number;
+  operator: string;
+  firstSeenAudit?: string;
+  persistedAudits: number;
+  status: "persisted" | "new_miss";
+}
+
+export interface PersistentMissedResult {
+  persistent: MissedFaultSite[];
+  resolved: string[];
+  retired: string[];
+}
+
+export interface SaltSliceCounts {
+  planted: number;
+  decided: number;
+  caught: number;
+  rate: number;
+}
+
+export interface FreshSaltSlice {
+  salt?: string;
+  fraction: number;
+  fixed: SaltSliceCounts;
+  fresh: SaltSliceCounts;
+}
+
+export interface PanelOverfittingWarning {
+  detected: boolean;
+  fixedRate: number;
+  freshRate: number;
+  gap: number;
+  lowerBoundGap: number;
+  fixedDecided: number;
+  freshDecided: number;
+  message: string;
+}
+
+export interface SourceFileReach {
+  // Distinct source files where at least one sentinel/planted fault was caught (tests failed).
+  reached: number;
+  // Distinct source files where at least one fault was planted/attempted.
+  planted: number;
+  // Distinct source files imported/covered by tests, when known.
+  covered?: number;
+  // Total plantable source files in the component.
+  total: number;
+  // Fraction of total source files verified as reached (reached / total).
+  rate: number;
+  reachedFiles: string[];
+  unreachedPlantedFiles: string[];
+  summary: string;
+}
+
+export interface CalibratedFaultEstimate extends FaultEstimate {
+  offBatchStop?: boolean;
+  persistentMissed?: MissedFaultSite[];
+  freshSalt?: FreshSaltSlice;
+  panelOverfitting?: PanelOverfittingWarning;
+  reach?: SourceFileReach;
+}
+
 // `caught` and `decided` count only faults no sealed audit planted before. Faults planted again from
 // the last audit are reported beside the estimate (`carried`, `carriedCaught`) and never move it: the
 // sealed report names the lines of missed ones, so tests written against those lines alone would
 // otherwise turn a weak suite strong.
-export function faultEstimate(caught: number, decided: number, rule: EstimateRule, minForPass: number, planted = decided, carried = 0, carriedCaught = 0): FaultEstimate {
+export function faultEstimate(caught: number, decided: number, rule: EstimateRule, minForPass: number, planted = decided, carried = 0, carriedCaught = 0): CalibratedFaultEstimate {
   const low = wilsonBound(caught, decided, rule.strongConfidence, "low");
   const high = wilsonBound(caught, decided, rule.weakConfidence, "high");
   const rate = decided ? caught / decided : 0;
-  const verdict = decided < minForPass ? "inconclusive" : low >= rule.strongLow - 1e-12 && rate >= rule.strongRate - 1e-12 ? "strong" : high < rule.weakHigh ? "weak" : "inconclusive";
-  return { planted, decided, caught, rate, low, high, verdict, carried, carriedCaught };
+  const floor = Math.max(minForPass, rule.minDecided ?? 0);
+  const offBatch = Boolean(rule.batchOnly) && !atLook(decided, rule);
+  const verdict = decided < floor || offBatch ? "inconclusive" : low >= rule.strongLow - 1e-12 && rate >= rule.strongRate - 1e-12 ? "strong" : high < rule.weakHigh ? "weak" : "inconclusive";
+  return { planted, decided, caught, rate, low, high, verdict, carried, carriedCaught, ...(offBatch && decided > 0 ? { offBatchStop: true } : {}) };
+}
+
+// Builds a CalibratedFaultEstimate enriched with persistent missed sites, fresh-salt slice
+// diagnostics, panel-overfitting warning, and sentinel-verified source-file reach.
+export function calibratedFaultEstimate(opts: {
+  caught: number;
+  decided: number;
+  rule: EstimateRule;
+  minForPass: number;
+  planted?: number;
+  carried?: number;
+  carriedCaught?: number;
+  persistentMissed?: MissedFaultSite[];
+  freshSalt?: FreshSaltSlice;
+  reach?: SourceFileReach;
+}): CalibratedFaultEstimate {
+  const base = faultEstimate(opts.caught, opts.decided, opts.rule, opts.minForPass, opts.planted ?? opts.decided, opts.carried ?? 0, opts.carriedCaught ?? 0);
+  const overfitting = opts.freshSalt ? detectPanelOverfitting(opts.freshSalt.fixed, opts.freshSalt.fresh) : undefined;
+  return {
+    ...base,
+    ...(opts.persistentMissed?.length ? { persistentMissed: opts.persistentMissed } : {}),
+    ...(opts.freshSalt ? { freshSalt: opts.freshSalt } : {}),
+    ...(overfitting ? { panelOverfitting: overfitting } : {}),
+    ...(opts.reach ? { reach: opts.reach } : {}),
+  };
 }
 
 // Whether to plant another batch: the estimate is still open and neither cap is reached.
+// Under `batchOnly`, never stops early off a whole batch look.
 export function keepPlanting(est: FaultEstimate, rule: EstimateRule): boolean {
-  return est.verdict === "inconclusive" && est.decided < rule.maxDecided && est.planted < rule.maxPlanted;
+  if (est.decided >= rule.maxDecided || est.planted >= rule.maxPlanted) return false;
+  if (rule.batchOnly && !atLook(est.decided, rule)) return true;
+  return est.verdict === "inconclusive";
 }
 
 // The looks fall at whole batches of decided new faults, the points the rule's error rates were set at.
 export function atLook(decided: number, rule: EstimateRule): boolean {
   return decided > 0 && decided % rule.batch === 0;
+}
+
+// Exact multi-look operating characteristics (absorbing Markov chain over batch looks) for a true
+// per-fault catch probability `p`.
+export function estimateOperatingCharacteristics(
+  p: number,
+  rule: EstimateRule,
+  minForPass = rule.minDecided ?? 3,
+): { strong: number; weak: number; inconclusive: number; meanDecided: number } {
+  const out = { strong: 0, weak: 0, inconclusive: 0, meanDecided: 0 };
+  let open = new Map<number, number>([[0, 1]]);
+  for (let n = rule.batch; open.size > 0 && n <= rule.maxDecided; n += rule.batch) {
+    const after = new Map<number, number>();
+    for (const [k, pk] of open) {
+      for (let j = 0; j <= rule.batch; j++) {
+        let choose = 1;
+        for (let i = 0; i < j; i++) choose = (choose * (rule.batch - i)) / (i + 1);
+        after.set(k + j, (after.get(k + j) ?? 0) + pk * choose * p ** j * (1 - p) ** (rule.batch - j));
+      }
+    }
+    open = new Map();
+    for (const [k, pk] of after) {
+      const est = faultEstimate(k, n, rule, minForPass, n);
+      if (keepPlanting(est, rule)) open.set(k, pk);
+      else {
+        out[est.verdict] += pk;
+        out.meanDecided += pk * n;
+      }
+    }
+  }
+  return out;
+}
+
+// Extracts structured MissedFaultSite entries from surviving mutants of an audit.
+export function missedSitesFromMutants(
+  mutants: ReadonlyArray<Pick<Mutant, "faultId" | "file" | "line" | "operator" | "before" | "result">>,
+  auditId?: string,
+): MissedFaultSite[] {
+  const seen = new Set<string>();
+  const out: MissedFaultSite[] = [];
+  for (const m of mutants) {
+    if (m.result !== "survived" || !m.file || !m.operator || m.line === undefined) continue;
+    const id = m.faultId ?? (m.before !== undefined ? faultId({ file: m.file, before: m.before, operator: m.operator }) : `${m.file}:${m.line}:${m.operator}`);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      faultId: id,
+      file: m.file,
+      line: m.line,
+      operator: m.operator,
+      ...(auditId ? { firstSeenAudit: auditId } : {}),
+      persistedAudits: 1,
+      status: "new_miss",
+    });
+  }
+  return out.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.operator.localeCompare(b.operator));
+}
+
+// Reconciles previously missed fault sites with the current audit's mutants and source tree so
+// roadmap state retains persistent missed sites across re-audits instead of dropping them when a
+// smaller re-sample passes. A site leaves the list only when caught or removed from current source.
+export function reconcilePersistentMissedSites(opts: {
+  prior: readonly MissedFaultSite[];
+  currentMutants: ReadonlyArray<Pick<Mutant, "faultId" | "file" | "line" | "operator" | "before" | "result">>;
+  currentSites?: readonly Site[];
+  auditId?: string;
+}): PersistentMissedResult {
+  const idOf = (m: Pick<Mutant, "faultId" | "file" | "line" | "operator" | "before">): string | null => {
+    if (m.faultId) return m.faultId;
+    if (m.file && m.operator && m.before !== undefined) return faultId({ file: m.file, before: m.before, operator: m.operator });
+    return null;
+  };
+  const currentById = new Map<string, Site>();
+  if (opts.currentSites) {
+    for (const s of opts.currentSites) currentById.set(faultId(s), s);
+  }
+  const caughtIds = new Set<string>();
+  const survivedIds = new Map<string, Pick<Mutant, "faultId" | "file" | "line" | "operator" | "before" | "result">>();
+  for (const m of opts.currentMutants) {
+    const id = idOf(m);
+    if (!id) continue;
+    if (m.result === "caught") caughtIds.add(id);
+    else if (m.result === "survived") survivedIds.set(id, m);
+  }
+
+  const persistent: MissedFaultSite[] = [];
+  const resolved: string[] = [];
+  const retired: string[] = [];
+  const handled = new Set<string>();
+
+  for (const prev of opts.prior) {
+    if (handled.has(prev.faultId)) continue;
+    handled.add(prev.faultId);
+    if (caughtIds.has(prev.faultId)) {
+      resolved.push(prev.faultId);
+      continue;
+    }
+    const stillPresent = opts.currentSites ? currentById.get(prev.faultId) : undefined;
+    if (opts.currentSites && !stillPresent && !survivedIds.has(prev.faultId)) {
+      retired.push(prev.faultId);
+      continue;
+    }
+    const survivedAgain = survivedIds.get(prev.faultId);
+    persistent.push({
+      faultId: prev.faultId,
+      file: stillPresent?.file ?? survivedAgain?.file ?? prev.file,
+      line: stillPresent?.line ?? survivedAgain?.line ?? prev.line,
+      operator: stillPresent?.operator ?? survivedAgain?.operator ?? prev.operator,
+      ...(prev.firstSeenAudit ? { firstSeenAudit: prev.firstSeenAudit } : {}),
+      persistedAudits: prev.persistedAudits + (survivedAgain ? 1 : 0),
+      status: "persisted",
+    });
+  }
+
+  for (const [id, m] of survivedIds) {
+    if (handled.has(id)) continue;
+    if (!m.file || !m.operator || m.line === undefined) continue;
+    handled.add(id);
+    persistent.push({
+      faultId: id,
+      file: m.file,
+      line: m.line,
+      operator: m.operator,
+      ...(opts.auditId ? { firstSeenAudit: opts.auditId } : {}),
+      persistedAudits: 1,
+      status: "new_miss",
+    });
+  }
+
+  persistent.sort((a, b) => b.persistedAudits - a.persistedAudits || a.file.localeCompare(b.file) || a.line - b.line || a.operator.localeCompare(b.operator));
+  return { persistent, resolved, retired };
+}
+
+function sliceCounts(list: ReadonlyArray<{ result: Mutant["result"] }>): SaltSliceCounts {
+  const planted = list.filter((m) => m.result !== "not_run").length;
+  const decided = list.filter((m) => m.result === "caught" || m.result === "survived").length;
+  const caught = list.filter((m) => m.result === "caught").length;
+  return { planted, decided, caught, rate: decided ? caught / decided : 0 };
+}
+
+export function summarizeSaltSlices(
+  mutants: ReadonlyArray<{ slice?: "fixed" | "fresh"; result: Mutant["result"] }>,
+  salt?: string,
+  fraction = FRESH_SALT_FRACTION,
+): FreshSaltSlice {
+  const fixed = sliceCounts(mutants.filter((m) => m.slice !== "fresh"));
+  const fresh = sliceCounts(mutants.filter((m) => m.slice === "fresh"));
+  return { ...(salt ? { salt } : {}), fraction, fixed, fresh };
+}
+
+// Emits a structured overfitting warning when the deterministic fixed-salt panel materially
+// outperforms the 25% fresh-salt slice (Newcombe-Wilson one-sided lower bound on fixed - fresh > 0
+// and observed gap >= minGap).
+export function detectPanelOverfitting(
+  fixed: { caught: number; decided: number },
+  fresh: { caught: number; decided: number },
+  opts: { minGap?: number; confidence?: number; minFixedDecided?: number; minFreshDecided?: number } = {},
+): PanelOverfittingWarning {
+  const minGap = opts.minGap ?? 0.25;
+  const confidence = opts.confidence ?? 0.9;
+  const minFixed = opts.minFixedDecided ?? 4;
+  const minFresh = opts.minFreshDecided ?? 3;
+  const fixedRate = fixed.decided ? fixed.caught / fixed.decided : 0;
+  const freshRate = fresh.decided ? fresh.caught / fresh.decided : 0;
+  const gap = fixedRate - freshRate;
+  const l1 = wilsonBound(fixed.caught, fixed.decided, confidence, "low");
+  const u2 = wilsonBound(fresh.caught, fresh.decided, confidence, "high");
+  const lowerBoundGap = gap - Math.sqrt((fixedRate - l1) ** 2 + (u2 - freshRate) ** 2);
+  const enoughData = fixed.decided >= minFixed && fresh.decided >= minFresh;
+  const detected = enoughData && gap >= minGap - 1e-12 && lowerBoundGap > 0;
+  const pct = (x: number) => `${Math.round(x * 100)}%`;
+  const message = detected
+    ? `possible panel overfitting: fixed-salt panel caught ${fixed.caught}/${fixed.decided} (${pct(fixedRate)}) vs ${fresh.caught}/${fresh.decided} (${pct(freshRate)}) on the fresh-salt slice (${Math.round(gap * 100)}pp gap)`
+    : "";
+  return {
+    detected,
+    fixedRate,
+    freshRate,
+    gap,
+    lowerBoundGap,
+    fixedDecided: fixed.decided,
+    freshDecided: fresh.decided,
+    message,
+  };
+}
+
+// Computes source-file fault reach. A source file counts as reached ONLY after at least one
+// sentinel or planted fault in that file is actually caught (fails tests), never merely touched.
+export function sourceFileReach(
+  allSourceFiles: readonly string[],
+  mutants: ReadonlyArray<Pick<Mutant, "file" | "result">>,
+  coveredFiles?: readonly string[],
+): SourceFileReach {
+  const plantedSet = new Set<string>();
+  const reachedSet = new Set<string>();
+  for (const m of mutants) {
+    if (!m.file || m.result === "not_run") continue;
+    plantedSet.add(m.file);
+    if (m.result === "caught") reachedSet.add(m.file);
+  }
+  const totalSet = new Set<string>([...allSourceFiles, ...plantedSet]);
+  const total = totalSet.size;
+  const planted = plantedSet.size;
+  const reached = reachedSet.size;
+  const reachedFiles = [...reachedSet].sort();
+  const unreachedPlantedFiles = [...plantedSet].filter((f) => !reachedSet.has(f)).sort();
+  const rate = total > 0 ? reached / total : 0;
+  const summary = `faults planted in ${planted} of ${total} source ${total === 1 ? "file" : "files"} (${reached} of ${total} verified reached by caught faults)`;
+  return {
+    reached,
+    planted,
+    ...(coveredFiles ? { covered: new Set(coveredFiles).size } : {}),
+    total,
+    rate,
+    reachedFiles,
+    unreachedPlantedFiles,
+    summary,
+  };
 }
 
 // How many of the last audit's missed faults may be planted again. They don't count toward the
