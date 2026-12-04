@@ -7,7 +7,7 @@ import { renderMarkdown, scaleLine } from "../skill/agent-readiness/scripts/lib/
 import { validatePart1 } from "../support/evals/lib/part1.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { consistencyErrors, sealStatusFor } from "../skill/agent-readiness/scripts/lib/seal.ts";
-import { skillDigest } from "../skill/agent-readiness/scripts/lib/workspace.ts";
+import { releaseManifest, skillDigest } from "../skill/agent-readiness/scripts/lib/workspace.ts";
 import { validateAgainst } from "../skill/agent-readiness/scripts/lib/schema.ts";
 import type { Audit, HistoryLine, PrRecord, ReportJson } from "../skill/agent-readiness/scripts/lib/types.ts";
 import type { AuditSpec } from "./helpers.ts";
@@ -193,7 +193,12 @@ describe("part 1 rules", () => {
     assert.ok(commands.counts.failed >= 1, JSON.stringify(commands.counts));
     assert.ok(commands.evidence.length >= commands.counts.passed + commands.counts.failed);
     assert.match(r.details.checks.find((c) => c.id === "context.instructions_verified")!.result, /instruction items check out/);
-    assert.match(sealStatusFor(skillDigest()), /release candidate manifest bundled with this copy; that release isn't tagged yet/);
+    assert.match(
+      sealStatusFor(skillDigest()),
+      Boolean(releaseManifest()?.candidate)
+        ? /release candidate manifest bundled with this copy; that release isn't tagged yet/
+        : /manifest bundled with this copy; the published release isn't checked here/,
+    );
   });
 
   test("the heading is true in every state: unproven, blocked, a missing test script, nothing assessed", () => {
