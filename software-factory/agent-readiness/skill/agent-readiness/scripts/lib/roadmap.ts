@@ -151,10 +151,19 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
     if (rubric.templates["commands:canary"] && s.commands.state === "not_met" && faulted(canary) && canary.canary?.file && s.commands.evidence.includes(canary.id)) {
       out.push({ id: `commands:canary:${c.id}`, template: "commands:canary", kind: "fix", component: c.id, fixes: [{ condition: "commands", component: c.id }], vars: { component: c.id, file: canary.canary.file, canary: canary.canary.line ?? "", command: canary.command ?? "the type-check", cwd: !canary.cwd || canary.cwd === "." ? "the repo root" : `\`${canary.cwd}\`` }, evidence: [canary.id] });
     }
+    const lintCanary = latestEvidence(audit, (e) => e.canary?.kind === "lint" && e.component === c.id);
+    if (rubric.templates["commands:lint_canary"] && s.commands.state === "not_met" && faulted(lintCanary) && lintCanary.canary?.file && s.commands.evidence.includes(lintCanary.id)) {
+      out.push({ id: `commands:lint_canary:${c.id}`, template: "commands:lint_canary", kind: "fix", component: c.id, fixes: [{ condition: "commands", component: c.id }], vars: { component: c.id, file: lintCanary.canary.file, command: lintCanary.command ?? "the lint command", cwd: !lintCanary.cwd || lintCanary.cwd === "." ? "the repo root" : `\`${lintCanary.cwd}\`` }, evidence: [lintCanary.id] });
+    }
     if (rubric.templates["clean.offline"] && s["clean.offline"].state === "not_met") {
       const offline = evidenceById(audit, s["clean.offline"].evidence);
       const first = offline.find((e) => e.network !== "on" && e.result === "fail");
       out.push({ id: `clean.offline:${c.id}`, template: "clean.offline", kind: "fix", component: c.id, fixes: [{ condition: "clean.offline", component: c.id }], vars: { component: c.id, diagnosis: first?.diagnosis?.detail ?? s["clean.offline"].reason }, evidence: s["clean.offline"].evidence });
+    }
+    for (const sc of ["service.emulated_deps", "service.offline_stubs", "service.boot_smoke", "service.migrations_and_contracts"] as const) {
+      if (rubric.templates[sc] && s[sc]?.state === "not_met") {
+        out.push({ id: `${sc}:${c.id}`, template: sc, kind: "fix", component: c.id, fixes: [{ condition: sc, component: c.id }], vars: { component: c.id, diagnosis: s[sc].reason }, evidence: s[sc].evidence });
+      }
     }
     if (goalNeedsFaults && s.faults.state === "not_met") {
       const mine = audit.mutants.filter((m) => m.component === c.id && (m.result === "caught" || m.result === "survived"));
@@ -246,6 +255,7 @@ function expectedFor(c: Candidate, ctx: RoadmapContext): RoadmapItem["expected"]
     if (lock) return { outcome: `Agents stop following stale steps, such as running ${pm} in a repo that doesn't use it.`, watch: watchFor("prs_adding_path", "repo", outcomes, rubric, lock) };
     return { outcome: "Agents stop following stale steps.", watch: watchFor("changes_requested", "repo", outcomes, rubric) };
   }
+  if (c.template.startsWith("service.")) return { outcome: `Agents can boot, emulate, and verify ${scope} locally offline without hitting external infrastructure.`, watch: watchFor("first_time_ci_pass", scope, outcomes, rubric) };
   if (c.template.startsWith("safety")) return { outcome: "Agents can do normal work without production access.", watch: watchFor("first_time_ci_pass", "repo", outcomes, rubric) };
   if (c.template === "toolchain" || c.template === "lockfile") return { outcome: "Agents, CI and laptops build with the same versions, preventing environment-only CI failures.", watch: watchFor("first_time_ci_pass", "repo", outcomes, rubric) };
   if (c.template === "delegate") return { outcome: `The next report has real agent PR numbers for ${scope}, which Level 3 is measured on.`, watch: watchFor("merged", scope, outcomes, rubric) };
@@ -283,8 +293,10 @@ function planningMaps(rubric: Rubric, maps: Map<string, StateMap>): { maps: Map<
     const unmet = rubric.level1.filter((c) => m[c] !== "met");
     if (unmet.length > 0 && unmet.every((c) => m[c] === "blocked")) {
       unproven.add(id);
-      // The offline condition reads the clean test run, so a blocked one leaves nothing to plan for it.
-      const follows = unmet.includes("clean.test") && m["clean.offline"] === "blocked" ? ["clean.offline"] : [];
+      // Any Level 2 condition that is also blocked on this machine (such as clean.offline, lockfile,
+      // or service.* behind a missing container) doesn't stop non-machine gaps from unlocking Level 2
+      // once Level 1 is proven in a clean container or disposable VM.
+      const follows = rubric.level2.filter((c) => m[c] === "blocked");
       out.set(id, { ...m, ...Object.fromEntries([...unmet, ...follows].map((c) => [c, "met"])) });
     } else out.set(id, m);
   }

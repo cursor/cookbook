@@ -23,6 +23,7 @@ const STATIC_PLACE = "read from the audited commit's files, nothing ran";
 const OFFLINE_RULE = "Tests run with the container's network switched off, so a test that needs the internet fails.";
 
 const CANARY_RULE = "A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone.";
+const LINT_CANARY_RULE = "A lint command that passes counts only once it fails on a planted lint violation in a throwaway copy and passes again once the line is removed; a component with no eligible file counts on the exit code alone.";
 
 function list(items: string[], max = 4): string {
   const shown = items.slice(0, max);
@@ -63,6 +64,8 @@ function levelNeeding(input: ModelInput, c: CondId): string {
   const { rubric } = input;
   if (rubric.level1.includes(c)) return "Level 1 needs it";
   if (rubric.level2.includes(c)) return "Level 2 needs it";
+  if (rubric.level3Conditions?.includes(c)) return "Level 3 needs it";
+  if (rubric.level4Conditions?.includes(c)) return "Level 4 needs it";
   return "Reported with Level 1; no level waits on it alone";
 }
 
@@ -129,7 +132,7 @@ function componentLevel(input: ModelInput, report: ReportJson): Explanation[] {
 function conditions(input: ModelInput): Explanation[] {
   const { audit, rubric } = input;
   const out: Explanation[] = [];
-  const conds: CondId[] = [...rubric.level1, ...rubric.level2.filter((c) => !rubric.level1.includes(c)), "toolchain", "lockfile"];
+  const conds: CondId[] = [...new Set<CondId>([...rubric.level1, ...rubric.level2, ...(rubric.level3Conditions ?? []), ...(rubric.level4Conditions ?? []), "toolchain", "lockfile"])].filter((c) => Boolean(rubric.conditions[c]));
   const repoDone = new Set<CondId>();
   for (const comp of input.components.filter((x) => x.assessed)) {
     const s = input.states.get(comp.id);
@@ -142,7 +145,7 @@ function conditions(input: ModelInput): Explanation[] {
       if (repo) repoDone.add(c);
       const evs = evidenceFor(audit, d.evidence);
       const offline = (c === "clean.test" || c === "clean.offline" || c === "faults") && evs.some((e) => e.where === "container" && e.result !== "not_run") ? ` ${OFFLINE_RULE}` : "";
-      const canary = c === "commands" && rubric.canary?.typecheck ? ` ${CANARY_RULE}` : "";
+      const canary = c === "commands" ? `${rubric.canary?.typecheck ? ` ${CANARY_RULE}` : ""}${rubric.canary?.lint ? ` ${LINT_CANARY_RULE}` : ""}` : "";
       out.push({ kind: "condition", subject: repo ? `repo: ${rubric.conditions[c].label}` : `${comp.id}: ${rubric.conditions[c].label}`, result: stateWord(d.state), ran: ranOf(evs, rubric), where: evs.length ? places(audit, evs) : repo ? STATIC_PLACE : "not run", happened: d.reason, rule: conditionRule(input, c, d.state) + offline + canary, cite: citeOf(c) });
     }
     const compRes = input.levels.get(comp.id);
@@ -173,7 +176,7 @@ function conditions(input: ModelInput): Explanation[] {
       if (compRes.level >= 4) {
         const runOpts = { production: !audit.seed.pinned && !audit.clockPinned && o.source !== "file", from: o.window.from, minOpened: rubric.level3.absoluteMinAgentPRs };
         const run = level3Run(input.history, comp.id, runOpts);
-        const base = rubric.level4.rule === "streak" ? run[0] : previousAtLevel3(input.history, comp.id);
+        const base = rubric.level4.rule === "streak" || rubric.level4.rule === "statistical-ledger" ? run[0] : previousAtLevel3(input.history, comp.id);
         const windows = run.length + 1;
         const neededVolume = base ? rubric.level4.volumeMultiplier * base.opened : null;
         const baseCrPct = base && base.opened ? Math.round((base.changesRequested / base.opened) * 100) : null;

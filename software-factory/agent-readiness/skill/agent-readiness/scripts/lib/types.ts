@@ -20,7 +20,18 @@ export type CondId =
   | "instructions"
   | "safety"
   | "toolchain"
-  | "lockfile";
+  | "lockfile"
+  | "service.emulated_deps"
+  | "service.offline_stubs"
+  | "service.boot_smoke"
+  | "service.migrations_and_contracts"
+  | "held_out"
+  | "api.external_fidelity"
+  | "api.breaking_diff"
+  | "safety.blast_radius"
+  | "ci_at_head"
+  | "revert_rate"
+  | "isolation";
 // blocked: a limit of this machine (a missing tool, no container runtime, a refused sudo) kept a
 // deciding check from running. It never counts against the repo, and it never counts as met.
 // not_measured (from 2026-12-beta, Nov 28 amendment): the audit lacked an input the condition is
@@ -70,6 +81,9 @@ export interface Component {
   // Other signs the component has tests: a test runner it depends on, a script named for tests, a CI
   // step in its folder. Unset when the scan didn't look.
   testSignals?: string[];
+  // Component archetype and service-gate exemption (from rubric 2027-01 / D3=A).
+  archetype?: "library" | "cli" | "service" | "app" | "undetermined";
+  exempt?: "library_component" | null;
 }
 
 export interface Profile {
@@ -212,9 +226,11 @@ export interface Evidence {
   // For a repo-wide command that failed, the components every failing file belongs to, when the
   // output names them all. The other components aren't failed by it.
   failedIn?: string[];
-  // A type-check canary: the known type error planted in `file`. exempt: the component's tests import
-  // no file of a language with a canary, so its type-check counts on its exit code alone.
-  canary?: { kind: "typecheck"; file: string | null; line?: string; exempt?: boolean };
+  // A type-check or lint canary: the known error planted in `file` (or `files` for 3-dir type canaries).
+  // exempt: the component has no eligible file for this canary, so the command counts on its exit code alone.
+  canary?: { kind: "typecheck" | "lint"; file: string | null; files?: string[]; line?: string; exempt?: boolean };
+  // Exemption tag for archetype-scoped service or API checks (e.g. "library_component").
+  exempt?: string;
   // The planted-fault estimate behind a faults result, from 2026-12-beta.
   estimate?: FaultEstimate;
   // For a test run: the runner's own counts, or "unread" when the output gave none the audit reads.
@@ -516,7 +532,110 @@ export interface Audit {
   masked?: MaskedValue[];
   // Written by `readiness replay --held-out`; absent without the flag.
   heldOut?: HeldOutRecord;
-  sealed?: { at: string; digest: string; reportJsonDigest: string; reportMdDigest: string; reportHtmlDigest?: string; roadmapItemsDigest?: string; historyLineDigest?: string; keyed?: boolean };
+  // Archetype classification per component (rubric 2027-01 / D3=A).
+  archetypes?: Record<string, AuditArchetypeRecord>;
+  // Local service emulation, boot smoke, migrations/contracts, Path A external fidelity & API breaking diffs (rubric 2027-01).
+  serviceChecks?: Record<string, AuditServiceCheckRecord[]>;
+  // Programmatic blast-radius report (branch protection, CODEOWNERS, CI permissions/OIDC; rubric 2027-01).
+  blastRadius?: AuditBlastRadiusRecord;
+  // Local-to-CI parity verified at audited HEAD (rubric 2027-01).
+  ciAtHead?: AuditCiAtHeadRecord;
+  // Optional sealed team targets evaluated only at Level 4 (rubric 2027-01; never decides Level 3).
+  sealedTeamTargets?: { level: 4; targets: Targets; setBy: string; setAt: string; sealDigest: string } | null;
+  // Precomputed Level 4 statistical parity evaluations by component id (or "*" for repo-wide).
+  level4Outcomes?: Record<string, AuditLevel4OutcomeRecord>;
+  // Anchored `agent-readiness/history` ledger state for Level 4 contiguous 28-day ci-attested windows.
+  ledger?: AuditLedgerRecord;
+  sealed?: { at: string; digest: string; reportJsonDigest: string; reportMdDigest: string; reportHtmlDigest?: string; roadmapItemsDigest?: string; historyLineDigest?: string; keyed?: boolean; attestation?: "local" | "ci-attested"; method?: "unkeyed" | "hmac" | "oidc" };
+}
+
+export interface AuditArchetypeRecord {
+  component: string;
+  path: string;
+  archetype: "library" | "cli" | "service" | "app" | "undetermined";
+  source?: "policy" | "structural";
+  exempt: "library_component" | null;
+  requiresServiceGates: boolean | null;
+  signals?: string[];
+  backingStores?: string[];
+  externalApis?: string[];
+  settleBy?: SettleBy | null;
+}
+
+export interface AuditServiceCheckRecord {
+  checkId: "service.emulated_deps" | "service.offline_stubs" | "service.boot_smoke" | "service.migrations_and_contracts" | "api.external_fidelity" | "api.breaking_diff";
+  component: string;
+  outcome: "pass" | "not_met" | "blocked" | "exempt" | "undetermined";
+  summary: string;
+  exempt?: "library_component";
+  blockedReason?: string;
+  settleBy?: SettleBy;
+  details?: Record<string, unknown>;
+}
+
+export interface AuditBlastRadiusRecord {
+  checkId: "safety.blast_radius";
+  outcome: "pass" | "not_met" | "unknown";
+  summary: string;
+  issues?: { area: string; file: string; detail: string; severity: string }[];
+  branchProtection?: unknown;
+  codeowners?: unknown;
+  ciPermissions?: unknown;
+}
+
+export interface AuditCiAtHeadRecord {
+  kind: "ci_at_head";
+  commit: string;
+  repoSlug: string;
+  ciStatus: "pass" | "failed" | "pending" | "missing" | "unavailable";
+  localPassed: boolean;
+  parity: "aligned" | "local_pass_ci_fail" | "local_fail_ci_pass" | "ci_pending" | "ci_missing" | "unavailable";
+  verified: boolean;
+  detail: string;
+  checks?: { source?: "check_run" | "commit_status"; name: string; runState?: string; status?: string; conclusion: string; url?: string }[];
+}
+
+export interface AuditLevel4OutcomeRecord {
+  verdict: "met" | "not_met" | "not_measured";
+  teamTargetsApplyToLevel: 4;
+  agent: { opened: number; merged: number };
+  control: { opened: number; merged: number };
+  revertGate?: { met: boolean; measured: boolean; reasons: string[]; unavailable?: string };
+  reviewCapacity?: { met: boolean; reasons: string[] };
+  teamTargets?: { applied: boolean; validSeal: boolean; met: boolean; reasons: string[] } | null;
+  reasons: string[];
+}
+
+export interface AuditLedgerAnchorRecord {
+  anchored: boolean;
+  componentId: string;
+  requiredWindows: number;
+  windowDays: number;
+  windows: { auditId: string; from: string; to: string; spanDays: number; attestation: "local" | "ci-attested"; rechecksInWindow: number; failedRechecks: number; weeklyCovered: boolean }[];
+  ciAttestedLineage: boolean;
+  contiguous: boolean;
+  weeklyRechecksValid: boolean;
+  reasons: string[];
+}
+
+export interface AuditWeeklyRecheckRecord {
+  due: boolean;
+  current: boolean;
+  ciAttested: boolean;
+  lastAuditId: string | null;
+  lastAuditDate: string | null;
+  lastRecheckId: string | null;
+  lastRecheckDate: string | null;
+  daysSinceLastVerification: number | null;
+  maxIntervalDays: number;
+  lineageValid: boolean;
+  reasons: string[];
+}
+
+export interface AuditLedgerRecord {
+  branch: string;
+  byComponent?: Record<string, AuditLedgerAnchorRecord>;
+  weeklyRecheck?: AuditWeeklyRecheckRecord | null;
 }
 
 // found is null when the signal doesn't apply, for example no AGENTS.md to measure.
@@ -989,10 +1108,20 @@ export interface HeldOutComponent {
   withTests: FaultTally;
   heldBack: FaultTally;
   durationMs: number;
+  // Present under rubric 2027-01 when held-out Q6 runs in scored mode.
+  q6?: {
+    verdict: "met" | "not_met" | "not_measured" | "blocked";
+    evaluatedTasks: number;
+    minTasksRequired: number;
+    attritionRate: number;
+    cleanHeadFlakeRate: number;
+    nonQualifierCatchRate: number | null;
+    reasons: string[];
+  };
 }
 
 export interface HeldOutRecord {
-  scored: false;
+  scored: boolean;
   window: { from: string; to: string };
   components: HeldOutComponent[];
 }

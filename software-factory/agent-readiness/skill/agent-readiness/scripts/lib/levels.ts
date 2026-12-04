@@ -1,6 +1,28 @@
+import type { BlastRadiusReport } from "./blast-radius.ts";
+import type { CiAtHeadGround } from "./gh.ts";
+import type { HeldOutQ6Thresholds, HeldOutQ6Verdict } from "./heldout.ts";
+import { evaluateLevel4Outcomes, verifySealedTeamTargets } from "./outcomes.ts";
+import type { Level4EvaluationInput, Level4OutcomeEvaluation, Level4Thresholds, RevertRateGate, SealedTeamTargets } from "./outcomes.ts";
 import type { Rubric } from "./rubric.ts";
 import type { CompStates } from "./score.ts";
-import type { CondId, CondState, Component, HistoryLine, Level, OutcomeStats, Profile, ScenarioId, ScenarioSpec, Targets } from "./types.ts";
+import type { Level4LedgerAnchor, WeeklyRecheckStatus } from "./session.ts";
+import type {
+  AuditBlastRadiusRecord,
+  AuditCiAtHeadRecord,
+  AuditLedgerAnchorRecord,
+  AuditLevel4OutcomeRecord,
+  AuditWeeklyRecheckRecord,
+  Component,
+  CondId,
+  CondState,
+  HistoryLine,
+  Level,
+  OutcomeStats,
+  Profile,
+  ScenarioId,
+  ScenarioSpec,
+  Targets,
+} from "./types.ts";
 
 export interface LevelResult {
   level: Level;
@@ -13,6 +35,11 @@ export interface LevelResult {
   // Undetermined (from 2026-12-beta): no Level 1 condition failed for a reason in the repo, and the
   // audit couldn't decide one that wasn't blocked here. Not Level 0 either; one fact settles it.
   undetermined?: boolean;
+}
+
+export interface ComponentLevelOptions {
+  archetype?: Component["archetype"];
+  exempt?: Component["exempt"];
 }
 
 type StateMap = Partial<Record<CondId, CondState>>;
@@ -33,9 +60,25 @@ function evaluate(conds: CondId[], states: StateMap): { met: boolean; missing: C
   return { met: missing.length === 0 && unknown.length === 0, missing, unknown, blocked: unknown.length > 0 && unknown.every((c) => states[c] === "blocked") };
 }
 
+// Under rubric 2027-01 (D3=A), pure libraries (`exempt: "library_component"`) and CLIs are exempt
+// from the service runtime Level 2 gates unless a gate explicitly failed in `states`.
+function effectiveLevel2Conditions(rubric: Rubric, base: CondId[], states: StateMap, opts?: ComponentLevelOptions): CondId[] {
+  const sg = rubric.serviceGates;
+  if (!sg || !opts?.archetype) return base;
+  const archetype = opts.archetype;
+  if (archetype === "library" || archetype === "cli") {
+    if (sg.exemptArchetypes.includes(archetype)) {
+      const gated = new Set(sg.conditions);
+      return base.filter((c) => !gated.has(c) || states[c] === "not_met");
+    }
+  }
+  return base;
+}
+
 // The standard level by default; a scenario swaps in its own Level 2 bar.
-export function componentLevel(rubric: Rubric, states: StateMap, scenarioId?: ScenarioId): LevelResult {
-  const level2 = scenarioId ? rubric.scenarios.find((a) => a.id === scenarioId)!.level2 : rubric.level2;
+export function componentLevel(rubric: Rubric, states: StateMap, scenarioId?: ScenarioId, opts?: ComponentLevelOptions): LevelResult {
+  const baseLevel2 = scenarioId ? rubric.scenarios.find((a) => a.id === scenarioId)!.level2 : rubric.level2;
+  const level2 = effectiveLevel2Conditions(rubric, baseLevel2, states, opts);
   const l1 = evaluate(rubric.level1, states);
   if (!l1.met) {
     const unproven = l1.missing.length === 0 && l1.blocked;
@@ -100,8 +143,43 @@ export function partialCoverage(rubric: Rubric, components: Component[], ownersh
   return { partial: unassessedShare > rubric.repoLevel.partialCoverageShare, unassessedShare };
 }
 
+export function rubricQ6Thresholds(rubric: Rubric): Partial<HeldOutQ6Thresholds> {
+  const h = rubric.level3.heldOut;
+  if (!h) return {};
+  return {
+    minTasks: h.minTasks,
+    minFullSuiteCatchRate: h.minFullSuiteCatchRate,
+    minFullSuiteLowerBound: h.minFullSuiteLowerBound,
+    minHeldBackCatchRate: h.minHeldBackCatchRate,
+    minHeldBackLowerBound: h.minHeldBackLowerBound,
+    maxCleanHeadFlakeRate: h.maxCleanHeadFlakeRate,
+    ...(h.maxAttritionRate !== undefined ? { maxAttritionRate: h.maxAttritionRate } : {}),
+    confidence: h.confidence,
+  };
+}
+
+export function rubricL4Thresholds(rubric: Rubric): Partial<Level4Thresholds> {
+  const l4 = rubric.level4;
+  return {
+    ...(l4.minAgentPRs !== undefined ? { minAgentPrs: l4.minAgentPRs } : {}),
+    ...(l4.minControlPRs !== undefined ? { minControlPrs: l4.minControlPRs } : {}),
+    ...(l4.minRateN !== undefined ? { minRateN: l4.minRateN } : {}),
+    ...(l4.parityConfidence !== undefined ? { confidence: l4.parityConfidence } : {}),
+    ...(l4.parityMargin !== undefined ? { parityMargin: l4.parityMargin } : {}),
+    ...(l4.maxRevertRate !== undefined ? { maxRevertRate: l4.maxRevertRate } : {}),
+    ...(l4.revertWindowDays !== undefined ? { revertWindowDays: l4.revertWindowDays } : {}),
+    ...(l4.maxLatencyRatio !== undefined ? { maxLatencyRatio: l4.maxLatencyRatio } : {}),
+    ...(l4.maxLatencyExcessDays !== undefined ? { maxLatencyExcessDays: l4.maxLatencyExcessDays } : {}),
+    ...(l4.maxBacklogRatio !== undefined ? { maxBacklogRatio: l4.maxBacklogRatio } : {}),
+    ...(l4.maxStaleOpenRate !== undefined ? { maxStaleOpenRate: l4.maxStaleOpenRate } : {}),
+    ...(l4.defaultP90DaysToMerge !== undefined ? { defaultP90DaysToMerge: l4.defaultP90DaysToMerge } : {}),
+  };
+}
+
 // Levels 3 and 4 are measured per component, on the agent PRs that touch it, against the same
-// control group of other PRs.
+// control group of other PRs (and under 2027-01, on scored Q6, Path A external fidelity, API
+// breaking diffs, blast radius, CI-at-HEAD, ci-attested seal, 14-day revert ceiling, ledger
+// anchor, Newcombe-Wilson parity, review capacity, isolation, and optional sealed team targets).
 export interface OutcomeLevelInput {
   level2: boolean;
   targets: Targets | null;
@@ -112,6 +190,19 @@ export interface OutcomeLevelInput {
   level3Run?: OutcomeStats[];
   // The roadmap's owner, which Level 3 needs under level3.owner "required".
   owner?: string | null;
+  // Additive 2027-01 (0.3.0) evidence inputs (ignored by 2026-12-beta and earlier rubrics):
+  states?: StateMap;
+  sealAttestation?: "local" | "ci-attested" | null;
+  heldOutQ6?: Pick<HeldOutQ6Verdict, "verdict" | "evaluatedTasks" | "minTasksRequired" | "reasons"> | null;
+  ciAtHead?: CiAtHeadGround | AuditCiAtHeadRecord | null;
+  blastRadius?: Pick<BlastRadiusReport, "outcome" | "summary"> | AuditBlastRadiusRecord | null;
+  revertGate?: Pick<RevertRateGate, "met" | "measured" | "reasons" | "unavailable"> | null;
+  level4Outcomes?: Level4OutcomeEvaluation | AuditLevel4OutcomeRecord | null;
+  prCohort?: Omit<Level4EvaluationInput, "thresholds" | "sealedTeamTargets"> | null;
+  ledgerAnchor?: Level4LedgerAnchor | AuditLedgerAnchorRecord | null;
+  weeklyRecheck?: WeeklyRecheckStatus | AuditWeeklyRecheckRecord | null;
+  isolationMet?: boolean | null;
+  sealedTeamTargets?: SealedTeamTargets | null;
 }
 
 export function targetsMet(rubric: Rubric, targets: Targets, outcomes: { agent: OutcomeStats; control: OutcomeStats }): { met: boolean; reasons: string[] } {
@@ -136,6 +227,7 @@ export function targetsMet(rubric: Rubric, targets: Targets, outcomes: { agent: 
 export interface OutcomeReason {
   state: "not_met" | "not_measured";
   text: string;
+  condition?: CondId | "outcomes";
 }
 
 export interface OutcomeLevelResult {
@@ -143,11 +235,249 @@ export interface OutcomeLevelResult {
   reasons: OutcomeReason[];
 }
 
-const missed = (text: string): OutcomeReason => ({ state: "not_met", text });
-const unmeasured = (rubric: Rubric, text: string): OutcomeReason => ({ state: rubric.level3.unmeasured === "not_measured" ? "not_measured" : "not_met", text });
+const missed = (text: string, condition?: CondId | "outcomes"): OutcomeReason => ({ state: "not_met", text, ...(condition ? { condition } : {}) });
+const unmeasured = (rubric: Rubric, text: string, condition?: CondId | "outcomes"): OutcomeReason => ({ state: rubric.level3.unmeasured === "not_measured" ? "not_measured" : "not_met", text, ...(condition ? { condition } : {}) });
+
+function evaluateScoredLevel3(rubric: Rubric, input: OutcomeLevelInput): OutcomeReason[] {
+  const reasons: OutcomeReason[] = [];
+  const states = input.states ?? {};
+
+  // 1. Owner (required)
+  if (rubric.level3.owner === "required" && !input.owner?.trim()) {
+    reasons.push(unmeasured(rubric, "no owner is recorded; Level 3 needs one"));
+  }
+
+  // 2. ci-attested seal requirement
+  if (rubric.level3.requireCiAttested && input.sealAttestation !== "ci-attested") {
+    reasons.push(
+      unmeasured(
+        rubric,
+        input.sealAttestation === "local"
+          ? "Level 3 requires a ci-attested seal (keyed HMAC or OIDC); this audit has a local unkeyed seal"
+          : "Level 3 requires a ci-attested seal (keyed HMAC or OIDC)",
+      ),
+    );
+  }
+
+  // 3. Scored held-out Q6 (>= 10 tasks, survivorship fix, change-level resampling, 5 clean HEAD runs)
+  const minTasks = rubric.level3.heldOut?.minTasks ?? 10;
+  if (input.heldOutQ6) {
+    switch (input.heldOutQ6.verdict) {
+      case "met":
+        break;
+      case "not_met":
+        for (const r of input.heldOutQ6.reasons.length ? input.heldOutQ6.reasons : ["held-out Q6 thresholds not met"]) {
+          reasons.push(missed(`held-out Q6: ${r}`, "held_out"));
+        }
+        break;
+      case "not_measured":
+      case "blocked":
+        for (const r of input.heldOutQ6.reasons.length ? input.heldOutQ6.reasons : [`held-out Q6 needs at least ${minTasks} evaluated tasks`]) {
+          reasons.push(unmeasured(rubric, `held-out Q6: ${r}`, "held_out"));
+        }
+        break;
+      default: {
+        const never: never = input.heldOutQ6.verdict;
+        throw new Error(`unknown Q6 verdict ${String(never)}`);
+      }
+    }
+  } else if (states.held_out === "met") {
+    // met via pre-scored component state
+  } else if (states.held_out === "not_met") {
+    reasons.push(missed("held-out Q6 real-change verification failed", "held_out"));
+  } else {
+    reasons.push(unmeasured(rubric, `held-out Q6 real-change verification hasn't been measured (requires >= ${minTasks} tasks)`, "held_out"));
+  }
+
+  // 4. Path A External-API Fidelity (D5=A)
+  if (states["api.external_fidelity"] === "not_met") {
+    reasons.push(missed("Path A external-API contract fidelity failed or drifted", "api.external_fidelity"));
+  } else if (states["api.external_fidelity"] !== "met") {
+    reasons.push(unmeasured(rubric, "Path A external-API contract fidelity hasn't been verified", "api.external_fidelity"));
+  }
+
+  // 5. API breaking-change diff checks
+  if (states["api.breaking_diff"] === "not_met") {
+    reasons.push(missed("API breaking-change diff check detected breaking changes", "api.breaking_diff"));
+  } else if (states["api.breaking_diff"] !== "met") {
+    reasons.push(unmeasured(rubric, "API breaking-change diff check hasn't been verified", "api.breaking_diff"));
+  }
+
+  // 6. Programmatic blast-radius controls (safety.blast_radius)
+  if (input.blastRadius) {
+    const brOutcome = input.blastRadius.outcome;
+    switch (brOutcome) {
+      case "pass":
+        break;
+      case "not_met":
+        reasons.push(missed(`safety.blast_radius not met: ${input.blastRadius.summary}`, "safety.blast_radius"));
+        break;
+      case "unknown":
+        reasons.push(unmeasured(rubric, `safety.blast_radius not yet verified: ${input.blastRadius.summary}`, "safety.blast_radius"));
+        break;
+      default: {
+        const never: never = brOutcome;
+        throw new Error(`unknown blast radius outcome ${String(never)}`);
+      }
+    }
+  } else if (states["safety.blast_radius"] === "not_met") {
+    reasons.push(missed("safety.blast_radius controls (branch protection, CODEOWNERS, minimal CI permissions/OIDC) are not met", "safety.blast_radius"));
+  } else if (states["safety.blast_radius"] !== "met") {
+    reasons.push(unmeasured(rubric, "safety.blast_radius controls haven't been verified", "safety.blast_radius"));
+  }
+
+  // 7. CI-at-HEAD ground
+  if (input.ciAtHead) {
+    if (input.ciAtHead.verified && input.ciAtHead.parity === "aligned" && input.ciAtHead.ciStatus === "pass") {
+      // verified
+    } else if (input.ciAtHead.parity === "local_pass_ci_fail" || input.ciAtHead.parity === "local_fail_ci_pass" || input.ciAtHead.ciStatus === "failed") {
+      reasons.push(missed(`CI-at-HEAD: ${input.ciAtHead.detail}`, "ci_at_head"));
+    } else {
+      reasons.push(unmeasured(rubric, `CI-at-HEAD: ${input.ciAtHead.detail}`, "ci_at_head"));
+    }
+  } else if (states.ci_at_head === "not_met") {
+    reasons.push(missed("CI at HEAD does not agree with passing local checks", "ci_at_head"));
+  } else if (states.ci_at_head !== "met") {
+    reasons.push(unmeasured(rubric, "CI-at-HEAD parity hasn't been verified", "ci_at_head"));
+  }
+
+  // 8. 14-day revert-rate ceiling gate
+  const maxRevert = rubric.level3.maxRevertRate ?? 0.05;
+  const revertDays = rubric.level3.revertWindowDays ?? rubric.outcomes.revertDays ?? 14;
+  if (input.revertGate) {
+    if (!input.revertGate.measured) {
+      reasons.push(unmeasured(rubric, input.revertGate.unavailable ?? `${revertDays}-day revert rate hasn't been measured`, "revert_rate"));
+    } else if (!input.revertGate.met) {
+      for (const r of input.revertGate.reasons.length ? input.revertGate.reasons : [`${revertDays}-day revert rate exceeds ceiling ${Math.round(maxRevert * 100)}%`]) {
+        reasons.push(missed(r, "revert_rate"));
+      }
+    }
+  } else if (input.outcomes?.agent && input.outcomes.agent.revertKnown !== undefined && input.outcomes.agent.revertKnown > 0) {
+    const reverted = input.outcomes.agent.reverted ?? 0;
+    const rate = reverted / input.outcomes.agent.revertKnown;
+    if (rate > maxRevert) {
+      reasons.push(missed(`${revertDays}-day agent PR revert rate ${Math.round(rate * 100)}% (${reverted} of ${input.outcomes.agent.revertKnown}) exceeds ceiling ${Math.round(maxRevert * 100)}%`, "revert_rate"));
+    }
+  } else if (states.revert_rate === "met") {
+    // met via pre-scored state
+  } else if (states.revert_rate === "not_met") {
+    reasons.push(missed(`${revertDays}-day agent PR revert rate exceeds ceiling ${Math.round(maxRevert * 100)}%`, "revert_rate"));
+  } else {
+    reasons.push(unmeasured(rubric, `${revertDays}-day agent PR revert rate hasn't been measured`, "revert_rate"));
+  }
+
+  return reasons;
+}
+
+function evaluateStatisticalLevel4(rubric: Rubric, input: OutcomeLevelInput): OutcomeLevelResult {
+  const reasons: OutcomeReason[] = [];
+  const states = input.states ?? {};
+  const needWindows = rubric.level4.consecutiveWindows;
+  const windowDays = rubric.level4.windowDays ?? 28;
+
+  // 1. Two contiguous 28-day ci-attested windows anchored in agent-readiness/history ledger + weekly recheck
+  if (rubric.level4.requireLedger) {
+    if (!input.ledgerAnchor) {
+      reasons.push(unmeasured(rubric, `Level 4 needs ${needWindows} contiguous ${windowDays}-day ci-attested windows anchored in agent-readiness/history`));
+    } else if (!input.ledgerAnchor.anchored) {
+      const hasHardFailure = !input.ledgerAnchor.ciAttestedLineage || !input.ledgerAnchor.contiguous || !input.ledgerAnchor.weeklyRechecksValid;
+      for (const r of input.ledgerAnchor.reasons.length ? input.ledgerAnchor.reasons : [`Level 4 ledger anchor not satisfied`]) {
+        const isInsufficientWindows = /only \d+ qualifying|need(?:s)? \d+/.test(r) && !hasHardFailure;
+        reasons.push(isInsufficientWindows ? unmeasured(rubric, r) : missed(r));
+      }
+    }
+  }
+
+  if (input.weeklyRecheck) {
+    if (!input.weeklyRecheck.current || !input.weeklyRecheck.ciAttested || !input.weeklyRecheck.lineageValid) {
+      const noAuditYet = input.weeklyRecheck.lastAuditDate === null;
+      for (const r of input.weeklyRecheck.reasons.length ? input.weeklyRecheck.reasons : ["weekly ci-attested recheck is not current"]) {
+        reasons.push(noAuditYet ? unmeasured(rubric, r) : missed(r));
+      }
+    }
+  }
+
+  // 2. Statistical PR cohort comparison (Newcombe-Wilson parity, right-censoring, review capacity, revert gate, optional sealed team targets)
+  const l4Eval: Level4OutcomeEvaluation | AuditLevel4OutcomeRecord | null =
+    input.level4Outcomes ??
+    (input.prCohort
+      ? evaluateLevel4Outcomes({
+          ...input.prCohort,
+          thresholds: rubricL4Thresholds(rubric),
+          sealedTeamTargets: input.sealedTeamTargets ?? null,
+        })
+      : null);
+
+  if (!l4Eval) {
+    reasons.push(unmeasured(rubric, "Level 4 statistical control-group parity outcomes weren't measured"));
+  } else if (l4Eval.verdict === "not_measured") {
+    for (const r of l4Eval.reasons.length ? l4Eval.reasons : ["insufficient PRs to measure Level 4 statistical parity"]) {
+      reasons.push(unmeasured(rubric, r));
+    }
+  } else if (l4Eval.verdict === "not_met") {
+    for (const r of l4Eval.reasons.length ? l4Eval.reasons : ["Level 4 statistical parity, review capacity, revert, or sealed team target checks failed"]) {
+      reasons.push(missed(r));
+    }
+  }
+
+  // If sealedTeamTargets were provided separately without l4Eval having evaluated them, verify seal and targets here.
+  if (input.sealedTeamTargets && (!l4Eval || !l4Eval.teamTargets)) {
+    const check = verifySealedTeamTargets(input.sealedTeamTargets);
+    if (!check.valid) {
+      reasons.push(missed(check.reason ?? "sealed team targets failed digest verification"));
+    } else if (input.outcomes) {
+      const t = targetsMet(rubric, input.sealedTeamTargets.targets, input.outcomes);
+      if (!t.met) {
+        for (const r of t.reasons) reasons.push(missed(`sealed team target: ${r}`));
+      }
+    } else {
+      reasons.push(unmeasured(rubric, "sealed team targets are configured, but PR outcomes weren't measured"));
+    }
+  }
+
+  // 3. >= 2x agent PR volume growth over baseline Level 3 window
+  const nowOpened = l4Eval?.agent.opened ?? input.outcomes?.agent.opened;
+  const baselineWindow = input.level3Run?.[0] ?? input.previousAtLevel3;
+  const minFloor = rubric.level4.absoluteMinAgentPRs ?? rubric.level3.absoluteMinAgentPRs;
+  const defaultMin = rubric.level4.minAgentPRs ?? rubric.level3.minAgentPRs;
+  const volumeFloor = Math.max(minFloor, defaultMin);
+  if (nowOpened === undefined) {
+    reasons.push(unmeasured(rubric, "agent PR volume in the current window wasn't measured"));
+  } else if (nowOpened < volumeFloor) {
+    reasons.push(missed(`only ${nowOpened} agent PRs in the window; Level 4 needs at least ${volumeFloor}`));
+  }
+  if (!baselineWindow) {
+    reasons.push(unmeasured(rubric, "Level 4 needs a prior baseline Level 3 window to verify 2x agent PR volume growth"));
+  } else if (nowOpened !== undefined) {
+    const needed = rubric.level4.volumeMultiplier * baselineWindow.opened;
+    if (nowOpened < needed) {
+      reasons.push(missed(`Level 4 needs at least ${needed} agent PRs in a window (${rubric.level4.volumeMultiplier}x the baseline ${baselineWindow.opened}); this window has ${nowOpened}`));
+    }
+  }
+
+  // 4. Worktree / port isolation promoted from informational to required at Level 4
+  if (rubric.level4.requireIsolation) {
+    const isoMet = input.isolationMet === true || states.isolation === "met";
+    const isoFailed = input.isolationMet === false || states.isolation === "not_met";
+    if (isoFailed) {
+      reasons.push(missed("worktree and port isolation failed; Level 4 requires concurrent worktree/port isolation", "isolation"));
+    } else if (!isoMet) {
+      reasons.push(unmeasured(rubric, "worktree and port isolation hasn't been checked", "isolation"));
+    }
+  }
+
+  if (reasons.length > 0) return { level: 3, reasons };
+  return { level: 4, reasons: [] };
+}
 
 export function outcomeLevel(rubric: Rubric, input: OutcomeLevelInput): OutcomeLevelResult {
   if (!input.level2) return { level: null, reasons: [] };
+  if (rubric.level3.rule === "scored-0.3") {
+    const l3Reasons = evaluateScoredLevel3(rubric, input);
+    if (l3Reasons.length > 0) return { level: null, reasons: l3Reasons };
+    if (rubric.level4.rule === "statistical-ledger") return evaluateStatisticalLevel4(rubric, input);
+    return { level: 3, reasons: [] };
+  }
   if (!input.targets) return { level: null, reasons: [unmeasured(rubric, "no Level 3 targets are recorded")] };
   if (!input.outcomes) return { level: null, reasons: [unmeasured(rubric, "outcomes weren't measured in this audit")] };
   if (input.outcomes.truncated) return { level: null, reasons: [unmeasured(rubric, "the PR window held more PRs than gh returns at once, so Level 3 isn't measured from a partial window")] };
@@ -156,7 +486,7 @@ export function outcomeLevel(rubric: Rubric, input: OutcomeLevelInput): OutcomeL
   // The targets are measured and reported either way, so a team sees its distance to them.
   const noOwner = rubric.level3.owner === "required" && !input.owner?.trim() ? [unmeasured(rubric, "no owner is recorded; Level 3 needs one")] : [];
   const t = targetsMet(rubric, input.targets, input.outcomes);
-  if (!t.met) return { level: null, reasons: [...t.reasons.map(missed), ...noOwner] };
+  if (!t.met) return { level: null, reasons: [...t.reasons.map((r) => missed(r)), ...noOwner] };
   if (noOwner.length) return { level: null, reasons: noOwner };
   if (rubric.level4.rule === "streak") return streakLevel(rubric, input.outcomes.agent, input.level3Run ?? []);
   const prev = input.previousAtLevel3;

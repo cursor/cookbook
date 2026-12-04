@@ -22,7 +22,7 @@ const level = (audit: Audit, rubric = next) => componentLevel(rubric, statesOf(s
 
 // The app's test run as the replay records it: failed with the network cut, then the later rows.
 function onlyOnline(rows: { online: Evidence["result"][]; confirm?: Evidence["result"]; fetchFrom?: string }): Audit {
-  const audit = makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }] });
+  const audit = makeAudit({ rubric: "2026-12-beta", components: [{ id: "app", share: 1, faults: "pass" }] });
   const first = audit.evidence.find((e) => e.condition === "clean.test")!;
   Object.assign(first, {
     result: "fail",

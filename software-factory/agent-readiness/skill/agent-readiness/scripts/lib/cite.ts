@@ -18,7 +18,18 @@ export const AR01_CITES: Record<CondId | "offline" | "heldOut", string> = {
   faults: `${AR01} Q3`,
   instructions: `${AR01} Q4`,
   safety: `${AR01} Q5`,
+  "service.emulated_deps": `${AR01} Q1`,
+  "service.offline_stubs": `${AR01} Q3`,
+  "service.boot_smoke": `${AR01} Q3`,
+  "service.migrations_and_contracts": `${AR01} Q2`,
+  held_out: `${AR01} Q6`,
   heldOut: `${AR01} Q6`,
+  "api.external_fidelity": `${AR01} Q3`,
+  "api.breaking_diff": `${AR01} Q2`,
+  "safety.blast_radius": `${AR01} Q5`,
+  ci_at_head: `${AR01} Q2`,
+  revert_rate: `${AR01} Q7`,
+  isolation: `${AR01} Q7`,
 };
 
 export function citeOf(condition: string): string | null {

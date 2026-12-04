@@ -39,8 +39,8 @@ function gitRepo(files: Record<string, string>): string {
 const DONE_WHEN = ["commands", "faults", "instructions"];
 
 describe("rubric 2026-12-beta", () => {
-  test("is the rubric new audits use, and lists what changed", () => {
-    assert.equal(latestRubricVersion(), "2026-12-beta");
+  test("is a frozen released rubric, and lists what changed", () => {
+    assert.notEqual(latestRubricVersion(), "2026-12-beta");
     assert.equal((next.changes ?? []).length, 18);
     assert.match(next.changes!.at(-1)!, /^Amended Nov 28, 2026 \(0\.2\.1\): offline tests at Level 2/);
   });
@@ -196,7 +196,7 @@ describe("revert rate (reported, never scored)", () => {
 
   test("part 3 shows the row, how reverts were found, and which agent PRs were reverted", () => {
     const prs = [pr(1, "cursor/a", { revertedAt: iso(17), revertedBy: "#9" }), ...Array.from({ length: 5 }, (_, i) => pr(2 + i, "cursor/b", { mergedAt: iso(3) })), ...Array.from({ length: 5 }, (_, i) => pr(10 + i, "feature/c"))];
-    const audit = makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }] });
+    const audit = makeAudit({ rubric: "2026-12-beta", components: [{ id: "app", share: 1, faults: "pass" }] });
     audit.outcomes = computeOutcomes(prs, audit.profile!.components, next, filter, 30, "file");
     const r = reportFor(audit);
     assert.deepEqual(r.details.outcomes!.series.map((s) => s.reverted?.count), [1, 0]);
@@ -346,8 +346,9 @@ describe("version-ordered rubric loader and base-plus-delta store", () => {
       "2026-11-beta": "94ab585ab38c8238bce13b4131db8ba1e9752ea1a56821619856a533b72d294a",
       "2026-12-beta": "1e5a8c061f7c064c5d0e0492a3103172d055cc6a3d04d7f545f32e3c8acdc917",
     };
-    assert.deepEqual(listRubricVersions(), Object.keys(expected));
+    const versions = listRubricVersions();
     for (const [v, digest] of Object.entries(expected)) {
+      assert.ok(versions.includes(v), `${v} must remain listed`);
       assert.equal(rubricDigest(v), digest, `${v} digest must remain frozen`);
     }
   });

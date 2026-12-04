@@ -45,7 +45,7 @@ const RULES: { name: string; re: RegExp; allowed: Record<string, { count: number
     name: 'a condition written as not met ("state: "not_met"")',
     re: /state: "not_met"/g,
     allowed: {
-      "lib/score.ts": { count: 9, why: "the conditions, each typed to carry its grounds" },
+      "lib/score.ts": { count: 10, why: "the conditions (plus the shared failCond helper for Wave 3A/3B conditions), each typed to carry its grounds" },
       "lib/levels.ts": { count: 2, why: "outcome targets missed, measured from agent PR counts, which the schema exempts from grounds" },
     },
   },

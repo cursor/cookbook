@@ -4,7 +4,7 @@ import { isPythonCommand } from "./languages/python.ts";
 import { isRubyTestCommand } from "./languages/ruby.ts";
 import type { Rubric } from "./rubric.ts";
 import { provingPlace, strengthRank } from "./rubric.ts";
-import type { Evidence } from "./types.ts";
+import type { AuditServiceCheckRecord, Evidence } from "./types.ts";
 
 // One verdict per result. Scoring, the model, the explanations, the roadmap, the recheck and the CLI
 // read a row's verdict from here, never its raw result, so a step that is blocked or undetermined
@@ -70,7 +70,10 @@ export function judge(ev: Evidence, rubric: Rubric, check = ev.checkId): Judgeme
   const blocked = blockedBy(ev);
   if (blocked) return { verdict: "blocked", reason: ev.where === "container" ? `${blocked}, a limit of the audit's environment rather than a repo defect` : `${blocked}, an environment limit rather than a repo defect; Level 1 needs a clean container` };
   if (ev.result === "blocked") return { verdict: "blocked", reason: ev.summary };
-  if (ev.result === "not_run") return { verdict: "not_run", reason: ev.summary };
+  if (ev.result === "not_run") {
+    if (ev.exempt) return { verdict: "pass", reason: ev.summary };
+    return { verdict: "not_run", reason: ev.summary };
+  }
   if (ev.result === "pass") {
     const repoWideExclusion = ev.component === "*" && ev.summary.includes("; every failure is in ");
     if (ev.timedOut && !repoWideExclusion) {
@@ -116,6 +119,25 @@ export function judge(ev: Evidence, rubric: Rubric, check = ev.checkId): Judgeme
 
 export function verdictOf(ev: Evidence, rubric: Rubric, check = ev.checkId): Verdict {
   return judge(ev, rubric, check).verdict;
+}
+
+// Single-owner verdict mapping for structured Wave 3B service & API checks (`service.*`, `api.*`).
+export function judgeServiceCheck(report: Pick<AuditServiceCheckRecord, "outcome" | "summary" | "blockedReason">): Judgement {
+  switch (report.outcome) {
+    case "pass":
+    case "exempt":
+      return { verdict: "pass", reason: report.summary };
+    case "not_met":
+      return { verdict: "repo_fault", reason: report.summary };
+    case "blocked":
+      return { verdict: "blocked", reason: report.blockedReason ? `${report.blockedReason}: ${report.summary}` : report.summary };
+    case "undetermined":
+      return { verdict: "undetermined", reason: `${UNDETERMINED}${report.summary}` };
+    default: {
+      const never: never = report.outcome;
+      throw new Error(`unknown service check outcome ${String(never)}`);
+    }
+  }
 }
 
 // The word a row's verdict reads as in every place the report, the CLI and the recheck show it. A

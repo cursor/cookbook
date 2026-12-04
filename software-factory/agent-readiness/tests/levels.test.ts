@@ -197,3 +197,59 @@ describe("recheck rule", () => {
   });
 });
 });
+
+describe("rubric 2027-01 level rules (D2=A, D3=A, scored L3)", () => {
+  const r2027 = loadRubric("2027-01");
+  const coreL2 = {
+    "clean.install": "met" as const,
+    "clean.build": "met" as const,
+    "clean.test": "met" as const,
+    "clean.offline": "met" as const,
+    commands: "met" as const,
+    faults: "met" as const,
+    instructions: "met" as const,
+    safety: "met" as const,
+    lockfile: "met" as const,
+  };
+
+  test("D2=A gates lockfile at standard Level 2 and D3=A exempts pure libraries while gating services", () => {
+    assert.equal(componentLevel(r2027, coreL2, undefined, { archetype: "library" }).level, 2);
+    assert.equal(componentLevel(r2027, { ...coreL2, lockfile: "not_met" }, undefined, { archetype: "library" }).level, 1);
+    assert.equal(componentLevel(r2027, coreL2, undefined, { archetype: "service" }).level, 1);
+    assert.equal(
+      componentLevel(
+        r2027,
+        {
+          ...coreL2,
+          "service.emulated_deps": "met",
+          "service.offline_stubs": "met",
+          "service.boot_smoke": "met",
+          "service.migrations_and_contracts": "met",
+        },
+        undefined,
+        { archetype: "service" },
+      ).level,
+      2,
+    );
+  });
+
+  test("Level 3 under 2027-01 requires ci-attested seal and does not depend on team targets", () => {
+    const l3States = {
+      ...coreL2,
+      held_out: "met" as const,
+      "api.external_fidelity": "met" as const,
+      "api.breaking_diff": "met" as const,
+      "safety.blast_radius": "met" as const,
+      ci_at_head: "met" as const,
+      revert_rate: "met" as const,
+    };
+    assert.equal(
+      outcomeLevel(r2027, { level2: true, targets: null, outcomes: null, previousAtLevel3: null, owner: "Platform", states: l3States, sealAttestation: "ci-attested" }).level,
+      3,
+    );
+    assert.equal(
+      outcomeLevel(r2027, { level2: true, targets: null, outcomes: null, previousAtLevel3: null, owner: "Platform", states: l3States, sealAttestation: "local" }).level,
+      null,
+    );
+  });
+});

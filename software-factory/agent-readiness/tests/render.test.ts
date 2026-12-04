@@ -42,7 +42,7 @@ describe("report.json", () => {
     const renamed = makeAudit({ ...mixed, components: mixed.components.map((c) => ({ ...c, id: `pkg-${c.id}` })), outcomes: null });
     const r = reportFor(renamed);
     const md = renderMarkdown(r, rubric);
-    assert.ok(!/\b(api|worker|shared)\b/.test(md.replace(/pkg-(api|worker|shared)/g, "")), "only the renamed components appear");
+    assert.ok(!/\b(api|worker|shared)\b/.test(md.replace(/pkg-(api|worker|shared)|api\.(?:external_fidelity|breaking_diff)/g, "")), "only the renamed components appear");
   });
 
   test("every rate carries its n and window, and below 5 shows counts only", () => {
@@ -323,7 +323,8 @@ describe("part 1 rules", () => {
   test("confidence is separate from the level and never raises it", () => {
     const healthy = reportFor(makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }] }));
     assert.deepEqual([healthy.maturity.level, healthy.maturity.outcome, healthy.maturity.confidence.level], [2, "proven", "high"]);
-    assert.deepEqual(healthy.maturity.capReasons.map((c) => c.condition), ["outcomes"].slice(0, healthy.maturity.capReasons.length));
+    const l3Allowed = new Set<string>(["outcomes", ...(loadRubric(healthy.audit.rubric).level3Conditions ?? [])]);
+    assert.ok(healthy.maturity.capReasons.length > 0 && healthy.maturity.capReasons.every((c) => l3Allowed.has(c.condition)));
     const partial = reportFor(makeAudit({ components: [{ id: "app", share: 0.7, faults: "pass" }, { id: "infra", share: 0.3, assessed: false }] }));
     assert.equal(partial.maturity.level, healthy.maturity.level);
     assert.equal(partial.maturity.confidence.level, "medium");

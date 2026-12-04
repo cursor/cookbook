@@ -106,11 +106,14 @@ function metricLabel(metric: string, scope = "repo"): string {
   return `Merged ${prs}`;
 }
 
-// How part 3's revert row was measured, so a reader knows what it can miss and that nothing gates on it.
-export function revertNote(r: RevertsSnapshot): string {
+// How part 3's revert row was measured, so a reader knows what it can miss and whether a level gates on it.
+export function revertNote(r: RevertsSnapshot, rubric?: Rubric): string {
   if (r.unavailable) return `Reverts weren't measured: ${r.unavailable}.`;
   const recent = r.mergedRecently ? ` ${r.mergedRecently} of the merged agent PRs merged less than ${r.days} days before the window ended, so they had less time to be reverted.` : "";
-  return `Reverted within ${r.days} days counts merged PRs whose first revert landed within ${r.days} days of the merge. A revert is a merged PR whose body says "Reverts #123" or whose title is Revert "<the PR's title>", or a commit on the default branch that says "This reverts commit <the merge commit>"; a revert squashed without that line isn't seen, so these are detected reverts.${recent}${r.limited ? ` ${r.limited}.` : ""} Reported only: no level or target uses it yet.`;
+  const scoring = rubric?.level3.maxRevertRate !== undefined
+    ? `Scored at Level 3 (ceiling ${Math.round(rubric.level3.maxRevertRate * 100)}%) and Level 4.`
+    : "Reported only: no level or target uses it yet.";
+  return `Reverted within ${r.days} days counts merged PRs whose first revert landed within ${r.days} days of the merge. A revert is a merged PR whose body says "Reverts #123" or whose title is Revert "<the PR's title>", or a commit on the default branch that says "This reverts commit <the merge commit>"; a revert squashed without that line isn't seen, so these are detected reverts.${recent}${r.limited ? ` ${r.limited}.` : ""} ${scoring}`;
 }
 
 function watchLine(item: RoadmapItem, rubric: Rubric, outcomes: OutcomesSnapshot | null): string {
@@ -198,7 +201,15 @@ function outcomeOf(input: ModelInput): ReportJson["maturity"]["outcome"] {
 function capReasons(input: ModelInput): ReportJson["maturity"]["capReasons"] {
   if (notAssessed(input)) return [];
   const { rubric, rollup } = input;
-  if (rollup.level >= 2) return rollup.level < 4 ? rollup.outcomeReasons.map((r) => ({ component: "*", condition: "outcomes", label: outcomeLabel(rollup.level), state: r.state, reason: r.text, cite: citeOf("outcomes") })) : [];
+  if (rollup.level >= 2) {
+    return rollup.level < 4
+      ? rollup.outcomeReasons.map((r) => {
+          const cond = r.condition ?? "outcomes";
+          const label = cond !== "outcomes" && rubric.conditions[cond] ? condLabel(rubric, cond) : outcomeLabel(rollup.level);
+          return { component: "*", condition: cond, label, state: r.state, reason: r.text, cite: citeOf(cond) };
+        })
+      : [];
+  }
   const out: ReportJson["maturity"]["capReasons"] = [];
   for (const id of capComps(input)) {
     for (const c of nextConds(input)) {
@@ -390,14 +401,17 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
         const o = input.audit.outcomes;
         const runOpts = o ? { production: !input.audit.seed.pinned && !input.audit.clockPinned && o.source !== "file", from: o.window.from, minOpened: rubric.level3.absoluteMinAgentPRs } : {};
         const run = leadId ? level3Run(input.history, leadId, runOpts) : [];
-        const base = leadId ? (rubric.level4.rule === "streak" ? run[0] : previousAtLevel3(input.history, leadId)) : null;
+        const base = leadId ? (rubric.level4.rule === "streak" || rubric.level4.rule === "statistical-ledger" ? run[0] : previousAtLevel3(input.history, leadId)) : null;
         const nowAgent = (leadId ? o?.byComponent[leadId] : undefined) ?? o?.agent;
         const growth = base && nowAgent && base.opened > 0 ? `agent PR volume grew from ${base.opened} to ${nowAgent.opened} while targets held` : "agent PR volume grew across back-to-back windows while targets held";
         const verb = many ? "reach" : "reaches";
         return fit(`${where} ${verb} ${levelName}: ${growth}.${recheckNote}`, `${where} ${verb} ${levelName}: ${growth}.`, `${where} ${verb} ${levelName}.`);
       }
       const levelName = `Level 3, ${rubric.scale[3].plain}`;
-      return fit(`Agent PRs in ${where} reach ${levelName}, meeting your team's targets.${recheckNote} Widen the work agents take to grow volume.`, `Agent PRs in ${where} reach ${levelName}, meeting your team's targets.${recheckNote}`, `Agent PRs in ${where} reach ${levelName}.`);
+      const l3Summary = rubric.level3.rule === "scored-0.3"
+        ? `Agent PRs in ${where} reach ${levelName}, passing held-out change verification, contract checks, and governance controls.${recheckNote} Widen the work agents take to grow volume.`
+        : `Agent PRs in ${where} reach ${levelName}, meeting your team's targets.${recheckNote} Widen the work agents take to grow volume.`;
+      return fit(l3Summary, `Agent PRs in ${where} reach ${levelName}.${recheckNote}`, `Agent PRs in ${where} reach ${levelName}.`);
     }
     const one = active.length === 1;
     const where = active.length <= 3 ? list(active) : `all ${active.length} active components`;
@@ -450,12 +464,24 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
   };
   const failingKinds = [...new Set(input.audit.contract.filter((c) => (rollup.setBy.includes(c.component) || c.component === "*") && ["build", "lint", "typecheck", "test"].includes(c.kind) && verdictFor(c.id) === "repo_fault").map((c) => (c.kind === "typecheck" ? "type-check" : c.kind)))];
   const canaryMissed = input.audit.evidence.some((e) => e.canary?.kind === "typecheck" && verdictOf(e, rubric) === "repo_fault" && rollup.setBy.includes(e.component ?? ""));
+  const lintCanaryMissed = input.audit.evidence.some((e) => e.canary?.kind === "lint" && verdictOf(e, rubric) === "repo_fault" && rollup.setBy.includes(e.component ?? ""));
   const why: Partial<Record<CondId, string>> = {
-    commands: failingKinds.length ? `${their} ${list(failingKinds)} ${failingKinds.length > 1 ? "commands fail" : "command fails"}` : canaryMissed ? `${their} type-check passes with a type error planted in the code` : `${their} checks don't all pass`,
+    commands: failingKinds.length
+      ? `${their} ${list(failingKinds)} ${failingKinds.length > 1 ? "commands fail" : "command fails"}`
+      : canaryMissed
+        ? `${their} type-check passes with a type error planted in the code`
+        : lintCanaryMissed
+          ? `${their} lint command passes with a lint violation planted in the code`
+          : `${their} checks don't all pass`,
     "clean.offline": `${their} tests pass only with the network on`,
     faults: `${their} tests can't yet catch wrong changes`,
     instructions: `${their} agent instructions don't match the repo`,
     safety: !input.audit.safety.some((s) => s.blocking) && heldForReview(input.audit).length ? "values in the code that look like secrets need review" : input.audit.safety.filter((s) => s.blocking).every((s) => s.kind === "secret") ? "a secret is committed to the repo" : "normal work needs production access",
+    lockfile: `${their} frozen install doesn't reproduce a committed lockfile`,
+    "service.emulated_deps": `${their} emulated backing services don't pass two clean offline runs`,
+    "service.offline_stubs": `${their} tests don't stub external APIs offline`,
+    "service.boot_smoke": `${their} service fails its offline boot and smoke check`,
+    "service.migrations_and_contracts": `${their} database migrations or API contracts fail validation`,
   };
   // Only a condition that failed is a "but"; one blocked here is named as unchecked, never as failing.
   const stateOf = (c: CondId) => rollup.setBy.map((id) => input.states.get(id)?.[c].state ?? "unknown");
@@ -468,7 +494,16 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
   return fit(`Agents can build and test ${names}, but ${but}${off}${share}.${readyLine}`, `Agents can build and test ${names}, but ${but}${off}${share}.`, `Agents can build and test ${names}, but ${but}${share}.`, `Agents can build and test ${names}, but ${but}.`);
 }
 
-const UNCHECKED: Partial<Record<CondId, string>> = { commands: "some of the commands", faults: "planted faults", instructions: "some agent instructions" };
+const UNCHECKED: Partial<Record<CondId, string>> = {
+  commands: "some of the commands",
+  faults: "planted faults",
+  instructions: "some agent instructions",
+  lockfile: "the lockfile check",
+  "service.emulated_deps": "emulated backing services",
+  "service.offline_stubs": "offline external API stubs",
+  "service.boot_smoke": "service boot and smoke checks",
+  "service.migrations_and_contracts": "database migrations and API contracts",
+};
 
 // The Level 1 condition that failed for a component, as a phrase that follows its name; cond is null
 // when none failed and its checks were only blocked or not run.
@@ -653,7 +688,12 @@ function nextLine(input: ModelInput): string {
   if (noneAssessed(input)) return `Next: Level ${L + 1}, ${next.plain}, once a component can be assessed. No condition has been checked yet.`;
   if (notAssessed(input)) return `Next: Level ${L + 1}, ${next.plain}, once a check can run. No condition has been checked yet.`;
   if (L === 3) return `Next: Level 4, ${next.plain}. ${rollup.outcomeReasons.length ? `${rollup.outcomeReasons[0].text.replace(/^Level 4 needs/, "It needs")}.` : "It needs agent PR volume to grow while the targets hold."}`;
-  if (L >= 2) return `Next: Level ${L + 1}, ${next.plain}. It needs outcome targets your team sets${rubric.level3.owner === "required" ? ", a recorded owner," : ""} and agent PRs that meet them${rollup.outcomeReasons.length ? `: ${rollup.outcomeReasons[0].text}` : ""}.`;
+  if (L >= 2) {
+    if (rubric.level3.rule === "scored-0.3") {
+      return `Next: Level ${L + 1}, ${next.plain}. It needs held-out change verification, contract checks, blast-radius controls, CI agreement at HEAD, a recorded owner, and revert rate within ceiling${rollup.outcomeReasons.length ? `: ${rollup.outcomeReasons[0].text}` : ""}.`;
+    }
+    return `Next: Level ${L + 1}, ${next.plain}. It needs outcome targets your team sets${rubric.level3.owner === "required" ? ", a recorded owner," : ""} and agent PRs that meet them${rollup.outcomeReasons.length ? `: ${rollup.outcomeReasons[0].text}` : ""}.`;
+  }
   const conds = L === 0 ? rubric.level1 : rubric.level2;
   const met: string[] = [];
   const unmet: string[] = [];
@@ -781,11 +821,13 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
     const failed: string[] = [];
     const unproven: string[] = [];
     const blocked: string[] = [];
+    const unmeasured: string[] = [];
     for (const c of assessed) {
       const s = input.states.get(c.id)!;
       if (conds.some((k) => s[k].state === "not_met")) failed.push(c.id);
       else if (conds.some((k) => s[k].state === "blocked")) blocked.push(c.id);
       else if (conds.some((k) => s[k].state === "unknown")) unproven.push(c.id);
+      else if (conds.some((k) => s[k].state === "not_measured")) unmeasured.push(c.id);
       else passed.push(c.id);
     }
     const parts: string[] = [];
@@ -793,7 +835,8 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
     if (passed.length) parts.push(`passed: ${list(passed)}`);
     if (blocked.length) parts.push(`blocked on this machine: ${list(blocked)}`);
     if (unproven.length) parts.push(`not proven: ${list(unproven)}`);
-    return { result: parts.join("; "), ok: failed.length ? false : unproven.length || blocked.length ? null : true };
+    if (unmeasured.length) parts.push(`not yet measured: ${list(unmeasured)}`);
+    return { result: parts.join("; "), ok: failed.length ? false : unproven.length || blocked.length || unmeasured.length ? null : true };
   };
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   if (checkId === "scope.profile") return { result: `${plural(input.components.length, "component")} found, ${assessed.length} assessed`, ok: null };
@@ -844,6 +887,20 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
     const unread = notCheckedFor("manifestScripts", (audit.profile?.components ?? []).filter((c) => c.assessed).map((c) => c.language));
     const scope = unread.length ? `; install hooks and deploy scripts in manifests are not checked for ${list(unread)}` : "";
     return { result: `${outcome}${held.length ? `; ${held.length} ${held.length === 1 ? "value needs" : "values need"} review: fix or waive` : ""}${listed.length ? `; ${listed.length} ${listed.length === 1 ? "item" : "items"} listed for review` : ""}${scope}`, ok: blocking.length || held.length ? false : short ? null : true };
+  }
+  if (checkId === "service.emulated_deps" || checkId === "service.offline_stubs" || checkId === "service.boot_smoke" || checkId === "service.migrations_and_contracts" || checkId === "api.external_fidelity" || checkId === "api.breaking_diff") {
+    return byComp([checkId]);
+  }
+  if (checkId === "verify.held_out_changes") return byComp(["held_out"]);
+  if (checkId === "safety.blast_radius") {
+    const s = [...input.states.values()][0]?.["safety.blast_radius"];
+    if (!s) return { result: "not yet measured", ok: null };
+    return { result: s.reason, ok: s.state === "met" ? true : s.state === "not_met" ? false : null };
+  }
+  if (checkId === "verify.ci_parity") {
+    const s = [...input.states.values()][0]?.ci_at_head;
+    if (!s) return { result: "not yet measured", ok: null };
+    return { result: s.reason, ok: s.state === "met" ? true : s.state === "not_met" ? false : null };
   }
   return { result: "", ok: null };
 }
@@ -1202,7 +1259,7 @@ export function buildReport(raw: ModelInput): ReportJson {
             multiComponentNote: o.multiComponentPrs ? `${o.multiComponentPrs} agent ${o.multiComponentPrs === 1 ? "PR" : "PRs"} touched more than one component, so the component rows can add up to more than the total.` : "No agent PR touched more than one component.",
             matchedPrs: o.matchedAgentPrs,
             caveat: input.previousOutcomes ? "A trend, not attribution. Model updates or a different mix of tasks could account for part of the change." : "A baseline, not proof that readiness explains these numbers. Model updates and the mix of tasks move them too.",
-            ...(o.reverts ? { reverts: { days: o.reverts.days, note: revertNote(o.reverts), agent: o.reverts.agent } } : {}),
+            ...(o.reverts ? { reverts: { days: o.reverts.days, note: revertNote(o.reverts, rubric), agent: o.reverts.agent } } : {}),
           }
         : null,
       assets: audit.assets.map((a: Asset) => ({ kind: a.kind, path: a.path, authors: a.authors.map((x) => x.name), lastChanged: a.lastChanged, status: a.status, ok: a.ok })),

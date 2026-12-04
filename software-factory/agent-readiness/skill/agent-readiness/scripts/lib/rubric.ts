@@ -37,6 +37,15 @@ export interface Rubric {
   conditions: Record<CondId, { check: string; scope: "repo" | "component"; label: string }>;
   level1: CondId[];
   level2: CondId[];
+  // From 2027-01: scored Level 3 and Level 4 conditions and archetype-scoped Level 2 service gates.
+  level3Conditions?: CondId[];
+  level4Conditions?: CondId[];
+  serviceGates?: {
+    conditions: CondId[];
+    exemptArchetypes: ("library" | "cli")[];
+    libraryExemption: "library_component";
+    resettableRuns: number;
+  };
   scenarios: { id: ScenarioId; label: string; level2: CondId[] }[];
   changes?: string[];
   // "measured-window" (from 2026-11-alpha): the window is exactly outcomes.windowDays long, and a
@@ -45,10 +54,66 @@ export interface Rubric {
   // unmeasured "not_measured" reports a Level 3 or 4 the audit lacked the inputs for (targets,
   // owner, outcomes, a whole window, an earlier window) as not measured. Without them, no owner is
   // needed and every outcome reason reads not met.
-  level3: { minAgentPRs: number; absoluteMinAgentPRs: number; windowDays: number; rule?: "measured-window"; floor?: string; owner?: "required"; unmeasured?: "not_measured" };
+  // "scored-0.3" (from 2027-01): Level 3 is decided by scored held-out Q6, Path A external-API
+  // fidelity, API breaking-change diffs, safety.blast_radius, CI-at-HEAD parity, ci-attested seal,
+  // recorded owner, and the 14-day revert-rate ceiling. Optional sealed team targets never decide Level 3.
+  level3: {
+    minAgentPRs: number;
+    absoluteMinAgentPRs: number;
+    windowDays: number;
+    rule?: "measured-window" | "scored-0.3";
+    floor?: string;
+    owner?: "required";
+    unmeasured?: "not_measured";
+    requireCiAttested?: boolean;
+    teamTargetsDecide?: boolean;
+    maxRevertRate?: number;
+    revertWindowDays?: number;
+    heldOut?: {
+      minTasks: number;
+      headRuns: number;
+      nonQualifierSampleSize: number;
+      nonQualifierFaultsPerChange: number;
+      minFullSuiteCatchRate: number;
+      minFullSuiteLowerBound: number;
+      minHeldBackCatchRate: number;
+      minHeldBackLowerBound: number;
+      maxCleanHeadFlakeRate: number;
+      maxAttritionRate?: number;
+      confidence: number;
+    };
+  };
   // "streak" (from 2026-11-alpha): consecutiveWindows back-to-back windows at Level 3 or above.
+  // "statistical-ledger" (from 2027-01): two contiguous 28-day ci-attested windows anchored in
+  // agent-readiness/history with weekly rechecks, >= 2x agent PR volume growth, Newcombe-Wilson
+  // control-group statistical parity, review-capacity & revert guards, isolation, and optional
+  // sealed team targets.
   // Without it, the 2026-10-alpha rule: compare with the last audit at Level 3 or above.
-  level4: { consecutiveWindows: number; volumeMultiplier: number; rule?: "streak" };
+  level4: {
+    consecutiveWindows: number;
+    volumeMultiplier: number;
+    rule?: "streak" | "statistical-ledger";
+    windowDays?: number;
+    weeklyRecheckDays?: number;
+    requireLedger?: boolean;
+    requireCiAttested?: boolean;
+    requireIsolation?: boolean;
+    minAgentPRs?: number;
+    absoluteMinAgentPRs?: number;
+    minControlPRs?: number;
+    minRateN?: number;
+    parityConfidence?: number;
+    parityMargin?: number;
+    maxRevertRate?: number;
+    revertWindowDays?: number;
+    maxLatencyRatio?: number;
+    maxLatencyExcessDays?: number;
+    maxBacklogRatio?: number;
+    maxStaleOpenRate?: number;
+    defaultP90DaysToMerge?: number;
+    adaptiveLookbackDays?: [number, number];
+    optionalSealedTeamTargets?: boolean;
+  };
   // unowned "counted" (from 2026-12-beta): shares are of every counted change, and changes no
   // component or satellite holds count toward partial coverage; without it, shares are of the
   // changes components own. satelliteHintShare (from 2026-12-beta): a folder name such as plugins/
@@ -64,7 +129,29 @@ export interface Rubric {
   // only the tests that reach its file, where the runner takes paths; identity "fault" ranks each
   // fault by its own identity and replants the last sealed audit's faults first; timeoutFactor and
   // minRunSec scale a run with a planted fault from the clean run's duration.
-  mutation: { perComponent: number; minForPass: number; killRate?: number; seedFrom?: "audit" | "code"; languages: string[]; operators: string[]; runTimeoutSec: number; flakeRuns: number; targeting: string; estimate?: EstimateRule; caughtRuns?: number; scoped?: boolean; identity?: "fault"; timeoutFactor?: number; minRunSec?: number };
+  // From 2027-01: calibrated AR-01 Q3 thresholds (batchOnly, 25% fresh-salt slice, D4=B stratified
+  // file sampling, persistent missed sites, source-file reach).
+  mutation: {
+    perComponent: number;
+    minForPass: number;
+    killRate?: number;
+    seedFrom?: "audit" | "code";
+    languages: string[];
+    operators: string[];
+    runTimeoutSec: number;
+    flakeRuns: number;
+    targeting: string;
+    estimate?: EstimateRule;
+    caughtRuns?: number;
+    scoped?: boolean;
+    identity?: "fault";
+    timeoutFactor?: number;
+    minRunSec?: number;
+    freshSaltFraction?: number;
+    stratifiedSampling?: boolean;
+    persistMissedSites?: boolean;
+    recordReach?: boolean;
+  };
   budgets: { commandTimeoutSec: number; componentMinutes: number; totalMinutes: number };
   // blockingSecretClasses (from 2026-12-beta): the secret classes in secrets.ts that block Level 2
   // when found in shipped code; the others are listed for review. Without it, every class blocks.
@@ -78,7 +165,9 @@ export interface Rubric {
   severities?: { instructions?: "agent_commands" | "agent_commands_and_paths" };
   // typecheck (from 2026-12-beta): a passing type-check meets the commands condition only once it
   // failed on a type error the audit planted. Without it, exit 0 is enough.
-  canary?: { typecheck?: boolean };
+  // From 2027-01: typecheckDirs widens the type-check canary to 3 distinct directories, and lint
+  // requires a passing lint command to fail on a planted lint violation.
+  canary?: { typecheck?: boolean; typecheckDirs?: number; lint?: boolean };
   // Where a pass proves Level 1 (from 2026-12-beta). Without it, only in a container.
   proof?: { environments: ProofKind[] };
   // From 2026-12-beta. level0 "attributed": a failed step holds Level 1 only when it is the repo's

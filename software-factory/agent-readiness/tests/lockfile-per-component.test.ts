@@ -49,9 +49,12 @@ describe("the lockfile condition, per component", () => {
     assert.equal(componentStates(mixed, rubric, "web").lockfile.state, "not_met");
   });
 
-  test("doesn't gate the standard Level 2", () => {
-    const audit = twoComponents({ api: "fail", web: "fail" });
-    assert.deepEqual(reportFor(audit).components.included.map((c) => [c.id, c.level]), [["api", 2], ["web", 2]]);
+  test("gates standard Level 2 under 2027-01 (D2=A) while staying non-gating under frozen 2026-12-beta", () => {
+    const audit2027 = twoComponents({ api: "pass", web: "fail" });
+    assert.deepEqual(reportFor(audit2027).components.included.map((c) => [c.id, c.level]), [["api", 2], ["web", 1]]);
+    const audit2026 = twoComponents({ api: "fail", web: "fail" });
+    audit2026.rubric = "2026-12-beta";
+    assert.deepEqual(reportFor(audit2026).components.included.map((c) => [c.id, c.level]), [["api", 2], ["web", 2]]);
   });
 
   test("the roadmap keeps one repo item when every component fails alike, and names the component otherwise", () => {

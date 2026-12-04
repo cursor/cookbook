@@ -160,13 +160,36 @@ export function compute(audit: Audit, rubric: Rubric, history: HistoryLine[], ta
   const run = { production: !audit.seed.pinned && !audit.clockPinned && o?.source !== "file", from: o?.window.from, minOpened: rubric.level3.absoluteMinAgentPRs };
   // Production L3/L4 ledger runs require ci-attested seals: local unkeyed seals never anchor them.
   const ledgerHistory = run.production ? history.filter((h) => h.kind !== "audit" || (h as AttestedHistoryLine).attestation !== "local") : history;
+  const currentSealAttestation = audit.sealed ? sealAttestationOf(audit.sealed) : sealInfo().attestation;
   for (const c of comps) {
     const s = statesOf(states.get(c.id)!);
-    const proven = componentLevel(rubric, s);
-    const measured = outcomeLevel(rubric, { level2: proven.level === 2, targets, outcomes: o ? { agent: o.byComponent[c.id] ?? emptyStats(), control: o.control, truncated: o.truncated, windowDays: o.window.days } : null, previousAtLevel3: previousAtLevel3(ledgerHistory, c.id), level3Run: level3Run(ledgerHistory, c.id, run), owner });
+    const compArchetype = audit.archetypes?.[c.id]?.archetype ?? c.archetype;
+    const proven = componentLevel(rubric, s, undefined, { archetype: compArchetype });
+    const compHeldOut = audit.heldOut?.components.find((x) => x.component === c.id);
+    const l4Outcome = audit.level4Outcomes?.[c.id] ?? audit.level4Outcomes?.["*"] ?? null;
+    const ledgerAnchor = audit.ledger?.byComponent?.[c.id] ?? audit.ledger?.byComponent?.["*"] ?? null;
+    const measured = outcomeLevel(rubric, {
+      level2: proven.level === 2,
+      targets,
+      outcomes: o ? { agent: o.byComponent[c.id] ?? emptyStats(), control: o.control, truncated: o.truncated, windowDays: o.window.days } : null,
+      previousAtLevel3: previousAtLevel3(ledgerHistory, c.id),
+      level3Run: level3Run(ledgerHistory, c.id, run),
+      owner,
+      states: s,
+      sealAttestation: currentSealAttestation,
+      heldOutQ6: compHeldOut?.q6 ?? null,
+      ciAtHead: audit.ciAtHead ?? null,
+      blastRadius: audit.blastRadius ?? null,
+      revertGate: l4Outcome?.revertGate ?? null,
+      level4Outcomes: l4Outcome,
+      ledgerAnchor,
+      weeklyRecheck: audit.ledger?.weeklyRecheck ?? null,
+      isolationMet: s.isolation === "met" ? true : s.isolation === "not_met" ? false : null,
+      sealedTeamTargets: audit.sealedTeamTargets ?? null,
+    });
     levels.set(c.id, { level: measured.level ?? proven.level, couldBe: measured.level ? null : proven.couldBe, outcomeReasons: measured.reasons, ...(!measured.level && proven.unproven ? { unproven: true } : {}), ...(!measured.level && proven.undetermined ? { undetermined: true } : {}) });
     const m = new Map<ScenarioId, LevelResult>();
-    for (const id of scenariosFor(rubric, audit.scenarios ?? [], c.id)) m.set(id, componentLevel(rubric, s, id));
+    for (const id of scenariosFor(rubric, audit.scenarios ?? [], c.id)) m.set(id, componentLevel(rubric, s, id, { archetype: compArchetype }));
     scenarioLevels.set(c.id, m);
   }
   const active = activeComponents(rubric, audit.profile!.components, history);

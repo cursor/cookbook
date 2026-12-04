@@ -38,7 +38,7 @@ import {
 import type { RubyRuntimeProbe } from "./languages/ruby.ts";
 export { RUBY_CONTAINER_DEFERRED };
 import { ciCommands } from "./plan/ci.ts";
-import { TYPE_CANARIES, applySite, atLook, carriedCap, chooseSites, estimateRule, faultEstimate, faultId, faultsVerdict, keepPlanting, killRateOf, scopedCommand, testsReaching, typeCanarySite, withCanary, withControlComment } from "./mutate.ts";
+import { LINT_CANARIES, TYPE_CANARIES, applySite, atLook, carriedCap, chooseSites, estimateRule, faultEstimate, faultId, faultsVerdict, keepPlanting, killRateOf, lintCanarySite, runLintCanary, runTypeCanary, scopedCommand, testsReaching, typeCanarySite, typeCanarySites, withCanary, withControlComment } from "./mutate.ts";
 import { typecheckProbe } from "./languages/probes.ts";
 import { Progress, budgetSummary } from "./progress.ts";
 import { redact, tail } from "./redact.ts";
@@ -1392,11 +1392,51 @@ function carriedNote(carried: Mutant[]): string {
 // A type-check that exits 0 proves nothing until it has been seen to fail: one known type error goes
 // at the end of a file the component's tests import, the type-check must fail on it, and it must
 // pass again once the line is removed. Runs only after every type-check of the component passed.
-async function typecheckCanary(audit: Audit, repo: string, tree: string, ex: Executor, comp: Component, results: PhaseResult[], budget: Budget, log: (s: string) => void): Promise<void> {
+async function typecheckCanary(audit: Audit, rubric: Rubric, repo: string, tree: string, ex: Executor, comp: Component, results: PhaseResult[], budget: Budget, log: (s: string) => void): Promise<void> {
   const typechecks = commandsFor(audit.contract, comp.id, "typecheck");
   const runs = results.filter((r) => typechecks.some((c) => c.id === r.cmd.id));
   if (typechecks.length === 0 || runs.length !== typechecks.length || runs.some((r) => r.status !== "pass")) return;
   const base = { checkId: "verify.canonical_interface", condition: "commands" as CondId, component: comp.id, strength: ex.strength, where: ex.where, image: ex.image ?? undefined };
+  const maxDirs = rubric.canary?.typecheckDirs ?? 1;
+  if (maxDirs > 1) {
+    const sites = typeCanarySites(repo, tree, comp, audit.repo.commit, maxDirs);
+    if (sites.length === 0) {
+      const summary = `no type error was planted: ${comp.id}'s tests import no ${TYPE_CANARIES.map((c) => c.label).join(" or ")} file, so its type-check counts on its exit code alone`;
+      log(`  type-check canary in ${comp.id}: ${summary}`);
+      addEvidence(audit, { ...base, result: "not_run", summary, canary: { kind: "typecheck", file: null, files: [], exempt: true } });
+      return;
+    }
+    if (overBudget(budget, comp.id) || budgetLeftSec(budget, comp.id) < 1) {
+      addEvidence(audit, { ...base, result: "not_run", summary: "no type error was planted: the time budget ran out first", command: typechecks[0].command, cwd: typechecks[0].cwd, canary: { kind: "typecheck", file: sites[0].file, files: sites.map((s) => s.file), line: sites[0].line }, blocked: BUDGET_OUT });
+      return;
+    }
+    const fresh = ex.execFresh ?? ex.exec;
+    const res = await runTypeCanary(
+      sites,
+      typechecks.map((c) => ({ command: c.command, cwd: c.cwd, timeoutSec: capped(budget, comp.id, c.timeoutSec).sec, env: c.env })),
+      ex.root,
+      (command, cwd, timeoutSec, opts) => fresh(command, cwd, timeoutSec, opts),
+      { write: writeStamped, onCharge: (ms) => charge(budget, comp.id, ms) },
+    );
+    log(`  type-check canary in ${comp.id}: ${res.summary}`);
+    const canary = { kind: "typecheck" as const, file: res.file, files: res.files, ...(res.line ? { line: res.line } : {}), ...(res.exempt ? { exempt: true } : {}) };
+    switch (res.status) {
+      case "pass":
+        addEvidence(audit, { ...base, result: "pass", summary: res.summary, command: res.command ?? typechecks[0].command, cwd: res.cwd ?? typechecks[0].cwd, canary });
+        return;
+      case "fail":
+        addEvidence(audit, { ...base, result: "fail", summary: res.summary, command: res.command ?? typechecks[0].command, cwd: res.cwd ?? typechecks[0].cwd, exitCode: res.exitCode ?? 0, canary });
+        return;
+      case "exempt":
+      case "not_run":
+        addEvidence(audit, { ...base, result: "not_run", summary: res.summary, command: res.command ?? typechecks[0].command, cwd: res.cwd ?? typechecks[0].cwd, canary });
+        return;
+      default: {
+        const never: never = res.status;
+        throw new Error(`unknown canary status ${String(never)}`);
+      }
+    }
+  }
   const site = typeCanarySite(repo, tree, comp, audit.repo.commit);
   if (!site) {
     const summary = `no type error was planted: ${comp.id}'s tests import no ${TYPE_CANARIES.map((c) => c.label).join(" or ")} file, so its type-check counts on its exit code alone`;
@@ -1442,6 +1482,50 @@ async function typecheckCanary(audit: Audit, repo: string, tree: string, ex: Exe
     if (again.exitCode !== 0 || again.timedOut) return record("not_run", `the type-check failed with a type error planted in ${site.file}, but didn't pass again once it was removed, so the failure can't be pinned on it`);
   }
   record("pass", `the type-check (\`${caught[0].command}\`) failed on a type error planted in ${site.file} (${shown}) and passed again once it was removed`);
+}
+
+async function lintCanary(audit: Audit, repo: string, tree: string, ex: Executor, comp: Component, results: PhaseResult[], budget: Budget, log: (s: string) => void): Promise<void> {
+  const lints = commandsFor(audit.contract, comp.id, "lint");
+  const runs = results.filter((r) => lints.some((c) => c.id === r.cmd.id));
+  if (lints.length === 0 || runs.length !== lints.length || runs.some((r) => r.status !== "pass")) return;
+  const base = { checkId: "verify.canonical_interface", condition: "commands" as CondId, component: comp.id, strength: ex.strength, where: ex.where, image: ex.image ?? undefined };
+  const site = lintCanarySite(repo, tree, comp, audit.repo.commit);
+  if (!site) {
+    const summary = `no lint violation was planted: no ${LINT_CANARIES.map((c) => c.label).join(", ")} file was available in ${comp.id}, so its lint command counts on its exit code alone`;
+    log(`  lint canary in ${comp.id}: ${summary}`);
+    addEvidence(audit, { ...base, result: "not_run", summary, canary: { kind: "lint", file: null, exempt: true } });
+    return;
+  }
+  if (overBudget(budget, comp.id) || budgetLeftSec(budget, comp.id) < 1) {
+    addEvidence(audit, { ...base, result: "not_run", summary: "no lint violation was planted: the time budget ran out first", command: lints[0].command, cwd: lints[0].cwd, canary: { kind: "lint", file: site.file, line: site.line }, blocked: BUDGET_OUT });
+    return;
+  }
+  const fresh = ex.execFresh ?? ex.exec;
+  const res = await runLintCanary(
+    site,
+    lints.map((c) => ({ command: c.command, cwd: c.cwd, timeoutSec: capped(budget, comp.id, c.timeoutSec).sec, env: c.env })),
+    ex.root,
+    (command, cwd, timeoutSec, opts) => fresh(command, cwd, timeoutSec, opts),
+    { write: writeStamped, onCharge: (ms) => charge(budget, comp.id, ms) },
+  );
+  log(`  lint canary in ${comp.id}: ${res.summary}`);
+  const canary = { kind: "lint" as const, file: res.file, files: res.files, ...(res.line ? { line: res.line } : {}), ...(res.exempt ? { exempt: true } : {}) };
+  switch (res.status) {
+    case "pass":
+      addEvidence(audit, { ...base, result: "pass", summary: res.summary, command: res.command ?? lints[0].command, cwd: res.cwd ?? lints[0].cwd, canary });
+      return;
+    case "fail":
+      addEvidence(audit, { ...base, result: "fail", summary: res.summary, command: res.command ?? lints[0].command, cwd: res.cwd ?? lints[0].cwd, exitCode: res.exitCode ?? 0, canary });
+      return;
+    case "exempt":
+    case "not_run":
+      addEvidence(audit, { ...base, result: "not_run", summary: res.summary, command: res.command ?? lints[0].command, cwd: res.cwd ?? lints[0].cwd, canary });
+      return;
+    default: {
+      const never: never = res.status;
+      throw new Error(`unknown canary status ${String(never)}`);
+    }
+  }
 }
 
 // Next to the audit tree, outside the repository, and deleted with it once the seal copies it in.
@@ -2221,11 +2305,23 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
     for (const comp of components) {
       const c = profile.components.find((x) => x.id === comp)!;
       try {
-        await typecheckCanary(audit, repo, tree, exs.forComponent(comp), c, results, budget, opts.log);
+        await typecheckCanary(audit, rubric, repo, tree, exs.forComponent(comp), c, results, budget, opts.log);
       } catch (e) {
         const why = (e as Error).message.split("\n")[0].slice(0, 200);
         opts.log(`  type-check canary in ${comp}: couldn't be planted (${why}); the other results are kept`);
         addEvidence(audit, { checkId: "verify.canonical_interface", condition: "commands", component: comp, strength: exs.forComponent(comp).strength, where: exs.forComponent(comp).where, result: "not_run", summary: `planting the type error failed: ${why}`, canary: { kind: "typecheck", file: null } });
+      }
+    }
+  }
+  if (rubric.canary?.lint) {
+    for (const comp of components) {
+      const c = profile.components.find((x) => x.id === comp)!;
+      try {
+        await lintCanary(audit, repo, tree, exs.forComponent(comp), c, results, budget, opts.log);
+      } catch (e) {
+        const why = (e as Error).message.split("\n")[0].slice(0, 200);
+        opts.log(`  lint canary in ${comp}: couldn't be planted (${why}); the other results are kept`);
+        addEvidence(audit, { checkId: "verify.canonical_interface", condition: "commands", component: comp, strength: exs.forComponent(comp).strength, where: exs.forComponent(comp).where, result: "not_run", summary: `planting the lint violation failed: ${why}`, canary: { kind: "lint", file: null } });
       }
     }
   }

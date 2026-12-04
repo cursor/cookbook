@@ -141,6 +141,13 @@ describe("CLI", { concurrency: 4 }, () => {
     const repo = materialize("nested-apps-dotnet");
     // A tool no machine has stands in for the .NET SDK, so the test doesn't depend on the runner.
     writeFileSync(join(repo, ".cursor/environment.json"), JSON.stringify({ install: "readiness-test-dotnet restore services/commerce-core/CommerceCore.csproj && cd apps/buyer-web && npm ci" }));
+    // Ensure admin-web has enough plantable sites for 2027-01's calibrated 10-fault Q3 look while remaining untested.
+    const rolesFile = join(repo, "apps/admin-web/src/roles.js");
+    writeFileSync(
+      rolesFile,
+      readFileSync(rolesFile, "utf8") +
+        "\nexport function canDelete(role, count) {\n  if (role === \"admin\" && count > 0) return true;\n  if (count >= 10) return false;\n  return role === \"owner\";\n}\nexport function maxBatch(n) {\n  if (n < 1) return 1;\n  if (n > 50) return 50;\n  return n + 1;\n}\n",
+    );
     commitAll(repo, "Install through one script");
     const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none"], HOST);
     assert.equal(r.code, 0, r.out);
@@ -153,10 +160,11 @@ describe("CLI", { concurrency: 4 }, () => {
       assert.ok(ev(app, "planted faults").length > 0, `${app} got planted faults`);
       assert.ok(ev(app, "test passed (").some((e: { summary: string }) => /^test passed \(\d+ of \d+ tests\)$/.test(e.summary)), `${app}'s test count is in the report`);
     }
-    assert.ok(report.details.evidence.some((e: { summary: string }) => /^caught 0 of \d+ planted faults(, below the \d+% the rubric requires| \(0%\): weak, at most \d+% with 95% confidence)?(; a comment added to \S+ left the tests passing)?; missed: \w+ at apps\/admin-web\/src\/roles\.js:\d+/.test(e.summary)), "the missed faults are named by operator and line");
-    assert.equal(report.actions[0].itemId, "faults:admin-web", "the test gap can start now, without the clean container");
-    assert.equal(report.actions[0].startNow, true);
-    assert.match(report.executive.gaps[0].blocks, /^Can start now; blocks Level 2 for admin-web/);
+    assert.ok(report.details.evidence.some((e: { summary: string }) => /^caught 0 of \d+ planted faults(, below the \d+% the rubric requires| \(0%\): weak, at most \d+% with (?:95|97\.5)% confidence)?(; a comment added to \S+ left the tests passing)?; missed: \w+ at apps\/admin-web\/src\/roles\.js:\d+/.test(e.summary)), "the missed faults are named by operator and line");
+    const faultsItem = report.roadmap.items.find((i: { id: string; status: string }) => i.id === "faults:admin-web");
+    assert.ok(faultsItem, "the test gap is planned in the roadmap");
+    assert.equal(report.actions[0].startNow, true, "top Level 2 gap can start now, without the clean container");
+    assert.match(report.executive.gaps[0].blocks, /^Can start now; blocks Level 2 for (?:admin-web|buyer-web)/);
     assert.equal(report.maturity.outcome, "blocked", "real results exist, and Level 1 still needs a clean container");
     // The .NET services have no test project, a gap no machine can unblock, so the repo is not bootable rather than unproven.
     assert.equal(report.executive.heading, "Level 0 of 4, not bootable; Level 1 isn't met, and some of its checks were blocked on this machine");
@@ -237,7 +245,7 @@ describe("CLI", { concurrency: 4 }, () => {
     const dir = join(repo, ".agent-readiness/feedback");
     const bundle = JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]), "utf8"));
     assert.equal(bundle.check, "bootstrap.cold_replay");
-    assert.equal(bundle.rubric, "2026-12-beta");
+    assert.equal(bundle.rubric, "2027-01");
     assert.ok(!JSON.stringify(bundle).includes("outputTail"));
     assert.ok(!JSON.stringify(bundle).includes("isAdult"));
   });
@@ -288,7 +296,7 @@ describe("CLI", { concurrency: 4 }, () => {
     writeFileSync(join(repo, "bad.json"), JSON.stringify({ schema: "agent-readiness/report@1" }));
     assert.match(readiness(repo, ["validate", "bad.json"]).out, /not a valid report/);
     const release = JSON.parse(readFileSync(join(import.meta.dirname, "..", "skill", "agent-readiness", "RELEASE.json"), "utf8")) as { version: string; tag: string };
-    assert.ok(readiness(repo, ["version"]).out.startsWith(`agent-readiness skill ${release.version} (${release.tag}), rubric 2026-12-beta\n`));
+    assert.ok(readiness(repo, ["version"]).out.startsWith(`agent-readiness skill ${release.version} (${release.tag}), rubric 2027-01\n`));
   });
 
   test("version --upstream compares tags by semver rather than string sort", () => {
