@@ -8,7 +8,7 @@
         "vendored-skill": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:vendored-skill",
       "noBlocker": true,

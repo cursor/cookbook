@@ -8,7 +8,7 @@
         "write-mode-lint": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:write-mode-lint",
       "noBlocker": true,

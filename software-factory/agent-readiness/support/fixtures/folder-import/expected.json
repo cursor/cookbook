@@ -8,7 +8,7 @@
         "folder-import": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:folder-import",
       "noBlocker": true,

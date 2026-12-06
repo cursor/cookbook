@@ -8,7 +8,7 @@
         "env-gated-db-script": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:env-gated-db-script",
       "noBlocker": true,

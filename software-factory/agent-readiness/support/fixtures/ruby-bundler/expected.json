@@ -8,7 +8,7 @@
         "ruby-bundler": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:ruby-bundler",
       "noBlocker": true,

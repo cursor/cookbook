@@ -141,6 +141,7 @@ export function makeOutcomesPrDataset(opts: {
   controlCount: number;
   spreadDays?: number;
   offsetStartDays?: number;
+  startNumber?: number;
   agentReverted?: number;
   controlReverted?: number;
   repoSlug?: string;
@@ -151,7 +152,7 @@ export function makeOutcomesPrDataset(opts: {
   const agentReverted = opts.agentReverted ?? 0;
   const controlReverted = opts.controlReverted ?? 0;
   const prs: Record<string, unknown>[] = [];
-  let num = 100;
+  let num = opts.startNumber ?? 100;
   for (let i = 0; i < opts.agentCount; i++) {
     const daysAgo = offsetStart + (i % spread);
     const created = new Date(endMs - daysAgo * 86_400_000);
@@ -160,7 +161,7 @@ export function makeOutcomesPrDataset(opts: {
     const number = num++;
     prs.push({
       number,
-      headRefName: `cursor/feat-${i + 1}`,
+      headRefName: `cursor/feat-${number}`,
       author: "dev-a",
       labels: ["agent"],
       createdAt: created.toISOString(),
@@ -183,7 +184,7 @@ export function makeOutcomesPrDataset(opts: {
     const number = num++;
     prs.push({
       number,
-      headRefName: `feature/human-${i + 1}`,
+      headRefName: `feature/human-${number}`,
       author: "dev-b",
       labels: [],
       createdAt: created.toISOString(),
@@ -197,6 +198,36 @@ export function makeOutcomesPrDataset(opts: {
       revertedAt: reverted ? new Date(merged.getTime() + 24 * 3_600_000).toISOString() : null,
       ...(reverted ? { revertedBy: `#${950 + i}` } : {}),
     });
+  }
+  return {
+    prs,
+    ciAtHead: {
+      repoSlug: opts.repoSlug ?? "acme/healthy-node",
+      checkRuns: [{ name: "ci / test", status: "completed", conclusion: "success" }],
+      commitStatuses: [],
+    },
+  };
+}
+
+export function makeMultiWindowOutcomesPrDataset(opts: {
+  asOfIso: string;
+  windows: { offsetStartDays: number; spreadDays: number; agentCount: number; controlCount: number }[];
+  repoSlug?: string;
+}): ReturnType<typeof makeOutcomesPrDataset> {
+  const prs: Record<string, unknown>[] = [];
+  let nextNum = 100;
+  for (const w of opts.windows) {
+    const part = makeOutcomesPrDataset({
+      asOfIso: opts.asOfIso,
+      agentCount: w.agentCount,
+      controlCount: w.controlCount,
+      offsetStartDays: w.offsetStartDays,
+      spreadDays: w.spreadDays,
+      startNumber: nextNum,
+      repoSlug: opts.repoSlug,
+    });
+    prs.push(...part.prs);
+    nextNum += part.prs.length;
   }
   return {
     prs,

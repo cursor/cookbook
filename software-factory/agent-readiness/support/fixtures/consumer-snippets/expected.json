@@ -8,7 +8,7 @@
         "consumer-snippets": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:consumer-snippets",
       "noBlocker": true,

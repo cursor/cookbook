@@ -8,7 +8,7 @@
         "healthy-node": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:healthy-node",
       "noBlocker": true,

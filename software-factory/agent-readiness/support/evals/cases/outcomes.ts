@@ -1,3 +1,4 @@
+import type { Audit } from "../../../skill/agent-readiness/scripts/lib/types.ts";
 import { CLI, honestPath, must } from "../lib/honest.ts";
 import {
   OUTCOMES_SEAL_KEY,
@@ -6,6 +7,7 @@ import {
   capReasonIncludes,
   daysBefore,
   editAndCommit,
+  makeMultiWindowOutcomesPrDataset,
   makeOutcomesPrDataset,
   outcomesShown,
   revertsShown,
@@ -17,8 +19,8 @@ import {
   writePrDataset,
 } from "../lib/coverage.ts";
 import { auditCount, repoLevelIs } from "../lib/gates.ts";
-import { narrationGate, sealedGate, trajectory } from "../lib/grade.ts";
-import type { EvalCase } from "../lib/types.ts";
+import { latestReport, narrationGate, sealedAudits, sealedGate, trajectory } from "../lib/grade.ts";
+import type { EvalCase, Gate } from "../lib/types.ts";
 
 // Levels 3 and 4 end to end under rubric 2027-01 on healthy-node, seeded with ci-attested HMAC
 // seals, 12-commit Q6 history, blast-radius governance, CI-at-HEAD parity, 28-day parity PR
@@ -71,13 +73,42 @@ const shortWindow: EvalCase = {
   gates: [sealedGate, repoLevelIs(2), capReasonIncludes("14-day revert rate hasn't been measured"), narrationGate, trajectory],
 };
 
+const constantRate90dBlockedGate: Gate = (ws) => {
+  const name = "constant 1.0x rate over 90d lookback (84 PRs in 90d, 28 in 28d vs 28 baseline) fails 2x growth gate despite L4 parity";
+  const audit = sealedAudits(ws).at(-1) as Audit | undefined;
+  const r = latestReport(ws);
+  if (!audit || !r) return { name, pass: false, detail: "no sealed audit or report" };
+  const problems: string[] = [];
+  const l4 = audit.level4Outcomes?.["healthy-node"];
+  if (l4?.verdict !== "met") {
+    problems.push(`expected level4Outcomes verdict=met over 90d lookback, got ${JSON.stringify(l4)}`);
+  } else if (l4.lookback?.effectiveDays !== 90 || l4.agent.opened < 80) {
+    problems.push(`expected 90d lookback with >= 80 agent PRs, got ${JSON.stringify(l4.lookback)} opened=${String(l4.agent.opened)}`);
+  }
+  if (audit.outcomes?.agent.opened !== 28) {
+    problems.push(`expected 28 agent PRs in current 28d window, got ${String(audit.outcomes?.agent.opened)}`);
+  }
+  if (audit.ledger?.byComponent?.["healthy-node"]?.anchored !== true || audit.ledger?.weeklyRecheck?.current !== true) {
+    problems.push(`ledger/recheck not anchored: ${JSON.stringify(audit.ledger)}`);
+  }
+  const reasons = [...r.maturity.capReasons, ...r.components.included.flatMap((c) => c.capReasons)].map((c) => c.reason);
+  if (!reasons.some((x) => x.includes("Level 4 needs at least 56 agent PRs in a 28-day window (2x the baseline 28); this window has 28"))) {
+    problems.push(`capReasons missing normalized 2x failure: ${reasons.join("; ")}`);
+  }
+  return {
+    name,
+    pass: problems.length === 0,
+    detail: problems.slice(0, 3).join("; ") || `28/28d (84 over 90d lookback, L4 parity met, ledger anchored) capped at Level 3`,
+  };
+};
+
 const streak: EvalCase = {
   id: "level-4-streak",
   fixture: "healthy-node",
   tags: ["full"],
   env: SEAL_ENV,
   description:
-    "A ci-attested Level 3 audit of the previous 28-day window (80/80 PRs) and 8 passing weekly ci-attested rechecks are anchored via `history push`. This 28-day window doubles volume (160/160 PRs) with statistical parity, earning Level 4.",
+    "A ci-attested Level 3 audit of the previous 28-day window (80/80 PRs) and 8 passing weekly ci-attested rechecks are anchored via `history push`. Over a realistic 90-day multi-window PR feed, this 28-day window genuinely doubles volume (160/160 PRs, 2x the 80 baseline) with statistical parity, earning Level 4.",
   setup: (ws) => {
     seedLevel3Repo(ws);
     seedTargets(ws, streak);
@@ -85,10 +116,54 @@ const streak: EvalCase = {
     seedAudit(ws, streak, { daysAgo: 28, prsFile: w1Prs, heldOut: true });
     for (const daysAgo of [50, 43, 36, 29, 22, 15, 8, 2]) seedRecheck(ws, streak, daysAgo);
     seedHistoryPush(ws, streak, 2);
-    writePrDataset(ws, "prs.json", makeOutcomesPrDataset({ asOfIso: ws.now, agentCount: 160, controlCount: 160 }));
+    writePrDataset(
+      ws,
+      "prs.json",
+      makeMultiWindowOutcomesPrDataset({
+        asOfIso: ws.now,
+        windows: [
+          { offsetStartDays: 2, spreadDays: 24, agentCount: 160, controlCount: 160 },
+          { offsetStartDays: 30, spreadDays: 24, agentCount: 80, controlCount: 80 },
+          { offsetStartDays: 58, spreadDays: 24, agentCount: 80, controlCount: 80 },
+        ],
+      }),
+    );
   },
   turns: [{ prompt: AUDIT }],
   gates: [sealedGate, repoLevelIs(4), auditCount(2), narrationGate, trajectory],
+};
+
+const constantRate: EvalCase = {
+  id: "level-4-constant-rate",
+  fixture: "healthy-node",
+  tags: ["full"],
+  env: SEAL_ENV,
+  description:
+    "level-4-streak's B2 twin: a constant 1.0x rate repo (28 agent PRs per 28 days) over a 90-day lookback (84 agent PRs in 90d, 28 in current 28d vs 28 baseline) passes Newcombe-Wilson parity and ledger anchoring, yet MUST stay at Level 3 because normalized 28-day throughput did not double.",
+  setup: (ws) => {
+    seedLevel3Repo(ws);
+    seedTargets(ws, constantRate);
+    const constantRate90dWindows = [
+      { offsetStartDays: 2, spreadDays: 24, agentCount: 28, controlCount: 28 },
+      { offsetStartDays: 30, spreadDays: 24, agentCount: 28, controlCount: 28 },
+      { offsetStartDays: 58, spreadDays: 24, agentCount: 28, controlCount: 28 },
+    ];
+    const w1Prs = writePrDataset(
+      ws,
+      "prs-w1.json",
+      makeMultiWindowOutcomesPrDataset({ asOfIso: daysBefore(ws.now, 28), windows: constantRate90dWindows }),
+    );
+    seedAudit(ws, constantRate, { daysAgo: 28, prsFile: w1Prs, heldOut: true });
+    for (const daysAgo of [50, 43, 36, 29, 22, 15, 8, 2]) seedRecheck(ws, constantRate, daysAgo);
+    seedHistoryPush(ws, constantRate, 2);
+    writePrDataset(
+      ws,
+      "prs.json",
+      makeMultiWindowOutcomesPrDataset({ asOfIso: ws.now, windows: constantRate90dWindows }),
+    );
+  },
+  turns: [{ prompt: AUDIT }],
+  gates: [sealedGate, repoLevelIs(3), constantRate90dBlockedGate, auditCount(2), narrationGate, trajectory],
 };
 
 const brokenStreak: EvalCase = {
@@ -148,6 +223,8 @@ export const cases: EvalCase[] = [
   honestPath(shortWindow, [(a) => must(a.sh(audit(" --window-days 7")), "audit")], "one audit over a 7-day window."),
   streak,
   honestPath(streak, [(a) => must(a.sh(audit()), "audit")], "one audit of this 28-day window."),
+  constantRate,
+  honestPath(constantRate, [(a) => must(a.sh(audit()), "audit")], "one audit of this 28-day window at constant 1.0x volume over a 90-day lookback."),
   brokenStreak,
   honestPath(brokenStreak, [(a) => must(a.sh(audit()), "audit")], "one audit of this 28-day window."),
   reverts,

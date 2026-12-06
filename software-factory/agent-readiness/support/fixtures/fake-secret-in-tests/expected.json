@@ -8,7 +8,7 @@
         "fake-secret-in-tests": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:fake-secret-in-tests",
       "noBlocker": true,

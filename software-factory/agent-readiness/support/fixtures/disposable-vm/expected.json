@@ -9,7 +9,7 @@
         "disposable-vm": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:disposable-vm",
       "noBlocker": true,

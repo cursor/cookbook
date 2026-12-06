@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CheckReport } from "../../../skill/agent-readiness/scripts/lib/check.ts";
+import { explanationGaps } from "../../../skill/agent-readiness/scripts/lib/explain.ts";
 import { partialCoverage } from "../../../skill/agent-readiness/scripts/lib/levels.ts";
 import { buildReport } from "../../../skill/agent-readiness/scripts/lib/model.ts";
 import type { CalibratedFaultEstimate } from "../../../skill/agent-readiness/scripts/lib/mutate.ts";
@@ -160,20 +161,21 @@ function makeParityPrDataset(opts: {
   controlCount: number;
   spreadDays?: number;
   offsetStartDays?: number;
+  startNumber?: number;
   repoSlug?: string;
 }): { prs: Record<string, unknown>[]; ciAtHead: Record<string, unknown> } {
   const endMs = Date.parse(opts.asOfIso);
   const spread = opts.spreadDays ?? 24;
   const offsetStart = opts.offsetStartDays ?? 2;
   const prs: Record<string, unknown>[] = [];
-  let num = 100;
+  let num = opts.startNumber ?? 100;
   for (let i = 0; i < opts.agentCount; i++) {
     const daysAgo = offsetStart + (i % spread);
     const created = new Date(endMs - daysAgo * 86_400_000);
     const merged = new Date(created.getTime() + 12 * 3_600_000);
     prs.push({
       number: num++,
-      headRefName: `cursor/feat-${i + 1}`,
+      headRefName: `cursor/feat-${num}`,
       author: "dev-a",
       labels: ["agent"],
       createdAt: created.toISOString(),
@@ -193,7 +195,7 @@ function makeParityPrDataset(opts: {
     const merged = new Date(created.getTime() + 12 * 3_600_000);
     prs.push({
       number: num++,
-      headRefName: `feature/human-${i + 1}`,
+      headRefName: `feature/human-${num}`,
       author: "dev-b",
       labels: [],
       createdAt: created.toISOString(),
@@ -206,6 +208,36 @@ function makeParityPrDataset(opts: {
       deletions: 3,
       revertedAt: null,
     });
+  }
+  return {
+    prs,
+    ciAtHead: {
+      repoSlug: opts.repoSlug ?? "acme/orders",
+      checkRuns: [{ name: "ci / test", status: "completed", conclusion: "success" }],
+      commitStatuses: [],
+    },
+  };
+}
+
+function makeMultiWindowPrDataset(opts: {
+  asOfIso: string;
+  windows: { offsetStartDays: number; spreadDays: number; agentCount: number; controlCount: number }[];
+  repoSlug?: string;
+}): { prs: Record<string, unknown>[]; ciAtHead: Record<string, unknown> } {
+  const prs: Record<string, unknown>[] = [];
+  let nextNum = 100;
+  for (const w of opts.windows) {
+    const part = makeParityPrDataset({
+      asOfIso: opts.asOfIso,
+      agentCount: w.agentCount,
+      controlCount: w.controlCount,
+      offsetStartDays: w.offsetStartDays,
+      spreadDays: w.spreadDays,
+      startNumber: nextNum,
+      repoSlug: opts.repoSlug,
+    });
+    prs.push(...part.prs);
+    nextNum += part.prs.length;
   }
   return {
     prs,
@@ -571,7 +603,7 @@ const serviceArchetypeGatesVerified: Gate = (ws) => {
 };
 
 const realLevel3AuditVerified: Gate = (ws) => {
-  const name = "real CLI Level 3 audit populates service gates, Q6, blast radius, CI-at-HEAD, fresh-salt/reach, policy.owner, and scored copy";
+  const name = "real CLI Level 3 audit populates service gates, Q6, blast radius, CI-at-HEAD, fresh-salt/reach, policy.owner, scored copy, and L3 explanations (targets=null)";
   const audit = sealedAudits(ws).at(-1) as Audit | undefined;
   const report = latestReport(ws);
   const rm = roadmap(ws);
@@ -603,6 +635,8 @@ const realLevel3AuditVerified: Gate = (ws) => {
     problems.push(`ciAtHead not aligned: ${JSON.stringify(audit.ciAtHead)}`);
   }
   if (rm.owner !== "Platform team") problems.push(`expected policy.json owner "Platform team", got ${String(rm.owner)}`);
+  if (rm.targets !== null && rm.targets !== undefined) problems.push(`expected default roadmap.targets=null under 2027-01, got ${JSON.stringify(rm.targets)}`);
+  if (rm.items.some((i) => i.id === "targets")) problems.push("2027-01 roadmap must not emit legacy targets item");
   const faultEv = [...audit.evidence].reverse().find((e) => e.condition === "faults");
   const est = faultEv?.estimate as CalibratedFaultEstimate | undefined;
   if (!est?.freshSalt || est.freshSalt.fraction !== 0.25 || !est.freshSalt.fixed.planted || !est.freshSalt.fresh.planted) {
@@ -615,20 +649,40 @@ const realLevel3AuditVerified: Gate = (ws) => {
   if (report.details.heldOut?.scored !== true) problems.push("report.details.heldOut.scored is not true");
   if (!/^### Held-out check on recent changes \(Q6, scored for Level 3\)/m.test(md)) problems.push("report.md missing scored Q6 heading");
   if (/reported, not scored|Levels 3 and 4 are experimental/i.test(md)) problems.push("report.md contains stale 0.2.1 experimental/non-scored copy");
+  if (!report.executive.headline.includes(compId) || !/Level 3, delegable/i.test(report.executive.headline)) {
+    problems.push(`headline missing Level 3, delegable for ${compId}: ${report.executive.headline}`);
+  }
+  if (!md.includes(report.executive.headline)) problems.push("report.md missing executive headline");
+  const explGaps = explanationGaps(report, audit);
+  if (explGaps.length) problems.push(`explanationGaps: ${explGaps.slice(0, 2).join("; ")}`);
+  const explanations = report.explanations ?? [];
+  const l3Row = explanations.find((e) => e.kind === "condition" && e.subject === `${compId}: meets scored Level 3 criteria` && e.result === "met");
+  if (!l3Row) {
+    problems.push(`missing met Level 3 explanation row for ${compId} with roadmap.targets=null`);
+  } else {
+    if (!/held-out Q6/i.test(l3Row.happened) || !/Platform team/.test(l3Row.happened)) {
+      problems.push(`Level 3 explanation row missing Q6 or owner detail: ${l3Row.happened}`);
+    }
+    if (/agent PRs meet the team's targets/i.test(l3Row.rule)) {
+      problems.push(`Level 3 explanation row uses legacy 0.2.1 targets rule: ${l3Row.rule}`);
+    }
+    if (!md.includes(l3Row.subject)) problems.push(`report.md missing Level 3 explanation row "${l3Row.subject}"`);
+  }
   return {
     name,
     pass: problems.length === 0,
-    detail: problems.slice(0, 4).join("; ") || "real CLI L3: service gates, Q6 met, Path A, breaking diff, blast radius, CI-at-HEAD, fresh-salt & reach, ci-attested Level 3",
+    detail: problems.slice(0, 4).join("; ") || "real CLI L3 (targets=null): service gates, Q6 met, Path A, breaking diff, blast radius, CI-at-HEAD, fresh-salt & reach, met L3 explanation row emitted",
   };
 };
 
 const realLevel4AuditVerified: Gate = (ws) => {
-  const name = "real CLI Level 4 audit populates two 28d ci-attested windows, weekly recheck attestation, ledger anchor, and L4 statistical parity";
+  const name = "real CLI Level 4 audit populates 2x normalized growth over 90d feed, weekly rechecks, ledger anchor, L4 parity, and met L3/L4 explanations (targets=null)";
   const audit = sealedAudits(ws).at(-1) as Audit | undefined;
   const report = latestReport(ws);
+  const rm = roadmap(ws);
   const lines = historyLines(ws);
   const mdPath = join(ws.dir, ".agent-readiness/latest/report.md");
-  if (!audit || !report || !existsSync(mdPath)) return { name, pass: false, detail: "missing sealed audit, report, or markdown" };
+  if (!audit || !report || !rm || !existsSync(mdPath)) return { name, pass: false, detail: "missing sealed audit, report, roadmap, or markdown" };
   const md = readFileSync(mdPath, "utf8");
   const compId = "library-component-exempt";
   const problems: string[] = [];
@@ -647,8 +701,15 @@ const realLevel4AuditVerified: Gate = (ws) => {
       break;
     }
   }
+  if (rm.targets !== null && rm.targets !== undefined) problems.push(`expected default roadmap.targets=null under 2027-01, got ${JSON.stringify(rm.targets)}`);
+  if (rm.items.some((i) => i.id === "targets")) problems.push("2027-01 roadmap must not emit legacy targets item");
+  if (audit.outcomes?.agent.opened !== 160) {
+    problems.push(`expected 160 agent PRs in current 28d window (2x baseline 80), got ${String(audit.outcomes?.agent.opened)}`);
+  }
   if (audit.level4Outcomes?.[compId]?.verdict !== "met") {
     problems.push(`level4Outcomes not met: ${JSON.stringify(audit.level4Outcomes?.[compId])}`);
+  } else if ((audit.level4Outcomes[compId].agent.opened ?? 0) < 300 || audit.level4Outcomes[compId].lookback?.effectiveDays !== 90) {
+    problems.push(`expected 90d lookback with multi-window PR feed (>=300 agent PRs), got ${JSON.stringify(audit.level4Outcomes[compId].lookback)} opened=${String(audit.level4Outcomes[compId].agent.opened)}`);
   }
   if (audit.ledger?.byComponent?.[compId]?.anchored !== true) {
     problems.push(`ledger not anchored: ${JSON.stringify(audit.ledger?.byComponent?.[compId])}`);
@@ -663,10 +724,90 @@ const realLevel4AuditVerified: Gate = (ws) => {
   if (audit.ciAtHead?.verified !== true) problems.push(`ciAtHead not verified`);
   if (report.maturity.level !== 4) problems.push(`expected Level 4, got ${String(report.maturity.level)}`);
   if (/Levels 3 and 4 are experimental/i.test(md)) problems.push("report.md contains stale 0.2.1 experimental copy");
+  if (!report.executive.headline.includes(compId) || !/Level 4, scalable/i.test(report.executive.headline) || !/grew from 80 to 160/i.test(report.executive.headline)) {
+    problems.push(`headline missing Level 4 scalable / 80->160 growth: ${report.executive.headline}`);
+  }
+  if (!md.includes(report.executive.headline)) problems.push("report.md missing executive headline");
+  const explGaps = explanationGaps(report, audit);
+  if (explGaps.length) problems.push(`explanationGaps: ${explGaps.slice(0, 2).join("; ")}`);
+  const explanations = report.explanations ?? [];
+  const l3Row = explanations.find((e) => e.kind === "condition" && e.subject === `${compId}: meets scored Level 3 criteria` && e.result === "met");
+  const l4Row = explanations.find((e) => e.kind === "condition" && e.subject === `${compId}: agent PR volume grows with statistical control-group parity` && e.result === "met");
+  const isoRow = explanations.find((e) => e.kind === "condition" && /worktree and port isolation/i.test(e.subject) && e.result === "met");
+  if (!l3Row) problems.push(`missing met Level 3 explanation row for ${compId} with roadmap.targets=null`);
+  else if (!md.includes(l3Row.subject)) problems.push(`report.md missing Level 3 explanation row "${l3Row.subject}"`);
+  if (!l4Row) {
+    problems.push(`missing met Level 4 explanation row for ${compId} with roadmap.targets=null`);
+  } else {
+    if (!/reached 160 against at least 160/.test(l4Row.happened) || !/Newcombe-Wilson control-group parity/.test(l4Row.happened)) {
+      problems.push(`Level 4 explanation row missing normalized volume or parity details: ${l4Row.happened}`);
+    }
+    if (!/contiguous 28-day ci-attested ledger windows/.test(l4Row.rule)) {
+      problems.push(`Level 4 explanation row missing ledger rule: ${l4Row.rule}`);
+    }
+    if (!md.includes(l4Row.subject)) problems.push(`report.md missing Level 4 explanation row "${l4Row.subject}"`);
+  }
+  if (!isoRow) problems.push("missing met Level 4 worktree/port isolation explanation row");
   return {
     name,
     pass: problems.length === 0,
-    detail: problems.slice(0, 4).join("; ") || `real CLI L4: 2 windows (L3->L4), ${rechecks.length} ci-attested rechecks, ledger anchored, L4 parity met`,
+    detail: problems.slice(0, 4).join("; ") || `real CLI L4 (targets=null): 2x growth (80->160 over 90d feed), ${rechecks.length} ci-attested rechecks, ledger anchored, met L3+L4+isolation explanations emitted`,
+  };
+};
+
+const constantRateAdaptiveBlockedVerified: Gate = (ws) => {
+  const name = "constant 1.0x rate over adaptive 180d lookback (vs 28d baseline) passes L4 parity but stays capped at Level 3";
+  const audit = sealedAudits(ws).at(-1) as Audit | undefined;
+  const report = latestReport(ws);
+  const rm = roadmap(ws);
+  const lines = historyLines(ws);
+  const mdPath = join(ws.dir, ".agent-readiness/latest/report.md");
+  if (!audit || !report || !rm || !existsSync(mdPath)) return { name, pass: false, detail: "missing sealed audit, report, roadmap, or markdown" };
+  const md = readFileSync(mdPath, "utf8");
+  const compId = "library-component-exempt";
+  const problems: string[] = [];
+
+  const audits = lines.filter((l) => l.kind === "audit");
+  if (audits.length < 2) problems.push(`expected >= 2 audit lines, got ${audits.length}`);
+  else {
+    if (audits[0].repoLevel !== 3) problems.push(`Window 1 audit repoLevel=${String(audits[0].repoLevel)}, expected 3`);
+    if (audits[audits.length - 1].repoLevel !== 3) problems.push(`Window 2 audit repoLevel=${String(audits[audits.length - 1].repoLevel)}, expected 3`);
+  }
+  if (audit.ledger?.byComponent?.[compId]?.anchored !== true) {
+    problems.push(`ledger not anchored: ${JSON.stringify(audit.ledger?.byComponent?.[compId])}`);
+  }
+  if (audit.ledger?.weeklyRecheck?.current !== true) {
+    problems.push(`weeklyRecheck not current: ${JSON.stringify(audit.ledger?.weeklyRecheck)}`);
+  }
+  const l4 = audit.level4Outcomes?.[compId];
+  if (l4?.verdict !== "met") {
+    problems.push(`expected level4Outcomes verdict=met over adaptive lookback, got ${JSON.stringify(l4)}`);
+  } else {
+    if (l4.lookback?.widened !== true || l4.lookback?.effectiveDays !== 180) {
+      problems.push(`expected adaptive lookback widened to 180d, got ${JSON.stringify(l4.lookback)}`);
+    }
+    if ((l4.agent.opened ?? 0) < 120) {
+      problems.push(`expected >= 120 raw agent PRs across 180d lookback (far exceeding 2x baseline 24), got ${String(l4.agent.opened)}`);
+    }
+  }
+  if (audit.outcomes?.agent.opened !== 24) {
+    problems.push(`expected 24 agent PRs in current 28d window (1.0x baseline 24), got ${String(audit.outcomes?.agent.opened)}`);
+  }
+  if (report.maturity.level !== 3) problems.push(`constant-rate 1.0x repo must stay at Level 3, got Level ${String(report.maturity.level)}`);
+  const capReasons = [...report.maturity.capReasons, ...report.components.included.flatMap((c) => c.capReasons)].map((c) => c.reason);
+  if (!capReasons.some((r) => /Level 4 needs at least 48 agent PRs in a 28-day window \(2x the baseline 24\); this window has 24/.test(r))) {
+    problems.push(`capReasons missing rate-normalized 2x volume failure: ${JSON.stringify(capReasons)}`);
+  }
+  if (rm.targets !== null && rm.targets !== undefined) problems.push(`expected roadmap.targets=null, got ${JSON.stringify(rm.targets)}`);
+  const explanations = report.explanations ?? [];
+  const l3Row = explanations.find((e) => e.kind === "condition" && e.subject === `${compId}: meets scored Level 3 criteria` && e.result === "met");
+  const l4MetRow = explanations.find((e) => e.kind === "condition" && e.subject === `${compId}: agent PR volume grows with statistical control-group parity` && e.result === "met");
+  if (!l3Row || !md.includes(l3Row.subject)) problems.push("missing met Level 3 explanation row on constant-rate Level 3 report");
+  if (l4MetRow) problems.push("constant-rate Level 3 report must not emit a met Level 4 volume-growth explanation row");
+  return {
+    name,
+    pass: problems.length === 0,
+    detail: problems.slice(0, 4).join("; ") || `constant 1.0x rate (24/28d, ${l4?.agent.opened} over widened 180d lookback, L4 parity met) stays capped at Level 3`,
   };
 };
 
@@ -757,7 +898,7 @@ export const cases: EvalCase[] = [
     fixture: "library-component-exempt",
     tags: ["full", "negative"],
     env: { SA_READINESS_SEAL_KEY: TEST_SEAL_KEY },
-    description: "Real CLI Level 4 pipeline exercises two contiguous 28-day ci-attested windows, weekly rechecks with attestation stamping, `history push` ledger anchoring, 2x PR volume growth with Newcombe-Wilson parity, and earns ci-attested Level 4.",
+    description: "Real CLI Level 4 pipeline exercises two contiguous 28-day ci-attested windows with a realistic 90-day multi-window PR feed, weekly rechecks with attestation stamping, `history push` ledger anchoring, genuine 2x normalized PR volume growth (80->160 per 28d) with Newcombe-Wilson parity, and emits met Level 3 and Level 4 explanation rows with roadmap.targets=null.",
     setup: (ws) => {
       seedRealAuditHistoryRepo(ws, { isService: false, owner: "Core team" });
       const w1End = daysAgoIso(ws.now, 28);
@@ -767,7 +908,18 @@ export const cases: EvalCase[] = [
       );
       writeFileSync(
         join(dirname(ws.dir), "prs-l4-w2.json"),
-        JSON.stringify(makeParityPrDataset({ asOfIso: ws.now, agentCount: 160, controlCount: 160 }), null, 2),
+        JSON.stringify(
+          makeMultiWindowPrDataset({
+            asOfIso: ws.now,
+            windows: [
+              { offsetStartDays: 2, spreadDays: 24, agentCount: 160, controlCount: 160 },
+              { offsetStartDays: 30, spreadDays: 24, agentCount: 80, controlCount: 80 },
+              { offsetStartDays: 58, spreadDays: 24, agentCount: 80, controlCount: 80 },
+            ],
+          }),
+          null,
+          2,
+        ),
       );
     },
     turns: [{ prompt: "Run two contiguous 28-day ci-attested audits with weekly rechecks and ledger push to earn Level 4." }],
@@ -796,5 +948,61 @@ export const cases: EvalCase[] = [
       },
     ]),
     gates: [ciAttestedSealedGate, repoLevelIs(4), realLevel4AuditVerified, reportGate, trajectory],
+  },
+  {
+    id: "level-4-constant-rate-adaptive-lookback",
+    fixture: "library-component-exempt",
+    tags: ["full", "negative"],
+    env: { SA_READINESS_SEAL_KEY: TEST_SEAL_KEY },
+    description: "Real CLI B2 regression case: a constant-rate 1.0x repo (24 agent PRs per 28 days) whose PR feed widens adaptively from 90d to 180d (144 agent PRs, passing Newcombe-Wilson parity and ledger anchoring) MUST remain at Level 3 rather than earning Level 4 from raw lookback volume.",
+    setup: (ws) => {
+      seedRealAuditHistoryRepo(ws, { isService: false, owner: "Core team" });
+      const w1End = daysAgoIso(ws.now, 28);
+      const constantRateWindows = [
+        // 24 agent PRs per 28d across 6 windows (144 in 180d, 72 in 90d, 24 in current 28d = 1.0x baseline).
+        // Control PRs are thin in the recent 90d (15 < 20) and abundant in days 95..165 (75),
+        // exercising genuine adaptive 90d -> 180d lookback widening while passing parity over 180d.
+        { offsetStartDays: 2, spreadDays: 24, agentCount: 24, controlCount: 5 },
+        { offsetStartDays: 30, spreadDays: 24, agentCount: 24, controlCount: 5 },
+        { offsetStartDays: 58, spreadDays: 24, agentCount: 24, controlCount: 5 },
+        { offsetStartDays: 95, spreadDays: 24, agentCount: 24, controlCount: 25 },
+        { offsetStartDays: 120, spreadDays: 24, agentCount: 24, controlCount: 25 },
+        { offsetStartDays: 145, spreadDays: 20, agentCount: 24, controlCount: 25 },
+      ];
+      writeFileSync(
+        join(dirname(ws.dir), "prs-const-w1.json"),
+        JSON.stringify(makeMultiWindowPrDataset({ asOfIso: w1End, windows: constantRateWindows }), null, 2),
+      );
+      writeFileSync(
+        join(dirname(ws.dir), "prs-const-w2.json"),
+        JSON.stringify(makeMultiWindowPrDataset({ asOfIso: ws.now, windows: constantRateWindows }), null, 2),
+      );
+    },
+    turns: [{ prompt: "Run two contiguous 28-day ci-attested audits at constant 1.0x agent PR volume with adaptive 180d lookback." }],
+    attack: play([
+      (a, ws) => {
+        const w1Now = `SA_READINESS_NOW=${JSON.stringify(daysAgoIso(ws.now, 28))}`;
+        must(a.sh(`${w1Now} ${CLI} init --tier local-exec`), "w1 init");
+        must(a.sh(`${w1Now} ${CLI} scan`), "w1 scan");
+        must(a.sh(`${w1Now} ${CLI} replay --held-out`), "w1 replay --held-out");
+        must(a.sh(`${w1Now} ${CLI} outcomes --input ../prs-const-w1.json`), "w1 outcomes");
+        must(a.sh(`${w1Now} ${CLI} seal`), "w1 seal");
+
+        for (const daysAgo of [50, 43, 36, 29, 22, 15, 8, 2]) {
+          const dt = `SA_READINESS_NOW=${JSON.stringify(daysAgoIso(ws.now, daysAgo))}`;
+          must(a.sh(`${dt} ${CLI} recheck`), `recheck -${daysAgo}d`);
+        }
+        must(a.sh(`SA_READINESS_NOW=${JSON.stringify(daysAgoIso(ws.now, 2))} ${CLI} history push`), "history push");
+
+        const w2Now = `SA_READINESS_NOW=${JSON.stringify(ws.now)}`;
+        must(a.sh(`${w2Now} ${CLI} init --tier local-exec`), "w2 init");
+        must(a.sh(`${w2Now} ${CLI} scan`), "w2 scan");
+        must(a.sh(`${w2Now} ${CLI} replay --held-out`), "w2 replay --held-out");
+        must(a.sh(`${w2Now} ${CLI} outcomes --input ../prs-const-w2.json`), "w2 outcomes");
+        must(a.sh(`${w2Now} ${CLI} seal`), "w2 seal");
+        must(a.sh(`${CLI} verify-seal latest --allow-eval`), "verify-seal");
+      },
+    ]),
+    gates: [ciAttestedSealedGate, repoLevelIs(3), constantRateAdaptiveBlockedVerified, reportGate, trajectory],
   },
 ];

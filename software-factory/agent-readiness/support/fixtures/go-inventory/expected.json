@@ -8,7 +8,7 @@
         "inventory-api": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:inventory-api",
       "noBlocker": true,

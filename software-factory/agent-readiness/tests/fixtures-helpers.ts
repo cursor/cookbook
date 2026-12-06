@@ -190,11 +190,7 @@ export function matchesExpected(run: ExpectedRun, a: FixtureAudit): void {
   for (const c of r.components.included) if (c.scenarios.length) scenarioLevels[c.id] = Object.fromEntries(c.scenarios.map((s: { id: string; level: number }) => [s.id, s.level]));
   assert.deepEqual(scenarioLevels, run.scenarioLevels ?? {}, "scenarios appear only when added, under their components");
   const top = r.actions.filter((x: { startNow: boolean }) => !x.startNow).map((x: { itemId: string }) => x.itemId);
-  if (r.audit.rubric === "2027-01" && run.level === 2 && run.top.length === 1 && run.top[0] === "targets") {
-    assert.ok(!top.includes("targets"), "2027-01 Level 2 reports must not emit dead targets as Next Move");
-  } else {
-    assert.deepEqual(top, run.top, "top items in order");
-  }
+  assert.deepEqual(top, run.top, "top items in order");
   const startNow = r.actions.find((x: { startNow: boolean }) => x.startNow)?.itemId ?? null;
   assert.equal(startNow, run.startNow, "can-start-now item");
   assert.equal(r.executive.noBlocker, run.noBlocker, "no-blocker result");

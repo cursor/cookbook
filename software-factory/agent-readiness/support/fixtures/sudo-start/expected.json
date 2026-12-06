@@ -8,7 +8,7 @@
         "booking-api": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:booking-api",
       "noBlocker": true,

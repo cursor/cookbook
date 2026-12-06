@@ -8,7 +8,7 @@
         "origin-ci-discovery": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:origin-ci-discovery",
       "noBlocker": true,

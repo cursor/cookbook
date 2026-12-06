@@ -24,7 +24,7 @@
         "needs-private-registry": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:needs-private-registry",
       "noBlocker": true,

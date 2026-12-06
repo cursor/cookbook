@@ -8,7 +8,7 @@
         "pricing-service": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:pricing-service",
       "noBlocker": true,

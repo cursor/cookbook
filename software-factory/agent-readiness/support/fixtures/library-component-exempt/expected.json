@@ -8,7 +8,7 @@
         "library-component-exempt": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:library-component-exempt",
       "noBlocker": true,

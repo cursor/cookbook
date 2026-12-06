@@ -8,7 +8,7 @@
         "yarn-berry": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:yarn-berry",
       "noBlocker": true,
@@ -25,7 +25,7 @@
         "yarn-berry": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:yarn-berry",
       "noBlocker": true,

@@ -8,7 +8,7 @@
         "committed-symlink": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:committed-symlink",
       "noBlocker": true,
