@@ -1,4 +1,5 @@
 import { execFile, spawnSync } from "node:child_process";
+import type { BranchProtectionSnapshot } from "./blast-radius.ts";
 
 export interface GhResult {
   ok: boolean;
@@ -40,6 +41,73 @@ export function ghPagedLines(path: string, jq: string): Promise<string[]> {
 
 export function ghAvailable(): boolean {
   return gh(["auth", "status"]).ok;
+}
+
+// Fetches default-branch protection settings via GitHub REST API (classic branch protection or
+// repository rulesets). Returns null when unavailable or inaccessible so callers can fall back
+// to committed .github/rulesets/*.json or .github/settings.yml.
+export function fetchBranchProtection(repoSlug: string, defaultBranch?: string): BranchProtectionSnapshot | null {
+  if (!VALID_SLUG.test(repoSlug)) return null;
+  let branch = defaultBranch?.trim();
+  if (!branch) {
+    const repoRes = gh(["api", `repos/${repoSlug}`, "--jq", ".default_branch"]);
+    if (!repoRes.ok || !repoRes.stdout.trim()) return null;
+    branch = repoRes.stdout.trim();
+  }
+  const encoded = encodeURIComponent(branch);
+  const classic = gh(["api", `repos/${repoSlug}/branches/${encoded}/protection`]);
+  if (classic.ok && classic.stdout.trim()) {
+    try {
+      const data = JSON.parse(classic.stdout) as {
+        required_pull_request_reviews?: unknown;
+        required_status_checks?: { contexts?: string[]; checks?: { context?: string }[] } | null;
+        allow_force_pushes?: { enabled?: boolean } | null;
+        allow_deletions?: { enabled?: boolean } | null;
+        enforce_admins?: { enabled?: boolean } | null;
+      };
+      const contexts = [
+        ...(Array.isArray(data.required_status_checks?.contexts) ? data.required_status_checks.contexts : []),
+        ...(Array.isArray(data.required_status_checks?.checks)
+          ? data.required_status_checks.checks.map((c) => c.context).filter((c): c is string => Boolean(c))
+          : []),
+      ];
+      return {
+        branch,
+        requirePullRequest: Boolean(data.required_pull_request_reviews),
+        requiredStatusChecks: [...new Set(contexts)],
+        allowForcePushes: Boolean(data.allow_force_pushes?.enabled),
+        allowDeletions: Boolean(data.allow_deletions?.enabled),
+        enforceAdmins: Boolean(data.enforce_admins?.enabled),
+      };
+    } catch {
+      // Fall through to rulesets endpoint.
+    }
+  }
+  const rulesRes = gh(["api", `repos/${repoSlug}/rules/branches/${encoded}`]);
+  if (rulesRes.ok && rulesRes.stdout.trim()) {
+    try {
+      const rules = JSON.parse(rulesRes.stdout) as { type?: string; parameters?: Record<string, unknown> }[];
+      if (Array.isArray(rules) && rules.length > 0) {
+        const requirePullRequest = rules.some((r) => r.type === "pull_request");
+        const statusChecks = rules
+          .filter((r) => r.type === "required_status_checks")
+          .flatMap((r) => ((r.parameters?.required_status_checks as { context?: string }[] | undefined) ?? []).map((c) => c.context))
+          .filter((c): c is string => Boolean(c));
+        const allowForcePushes = !rules.some((r) => r.type === "non_fast_forward");
+        const allowDeletions = !rules.some((r) => r.type === "deletion");
+        return {
+          branch,
+          requirePullRequest,
+          requiredStatusChecks: [...new Set(statusChecks)],
+          allowForcePushes,
+          allowDeletions,
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 // --- CI-at-HEAD ground: commit status & check-run inspection validating local-to-CI parity ---

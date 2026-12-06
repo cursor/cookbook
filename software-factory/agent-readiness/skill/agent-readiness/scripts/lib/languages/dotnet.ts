@@ -281,7 +281,7 @@ const nuget: Ecosystem = {
   id: "nuget",
   label: "NuGet",
   lockfiles: ["packages.lock.json"],
-  rule: "`dotnet restore --locked-mode` with a committed `packages.lock.json` next to every project that references packages",
+  rule: "`dotnet restore --locked-mode` with a committed `packages.lock.json` next to every project that references packages, or exact pinned `PackageReference` / `Directory.Packages.props` versions with zero floating `*` or range versions",
   install: (tree, path) => {
     const status = dotnetPinStatus(tree, path);
     const on = targets(tree, path);

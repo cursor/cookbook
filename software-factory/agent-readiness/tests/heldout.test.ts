@@ -566,9 +566,9 @@ describe("held-out check: off by default", () => {
     assert.equal(readiness(on, ["audit", "--tier", "local-exec", "--runtime", "none", "--held-out"]).code, 0);
     const onReport = JSON.parse(readFileSync(join(on, ".agent-readiness/latest/report.json"), "utf8"));
     assert.deepEqual(validateAgainst("report", onReport), []);
-    assert.equal(onReport.details.heldOut.scored, false);
+    assert.equal(onReport.details.heldOut.scored, true);
     assert.equal(onReport.details.heldOut.components[0].state, "blocked", "no repo command ran on this machine, so the tests never passed here");
     assert.equal(onReport.maturity.level, offReport.maturity.level);
-    assert.match(readFileSync(join(on, ".agent-readiness/latest/report.md"), "utf8"), /### Held-out check on recent changes \(reported, not scored\)/);
+    assert.match(readFileSync(join(on, ".agent-readiness/latest/report.md"), "utf8"), /### Held-out check on recent changes \(Q6, scored for Level 3\)/);
   });
 });

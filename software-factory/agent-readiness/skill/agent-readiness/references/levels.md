@@ -60,7 +60,7 @@ Each row comes from the ecosystem's file under `scripts/lib/languages/`, and a t
 | `cargo` | Rust | `cargo fetch --locked` from a committed `Cargo.lock`; a workspace's members share the root's |
 | `maven` | JVM | `mvn dependency:go-offline` through the committed Maven Wrapper when there is one, with every dependency and plugin version fixed in `pom.xml`: no version ranges, `LATEST` or `RELEASE` |
 | `gradle` | JVM | every resolvable configuration's dependencies downloaded through the committed Gradle Wrapper, failing on any it can't resolve, with dependency locking (`gradle.lockfile`) committed, or with no dynamic versions (`1.+`, `latest.release`, ranges) in the build |
-| `nuget` | .NET | `dotnet restore --locked-mode` with a committed `packages.lock.json` next to every project that references packages |
+| `nuget` | .NET | `dotnet restore --locked-mode` with a committed `packages.lock.json` next to every project that references packages, or exact pinned `PackageReference` / `Directory.Packages.props` versions with zero floating `*` or range versions |
 | `composer` | PHP | `composer install` from a committed `composer.lock` |
 | `bundler` | Ruby | `bundle install` in frozen mode (`BUNDLE_FROZEN=true`) from a committed `Gemfile.lock` |
 
@@ -91,12 +91,12 @@ Use one when the team wants a specific kind of work judged, for example `bug_fix
 
 Every roadmap opens with "Name an owner for agent readiness" until one is recorded, even when an audit has no real results to plan from. Then, per component, the path follows the standard level:
 
-1. **Reach Level 1:** fix the clean install, build and tests. The usual items: set up a service, remove a production credential from tests, pass registry credentials. A lockfile helps the install reproduce, and the Repo-wide changes scenario needs one at Level 2.
-2. **Reach Level 2:** fix failing commands, make the tests catch planted faults, and fix stale instructions.
+1. **Reach Level 1:** fix the clean install, build and tests. The usual items: set up a service, remove a production credential from tests, pass registry credentials.
+2. **Reach Level 2:** fix failing commands, satisfy per-component lockfiles (`2027-01`, D2=A), make tests catch calibrated planted faults and type-check/lint canaries, fix stale instructions, and (for `service`/`app` components) pass offline emulation, stubs, boot smoke, and migrations/contracts.
 3. **Roll out:** for each component at Level 2, "Give agents work in <component>". Pick 3 to 5 real tasks, have agents run the verify skill before they push, and review as usual. The team decides who reviews agent PRs and what it watches.
-4. **Give agents a way to drive the app (from 2026-12-beta, not scored):** for a component at Level 2 that is an app (a `start`, `dev`, `serve` or `preview` script, a start command or a web framework) with no Playwright, Cypress or WebdriverIO specs, verify skill, smoke script or terminal harness, "Give agents a way to drive <component>" follows "Give agents work in" it as a later step. A verify skill launches the app, checks it is ready, drives a real journey, keeps the evidence and cleans up, with a feature map of what a user can do. The step changes no level and closes once the drive-the-app signal finds a harness.
-5. **Set Level 3 targets:** merge rate, first-time CI pass rate and the most change requests you accept, always compared with other PRs in the same window.
-6. **Reach Level 4:** hold the targets for two consecutive windows while agent PR volume at least doubles.
+4. **Give agents a way to drive the app (informational, pure libraries exempt):** for a runnable `service`/`app` component at Level 2 with no Playwright, Cypress or WebdriverIO specs, verify skill with a concrete `Drive` section or feature map, smoke script or terminal harness, "Give agents a way to drive <component>" follows "Give agents work in" it as a later step. The step changes no level and closes once the archetype-aware drive-the-app signal finds a harness.
+5. **Reach Level 3:** record an owner (in `.agent-readiness/policy.json` or via `readiness roadmap owner`), seal with a `ci-attested` key or OIDC identity, pass scored held-out Q6 (`--held-out`, `>= 10` tasks), Path A external-API contract fidelity, API breaking-change diff checks, blast-radius controls, CI-at-`HEAD` parity, and 14-day agent PR revert rate `<= 5%`. (Under `2026-12-beta` and earlier, set team PR outcome targets instead.)
+6. **Reach Level 4:** anchor Level 3 across two contiguous 28-day `ci-attested` windows in `agent-readiness/history` with weekly `ci-attested` rechecks while agent PR volume at least doubles with Newcombe-Wilson control-group parity, review-capacity and revert guards, worktree/port isolation, and any optional sealed team targets.
 
 Fixes a scenario needs but the standard level doesn't, such as pinned toolchains for `repo_wide`, stay on the roadmap as later steps and never become top items.
 

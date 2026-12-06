@@ -1,4 +1,4 @@
-import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, baselineMove, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, changeMove, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, levelDefinition, levelText, list, markedLevel, nextMove, notAssessedLine, nowLevelText, pageNumbers, shortReason, signalsNote, stateWord, stepOf, unownedLine, waiverHint } from "./format.ts";
+import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, baselineMove, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, changeMove, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, levelDefinition, levelText, list, markedLevel, nextMove, notAssessedLine, nowLevelText, pageNumbers, shortReason, signalsNote, stateWord, stepOf, unownedLine, waiverHint } from "./format.ts";
 import type { Level, ReportJson } from "./types.ts";
 
 // report.html: the same sealed report.json as report.md, as one self-contained page. Inline CSS and
@@ -117,7 +117,7 @@ main>section{break-inside:auto}.step,.lvl,.move,.numbers,tr{break-inside:avoid}h
 function ladderText(r: ReportJson): string {
   const here = markedLevel(r);
   const stops = ([0, 1, 2, 3, 4] as Level[]).map((l) => {
-    const t = `${l} ${esc(r.scale[l].plain)}${isExperimental(l) ? " (experimental)" : ""}`;
+    const t = `${l} ${esc(r.scale[l].plain)}${isExperimental(l, r) ? " (experimental)" : ""}`;
     return l === here ? `<b>${t}</b>` : t;
   });
   return `<p class="ladder-text small">Level ladder: ${stops.join(" → ")}${here === null ? " (no level marked)" : ""}</p>`;
@@ -125,19 +125,20 @@ function ladderText(r: ReportJson): string {
 
 function ladderSvg(r: ReportJson, width = 900): string {
   const here = markedLevel(r);
+  const scored34 = levels3And4Scored(r);
   const h = 74;
   const pad = 48;
   const step = (width - pad * 2) / 4;
   const x = (l: number) => pad + l * step;
   const y = 22;
   const parts: string[] = [];
-  parts.push(`<line x1="${x(0)}" y1="${y}" x2="${x(2)}" y2="${y}" stroke="var(--mark)" stroke-width="2"/>`);
-  parts.push(`<line x1="${x(2)}" y1="${y}" x2="${x(4)}" y2="${y}" stroke="var(--mark)" stroke-width="2" stroke-dasharray="4 5"/>`);
+  parts.push(`<line x1="${x(0)}" y1="${y}" x2="${x(scored34 ? 4 : 2)}" y2="${y}" stroke="var(--mark)" stroke-width="2"/>`);
+  if (!scored34) parts.push(`<line x1="${x(2)}" y1="${y}" x2="${x(4)}" y2="${y}" stroke="var(--mark)" stroke-width="2" stroke-dasharray="4 5"/>`);
   if (here !== null && here > 0) parts.push(`<line x1="${x(0)}" y1="${y}" x2="${x(here)}" y2="${y}" stroke="var(--accent)" stroke-width="4"/>`);
   for (const s of r.scale) {
     const on = here !== null && s.level <= here;
     const cur = s.level === here;
-    const exp = isExperimental(s.level);
+    const exp = isExperimental(s.level, r);
     parts.push(`<g><title>${esc(`Level ${s.level}, ${s.name}${exp ? " (experimental)" : ""}: ${s.meaning}`)}</title><circle cx="${x(s.level)}" cy="${y}" r="${cur ? 12 : 8}" fill="${on ? "var(--accent)" : "var(--surface)"}" stroke="${on ? "var(--accent)" : "var(--mark)"}" stroke-width="2"${exp && !on ? ' stroke-dasharray="3 3"' : ""}/>`);
     parts.push(`<text x="${x(s.level)}" y="${y + 4}" text-anchor="middle" font-size="${cur ? 12 : 10}" font-weight="700" ${on ? 'style="fill:var(--on-accent)"' : 'class="m"'}>${s.level}</text></g>`);
     parts.push(`<text x="${x(s.level)}" y="${y + 32}" text-anchor="middle" font-size="12" ${cur ? 'font-weight="700"' : 'class="m"'}>${esc(s.name)}</text>`);
@@ -237,7 +238,8 @@ function summary(r: ReportJson): string {
   out.push(`<p class="headline">${esc(ex.headline)}</p>`);
   out.push(`<div class="ladder">${ladderSvg(r)}</div>`, ladderText(r));
   const def = levelDefinition(r);
-  out.push(`<p class="def">${def ? `${esc(def)} ` : "No level is marked: this audit couldn't give one. "}${esc(EXPERIMENTAL_NOTE)}${(markedLevel(r) ?? 0) >= 3 && r.details.levelRules.levels3and4 ? ` ${esc(r.details.levelRules.levels3and4)}.` : ""}</p>`);
+  const expNote = levels3And4Scored(r) ? "" : esc(EXPERIMENTAL_NOTE);
+  out.push(`<p class="def">${def ? `${esc(def)}${expNote ? " " : ""}` : `No level is marked: this audit couldn't give one.${expNote ? " " : ""}`}${expNote}${(markedLevel(r) ?? 0) >= 3 && r.details.levelRules.levels3and4 ? ` ${esc(r.details.levelRules.levels3and4)}.` : ""}</p>`);
   const move = nextMove(r);
   if (move) {
     out.push(`<div class="move" id="next-move"><p class="what">Next move${move.step !== null ? ` · step ${move.step}` : ""}${move.experimental ? ' <span class="exp">experimental</span>' : ""}</p><h3>${inline(move.title)}</h3><p>${inline(move.unlocks)}</p><dl class="facts"><dt>Effort and owner</dt><dd>${inline(move.effort)}</dd>${move.decision ? `<dt>Decision</dt><dd>${inline(move.decision)}.</dd>` : ""}</dl><p class="small" style="margin:var(--s-3) 0 0"><a href="#${anchor(move.itemId)}">How to do it, and the evidence</a></p></div>`);
@@ -298,7 +300,7 @@ function needle(r: ReportJson): string {
     const n = stepOf(r, a.itemId);
     const item = r.roadmap.items.find((x) => x.id === a.itemId);
     const order = a.startNow ? "can start now" : i === 0 ? "do first" : "then";
-    out.push(`<li class="step" id="${anchor(a.itemId)}"><div class="n"><b>Step ${n ?? a.rank}</b>${order}</div><div><h3>${inline(a.title)}${isExperimental(item?.level) ? '<span class="exp">experimental</span>' : ""}</h3>`);
+    out.push(`<li class="step" id="${anchor(a.itemId)}"><div class="n"><b>Step ${n ?? a.rank}</b>${order}</div><div><h3>${inline(a.title)}${isExperimental(item?.level, r) ? '<span class="exp">experimental</span>' : ""}</h3>`);
     // A narrated gap can say more than the title; when it is the title, only what it blocks is new.
     if (gap) out.push(`<div class="small muted">${gap.text === a.title.replace(/`/g, "") ? "" : `${esc(gap.text)}. `}${esc(gap.blocks)}.</div>`);
     out.push(`<p class="unlocks">${inline(a.movesTheNeedle)}</p><dl class="facts"><dt>Effort and owner</dt><dd>${inline(a.effortAndOwner)}</dd><dt>Why it matters</dt><dd>${inline(a.why)}</dd>`);
@@ -342,7 +344,7 @@ function roadmap(r: ReportJson): string {
       const state = here !== null && here >= L ? "reached" : (here ?? -1) + 1 === L ? "next" : "later";
       const needs = L === 1 ? r.details.levelRules.level1 : L === 2 ? r.details.levelRules.level2 : `Level ${L} means: ${s.meaning.charAt(0).toLowerCase()}${s.meaning.slice(1).replace(/\.$/, "")}`;
       const items = groupedSteps(r.roadmap.items.filter((i) => i.level === L));
-      out.push(`<div class="lvl ${state}"><div class="tag">${state}${isExperimental(L) ? '<br><span class="exp" style="margin:0">experimental</span>' : ""}</div><div><h3>Level ${L}, ${esc(s.plain)}</h3><div class="small muted">${esc(needs)}.${L >= 3 && r.details.levelRules.levels3and4 ? ` ${esc(r.details.levelRules.levels3and4)}.` : ""}</div>`);
+      out.push(`<div class="lvl ${state}"><div class="tag">${state}${isExperimental(L, r) ? '<br><span class="exp" style="margin:0">experimental</span>' : ""}</div><div><h3>Level ${L}, ${esc(s.plain)}</h3><div class="small muted">${esc(needs)}.${L >= 3 && r.details.levelRules.levels3and4 ? ` ${esc(r.details.levelRules.levels3and4)}.` : ""}</div>`);
       if (items.length) out.push(`<ul>${items.map((g) => `<li><strong>Step ${g.orders.length > 1 ? `${g.orders[0]} to ${g.orders[g.orders.length - 1]}` : g.orders[0]}${g.done ? ", done" : ""}:</strong> ${inline(g.title)} <span class="status">· unlocks ${inline(g.unlocks)} · ${esc(g.statusText)}</span></li>`).join("")}</ul>`);
       else if (state !== "reached") out.push(`<p class="small muted" style="margin:var(--s-1) 0 0">${state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached."}</p>`);
       out.push(`</div></div>`);
@@ -458,7 +460,7 @@ function details(r: ReportJson): string {
   } else out.push(`<p class="small muted">Not measured: give the audit read access to pull requests (the external-systems tier) and run <code>readiness outcomes</code>.</p>`);
   const ho = r.details.heldOut;
   if (ho) {
-    out.push(`<h3>Held-out check on recent changes (reported, not scored)</h3><p class="small">${esc(ho.note)}</p><ul class="small">${ho.components.map((c) => `<li><code>${esc(c.component)}</code>: ${esc(c.summary)}</li>`).join("")}</ul>`);
+    out.push(`<h3>${ho.scored ? "Held-out check on recent changes (Q6, scored for Level 3)" : "Held-out check on recent changes (reported, not scored)"}</h3><p class="small">${esc(ho.note)}</p><ul class="small">${ho.components.map((c) => `<li><code>${esc(c.component)}</code>: ${esc(c.summary)}</li>`).join("")}</ul>`);
     const rows = ho.components.flatMap((c) => c.tasks.map((t) => `<tr><td><code>${esc(c.component)}</code></td><td><code class="id">${esc(t.commit.slice(0, 7))}</code> ${esc(t.subject)}</td><td>${esc(t.date)}</td><td>${esc(t.text)}</td><td>${esc(t.withTestsText)}</td><td>${esc(t.heldBackText)}</td></tr>`));
     if (rows.length) out.push(`<table><thead><tr><th>Component</th><th>Change</th><th style="width:90px">Date</th><th>Result</th><th>Faults on its lines, with its tests</th><th>Held back</th></tr></thead><tbody>${rows.join("")}</tbody></table>`);
   }

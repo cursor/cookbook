@@ -157,11 +157,51 @@ function serviceCheckExplanation(input: ModelInput, compId: string, c: CondId): 
     const where = sc.outcome === "blocked" ? "not run" : isStatic ? STATIC_PLACE : environmentLine(input);
     return { ran: `${sc.checkId} (${outcomeWord})`, where };
   }
-  if (c === "service.emulated_deps" || c === "service.offline_stubs" || c === "service.boot_smoke" || c === "service.migrations_and_contracts") {
+  if (
+    c === "service.emulated_deps" ||
+    c === "service.offline_stubs" ||
+    c === "service.boot_smoke" ||
+    c === "service.migrations_and_contracts" ||
+    c === "api.external_fidelity" ||
+    c === "api.breaking_diff"
+  ) {
     const arch = audit.archetypes?.[compId]?.archetype ?? audit.profile?.components.find((x) => x.id === compId)?.archetype;
     if (arch === "library" || arch === "cli") {
       return { ran: `archetype classification (${arch})`, where: STATIC_PLACE };
     }
+  }
+  if (c === "held_out") {
+    const ho = audit.heldOut?.components.find((x) => x.component === compId);
+    if (ho) {
+      return {
+        ran: `held-out check (${ho.q6 ? ho.q6.verdict : ho.state})`,
+        where: ho.state === "blocked" ? "not run" : environmentLine(input),
+      };
+    }
+  }
+  return null;
+}
+
+function repoConditionExplanation(input: ModelInput, c: CondId): { ran: string; where: string } | null {
+  const { audit } = input;
+  if (c === "safety.blast_radius" && audit.blastRadius) {
+    return { ran: `safety.blast_radius (${audit.blastRadius.outcome})`, where: STATIC_PLACE };
+  }
+  if (c === "ci_at_head" && audit.ciAtHead) {
+    return {
+      ran: `CI-at-HEAD parity (${audit.ciAtHead.parity})`,
+      where: audit.ciAtHead.repoSlug ? `GitHub CI status for ${audit.ciAtHead.repoSlug}` : "GitHub CI status",
+    };
+  }
+  if (c === "revert_rate" && audit.outcomes) {
+    return {
+      ran: `${audit.outcomes.agent.revertKnown ?? 0} merged agent PRs checked for reverts`,
+      where: audit.outcomes.source === "gh" ? "read from GitHub pull requests through gh" : "read from a recorded PR file",
+    };
+  }
+  if (c === "isolation") {
+    const iso = audit.signals?.find((s) => s.id === "isolation");
+    if (iso) return { ran: "worktree and port isolation scan", where: STATIC_PLACE };
   }
   return null;
 }
@@ -181,7 +221,7 @@ function conditions(input: ModelInput): Explanation[] {
       if (repo && repoDone.has(c)) continue;
       if (repo) repoDone.add(c);
       const evs = evidenceFor(audit, d.evidence);
-      const scExplain = !evs.length && !repo ? serviceCheckExplanation(input, comp.id, c) : null;
+      const scExplain = !evs.length ? (repo ? repoConditionExplanation(input, c) : serviceCheckExplanation(input, comp.id, c)) : null;
       const offline = (c === "clean.test" || c === "clean.offline" || c === "faults") && evs.some((e) => e.where === "container" && e.result !== "not_run") ? ` ${OFFLINE_RULE}` : "";
       const canary = c === "commands" ? `${rubric.canary?.typecheck ? ` ${CANARY_RULE}` : ""}${rubric.canary?.lint ? ` ${LINT_CANARY_RULE}` : ""}` : "";
       out.push({

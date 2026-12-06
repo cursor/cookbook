@@ -1,6 +1,6 @@
 import type { Rubric } from "./rubric.ts";
 import type { Level, ReportJson } from "./types.ts";
-import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, notAssessedLine, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, unownedLine, waiverHint } from "./format.ts";
+import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, notAssessedLine, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, unownedLine, waiverHint } from "./format.ts";
 
 export { scaleLine } from "./format.ts";
 
@@ -105,7 +105,8 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   out.push("## 1. Where am I now", "", `**${ex.heading}.**${changeSummary(r) ? ` ${changeSummary(r)}.` : ""}`, "", `**${ex.headline}**`, "");
   const move = nextMove(r);
   out.push(move ? `> **Next move${move.step !== null ? `, step ${move.step}` : ""}:** ${move.title}${move.experimental ? " (experimental)" : ""}. ${move.unlocks} Effort and owner: ${move.effort}${move.decision ? ` Decision: ${move.decision}.` : ""}` : `> **Next move:** ${ex.ask}`, "");
-  out.push(ladderLine(r), "", `${levelDefinition(r) ?? "No level is marked: this audit couldn't give one."} ${EXPERIMENTAL_NOTE}${(markedLevel(r) ?? 0) >= 3 && r.details.levelRules.levels3and4 ? ` ${r.details.levelRules.levels3and4}.` : ""}`, "");
+  const expNote = levels3And4Scored(r) ? "" : ` ${EXPERIMENTAL_NOTE}`;
+  out.push(ladderLine(r), "", `${levelDefinition(r) ?? "No level is marked: this audit couldn't give one."}${expNote}${(markedLevel(r) ?? 0) >= 3 && r.details.levelRules.levels3and4 ? ` ${r.details.levelRules.levels3and4}.` : ""}`, "");
   if ((r.progress?.history.length ?? 0) > 2) out.push(trendLine(r), "");
   for (const n of pageNumbers(r)) out.push(`- **${n.label}:** ${n.value}. ${n.comparison}.`);
   out.push("");
@@ -152,7 +153,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   }
   r.actions.forEach((a, i) => {
     const item = r.roadmap.items.find((x) => x.id === a.itemId);
-    out.push(`### Step ${stepOf(r, a.itemId) ?? a.rank}: ${a.title} (${a.startNow ? "can start now" : i === 0 ? "do first" : "then"}${isExperimental(item?.level) ? ", experimental" : ""})`, "");
+    out.push(`### Step ${stepOf(r, a.itemId) ?? a.rank}: ${a.title} (${a.startNow ? "can start now" : i === 0 ? "do first" : "then"}${isExperimental(item?.level, r) ? ", experimental" : ""})`, "");
     out.push(`- **How it moves the needle:** ${a.movesTheNeedle}`, `- **Why it matters:** ${a.why}`, `- **Effort and owner:** ${a.effortAndOwner}`);
     if (a.risk) out.push(`- **Risk:** ${a.risk.level} — ${a.risk.rationale}`);
     if (a.decision) out.push(`- **Decision needed:** ${a.decision}.`);
@@ -189,7 +190,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     const s = r.scale[L];
     const state = here !== null && here >= L ? "reached" : (here ?? -1) + 1 === L ? "next" : "later";
     const needs = L === 1 ? r.details.levelRules.level1 : L === 2 ? r.details.levelRules.level2 : `Level ${L} means: ${s.meaning.charAt(0).toLowerCase()}${s.meaning.slice(1).replace(/\.$/, "")}`;
-    out.push(`### Level ${L}, ${s.plain} (${state}${isExperimental(L) ? ", experimental" : ""})`, "", `${needs}.${L >= 3 && r.details.levelRules.levels3and4 ? ` ${r.details.levelRules.levels3and4}.` : ""}`, "");
+    out.push(`### Level ${L}, ${s.plain} (${state}${isExperimental(L, r) ? ", experimental" : ""})`, "", `${needs}.${L >= 3 && r.details.levelRules.levels3and4 ? ` ${r.details.levelRules.levels3and4}.` : ""}`, "");
     const items = groupedSteps(r.roadmap.items.filter((i) => i.level === L));
     if (items.length) out.push(...items.map(step), "");
     else if (state !== "reached") out.push(state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached.", "");
@@ -269,7 +270,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   } else out.push("Not measured: outcomes need the external-systems tier and `readiness outcomes`.", "");
   const ho = r.details.heldOut;
   if (ho) {
-    out.push("### Held-out check on recent changes (reported, not scored)", "", ho.note, "");
+    out.push(ho.scored ? "### Held-out check on recent changes (Q6, scored for Level 3)" : "### Held-out check on recent changes (reported, not scored)", "", ho.note, "");
     for (const c of ho.components) out.push(`- **\`${c.component}\`:** ${c.summary}`);
     out.push("");
     const rows = ho.components.flatMap((c) => c.tasks.map((t) => `| \`${c.component}\` | \`${t.commit.slice(0, 7)}\` ${cell(t.subject)} | ${t.date} | ${cell(t.text)} | ${t.withTestsText} | ${t.heldBackText} |`));

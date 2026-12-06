@@ -380,6 +380,8 @@ export interface Mutant {
   exitCodes: number[];
   // mutate.ts faultId(): kept with the site details, so it is revealed only at the seal.
   faultId?: string;
+  slice?: "fixed" | "fresh";
+  stratum?: string;
 }
 
 export interface Asset {
@@ -552,7 +554,7 @@ export interface Audit {
   level4Outcomes?: Record<string, AuditLevel4OutcomeRecord>;
   // Anchored `agent-readiness/history` ledger state for Level 4 contiguous 28-day ci-attested windows.
   ledger?: AuditLedgerRecord;
-  sealed?: { at: string; digest: string; reportJsonDigest: string; reportMdDigest: string; reportHtmlDigest?: string; roadmapItemsDigest?: string; historyLineDigest?: string; keyed?: boolean; attestation?: "local" | "ci-attested"; method?: "unkeyed" | "hmac" | "oidc" };
+  sealed?: { at: string; digest: string; reportJsonDigest: string; reportMdDigest: string; reportHtmlDigest?: string; roadmapItemsDigest?: string; historyLineDigest?: string; keyed?: boolean; attestation?: "local" | "ci-attested"; method?: "unkeyed" | "hmac" | "oidc"; oidcIssuer?: string; oidcSubject?: string; oidcTokenDigest?: string };
 }
 
 export interface AuditArchetypeRecord {
@@ -759,6 +761,9 @@ export interface HistoryLine {
   seedPinned: boolean;
   // SA_READINESS_NOW set the audit's clock: an eval run, like a pinned seed.
   clockPinned?: boolean;
+  attestation?: "local" | "ci-attested";
+  parentAuditId?: string;
+  sealDigest?: string;
 }
 
 export interface RateValue {

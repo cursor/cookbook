@@ -1,5 +1,6 @@
 import { foreignLockfileOf } from "./languages/index.ts";
 import { componentLevel } from "./levels.ts";
+import type { CalibratedFaultEstimate } from "./mutate.ts";
 import { describeRate, rate, windowLabel } from "./outcomes.ts";
 import type { Rubric, RubricTemplate } from "./rubric.ts";
 import { provingPlace } from "./rubric.ts";
@@ -22,6 +23,8 @@ export interface RoadmapContext {
   outcomes: OutcomesSnapshot | null;
   // With no real results, fixes can't be planned; the decisions still stand.
   decisionsOnly?: boolean;
+  // Owner declared in committed .agent-readiness/policy.json (fallback when roadmap.owner is unset).
+  policyOwner?: string | null;
 }
 
 interface Candidate {
@@ -167,7 +170,9 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
     }
     if (goalNeedsFaults && s.faults.state === "not_met") {
       const mine = audit.mutants.filter((m) => m.component === c.id && (m.result === "caught" || m.result === "survived"));
-      const files = [...new Set(audit.mutants.filter((m) => m.component === c.id && m.result === "survived").map((m) => m.file))];
+      const est = latestEvidence(audit, (e) => e.condition === "faults" && e.component === c.id)?.estimate as CalibratedFaultEstimate | undefined;
+      const persistentFiles = (est?.persistentMissed ?? []).map((p) => p.file);
+      const files = [...new Set([...audit.mutants.filter((m) => m.component === c.id && m.result === "survived").map((m) => m.file), ...persistentFiles])].filter((f): f is string => Boolean(f));
       out.push({ id: `faults:${c.id}`, template: "faults", kind: "fix", component: c.id, fixes: [{ condition: "faults", component: c.id }], vars: { component: c.id, planted: mine.length, caught: mine.filter((m) => m.result === "caught").length, files: files.join(", ") || c.path }, evidence: s.faults.evidence });
     }
     if (goalNeedsFaults && s.faults.state === "unknown" && s["clean.test"].state === "not_met") {
@@ -334,9 +339,10 @@ export interface RoadmapResult {
 export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): RoadmapResult {
   const { rubric, audit } = ctx;
   const date = audit.createdAt.slice(0, 10);
+  const effectiveOwner = prev?.owner ?? ctx.policyOwner ?? null;
   const roadmap: Roadmap = prev
-    ? { ...prev, items: prev.items.map((i) => ({ ...i })), updatedBy: audit.id, updatedAt: nowIso() }
-    : { schema: "agent-readiness/roadmap@1", owner: null, targets: null, items: [], updatedBy: audit.id, updatedAt: nowIso() };
+    ? { ...prev, owner: effectiveOwner, items: prev.items.map((i) => ({ ...i })), updatedBy: audit.id, updatedAt: nowIso() }
+    : { schema: "agent-readiness/roadmap@1", owner: effectiveOwner, targets: null, items: [], updatedBy: audit.id, updatedAt: nowIso() };
   const real = stateMaps(ctx);
   const provenLevels = standardLevels(rubric, real);
   const { maps, unproven } = planningMaps(rubric, real);

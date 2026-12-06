@@ -1105,9 +1105,13 @@ function faultsText(t: FaultTally | null): string {
 export function heldOutReport(record: HeldOutRecord, rubric: Rubric): HeldOutReport {
   const confidence = rubric.mutation.estimate?.strongConfidence ?? 0.975;
   const pct = (x: number) => `${Math.round(x * 100)}%`;
+  const minTasks = rubric.level3.heldOut?.minTasks ?? HELD_OUT_SCORED.minTasks;
+  const note = record.scored
+    ? `Scored Q6 (Level 3): evaluates recent first-parent production changes on the audited branch from ${record.window.from} to ${record.window.to} across at least ${minTasks} tasks, 5 clean HEAD runs, non-qualifier sampling, and change-level cluster bootstrap bounds over full-suite and held-back faults.`
+    : `Reported only: this section decides no level, and Levels 3 and 4 still come from agent PR outcomes. It looks at first-parent changes on the audited branch from ${record.window.from} to ${record.window.to}. A change is a task when its own tests fail on an assertion with its source reverted at the audited commit and pass twice there. Faults are then planted on the lines each task added, once with its tests and once with them held back: the tests an agent changing that code would inherit.`;
   return {
     ...record,
-    note: `Reported only: this section decides no level, and Levels 3 and 4 still come from agent PR outcomes. It looks at first-parent changes on the audited branch from ${record.window.from} to ${record.window.to}. A change is a task when its own tests fail on an assertion with its source reverted at the audited commit and pass twice there. Faults are then planted on the lines each task added, once with its tests and once with them held back: the tests an agent changing that code would inherit.`,
+    note,
     components: record.components.map((c) => {
       const decided = c.withTests.caught + c.withTests.survived;
       const held = c.heldBack.caught + c.heldBack.survived;

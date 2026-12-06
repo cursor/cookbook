@@ -353,8 +353,10 @@ describe("S10: proof on a cloud VM says what it proves, and a missing signal sho
     assert.equal(unclearMachineNote(probe({ SA_READINESS_VM_DETECT: "off" })), null);
   });
 
-  test("SKILL.md rule 2 names the injected secrets in the consent question", () => {
-    assert.match(readFileSync(join(SKILL_ROOT, "SKILL.md"), "utf8"), /A disposable machine the audit detects is still this machine: ask the same way, and say the commands can also read the secrets injected into it\./);
+  test("SKILL.md rule 2 distinguishes auto-detected trusted disposable VMs from host-mode consent", () => {
+    const skill = readFileSync(join(SKILL_ROOT, "SKILL.md"), "utf8");
+    assert.match(skill, /Auto-detected trusted disposable VMs .* run scrubbed clean-replay checks automatically/);
+    assert.match(skill, /readiness allow-host --note/);
   });
 });
 
@@ -474,10 +476,10 @@ describe("S14: smaller security and hygiene points", () => {
     assert.doesNotMatch(t.install, /dot\.net\/v1/);
   });
 
-  test("README says the install can reach the metadata address and what host mode stops", () => {
+  test("README documents cloud metadata IP blocking and zero-orphan service teardown", () => {
     const readme = readFileSync(join(SKILL_ROOT, "..", "..", "README.md"), "utf8");
-    assert.match(readme, /instance metadata address \(169\.254\.169\.254\)/);
-    assert.match(readme, /a service the repo's start step leaves running in the background is stopped when the replay ends/);
+    assert.match(readme, /block cloud instance metadata endpoints \(`169\.254\.169\.254` and `fd00:ec2::254`\)/);
+    assert.match(readme, /tracked and torn down with zero-orphan verification when the replay ends/);
   });
 });
 

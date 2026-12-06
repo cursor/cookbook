@@ -44,7 +44,9 @@ import {
 import type { RubyRuntimeProbe } from "./languages/ruby.ts";
 export { RUBY_CONTAINER_DEFERRED };
 import { ciCommands } from "./plan/ci.ts";
-import { LINT_CANARIES, TYPE_CANARIES, applySite, atLook, carriedCap, chooseSites, estimateRule, faultEstimate, faultId, faultsVerdict, keepPlanting, killRateOf, lintCanarySite, runLintCanary, runTypeCanary, scopedCommand, testsReaching, typeCanarySite, typeCanarySites, withCanary, withControlComment } from "./mutate.ts";
+import { rubricQ6Thresholds } from "./levels.ts";
+import { LINT_CANARIES, TYPE_CANARIES, allSites, applySite, atLook, calibratedFaultEstimate, carriedCap, chooseSites, chooseSitesWithFreshSlice, estimateRule, faultEstimate, faultId, faultsVerdict, freshFaultSalt, keepPlanting, killRateOf, lintCanarySite, missedSitesFromMutants, reconcilePersistentMissedSites, runLintCanary, runTypeCanary, scopedCommand, sourceFileReach, sourceFiles, summarizeSaltSlices, targetFiles, testsReaching, typeCanarySite, typeCanarySites, withCanary, withControlComment } from "./mutate.ts";
+import type { CalibratedFaultEstimate, MissedFaultSite, Site } from "./mutate.ts";
 import { typecheckProbe } from "./languages/probes.ts";
 import { Progress, budgetSummary } from "./progress.ts";
 import { redact, tail } from "./redact.ts";
@@ -59,7 +61,7 @@ import { commandsFor } from "./score.ts";
 import { BUDGET_OUT, CUT_OFF, completedReplayComponents, componentContract, componentInstructions, componentsContract, needsRepoWideExecutor, needsRepoWideExecutorFor } from "./scope.ts";
 import { guideFolders, makeRecipe, ownPackageNames } from "./static.ts";
 import { SUPPORTED_DOC, notSupportedReason } from "./support.ts";
-import { HELD_OUT_NETWORK, heldOutBudget, heldOutCheck } from "./heldout.ts";
+import { HELD_OUT_NETWORK, heldOutBudget, heldOutCheck, scoredHeldOutBudget, scoredHeldOutCheck } from "./heldout.ts";
 import type { HeldOutInput } from "./heldout.ts";
 import { loadSealedAudit, readHistory } from "./history.ts";
 import { cleanTempPrefix, paths, plantSeed, refreshTree } from "./workspace.ts";
@@ -1177,7 +1179,9 @@ function priorFaults(repo: string, componentId: string, cap: number): { carried:
     }
   }
   const last = audits.get(ids.at(-1) ?? "");
-  const carried = last ? [...new Set(missedIn(last).map(idOf))].slice(0, cap) : [];
+  const lastFaultEv = last ? [...(last.evidence ?? [])].reverse().find((e) => e.condition === "faults" && e.component === componentId) : undefined;
+  const lastPersistent = (lastFaultEv?.estimate as CalibratedFaultEstimate | undefined)?.persistentMissed?.map((p) => p.faultId) ?? [];
+  const carried = last ? [...new Set([...missedIn(last).map(idOf), ...lastPersistent])].slice(0, cap) : [];
   const missed = [...new Set([...audits.values()].flatMap((a) => missedIn(a).map(idOf)))].filter((id) => !carried.includes(id));
   return { carried, missed };
 }
@@ -1206,7 +1210,31 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   const earlier = identity === "fault" ? priorFaults(repo, comp.id, rule ? carriedCap(rule) : rubric.mutation.perComponent) : { carried: [], missed: [] };
   const prior = earlier.carried;
   const count = (rule ? rule.maxPlanted : rubric.mutation.perComponent) + (rule ? prior.length : 0);
-  const sites = chooseSites(repo, tree, comp, plantSeed(audit, { tree, createdAt: audit.createdAt }), count, audit.repo.commit, { identity, prior, exclude: earlier.missed });
+  const seed = plantSeed(audit, { tree, createdAt: audit.createdAt });
+  const stratify = Boolean(rubric.mutation.stratifiedSampling);
+  const freshFraction = rubric.mutation.freshSaltFraction;
+  let sites: Site[];
+  let usedFreshSalt: string | undefined;
+  if (typeof freshFraction === "number" && freshFraction > 0) {
+    const freshSalt = audit.seed.pinned ? sha256(`${seed}:fresh-salt`).slice(0, 32) : freshFaultSalt();
+    const picked = chooseSitesWithFreshSlice(repo, tree, comp, seed, count, audit.repo.commit, {
+      identity,
+      prior,
+      exclude: earlier.missed,
+      freshSalt,
+      freshFraction,
+      stratify,
+    });
+    sites = picked.sites;
+    usedFreshSalt = picked.freshSalt;
+  } else {
+    sites = chooseSites(repo, tree, comp, seed, count, audit.repo.commit, {
+      identity,
+      prior,
+      exclude: earlier.missed,
+      stratify,
+    });
+  }
   if (sites.length === 0) {
     addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp.id, strength: ex.strength, where: ex.where, result: "not_run", summary: "no places to plant a fault were found in files the tests import" });
     return;
@@ -1260,7 +1288,18 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
       }
     }
     const id = `mut-${comp.id}-${n++}`;
-    const record = { id, component: comp.id, file: site.file, line: site.line, operator: site.operator, before: redact(site.before), after: redact(site.after), faultId: faultId(site) };
+    const record = {
+      id,
+      component: comp.id,
+      file: site.file,
+      line: site.line,
+      operator: site.operator,
+      before: redact(site.before),
+      after: redact(site.after),
+      faultId: faultId(site),
+      ...(site.slice ? { slice: site.slice } : {}),
+      ...(site.stratum ? { stratum: site.stratum } : {}),
+    };
     if (stalls >= 2) {
       stalledOut++;
       mutants.push({ ...record, result: "not_run", exitCodes: [] });
@@ -1331,9 +1370,31 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   const missedNote = missed.length ? `; missed ${missed.length}${MISSED_AFTER_SEAL}` : "";
   let result: Evidence["result"];
   let summary: string;
-  let est: ReturnType<typeof faultEstimate> | null = null;
+  let est: CalibratedFaultEstimate | null = null;
   if (rule) {
-    est = estimate();
+    const carried = decided().filter(isCarried);
+    const nonCarried = mutants.filter((m) => !isCarried(m));
+    const freshSaltSlice =
+      typeof freshFraction === "number" && freshFraction > 0
+        ? summarizeSaltSlices(nonCarried, usedFreshSalt, freshFraction)
+        : undefined;
+    const rawReach = rubric.mutation.recordReach
+      ? sourceFileReach(sourceFiles(tree, comp), mutants, targetFiles(tree, comp))
+      : undefined;
+    // Never leak surviving mutant file paths into pre-seal draft audit.json;
+    // revealMutants() restores full file lists and reconciles persistentMissed at seal() time.
+    const draftReach = rawReach ? { ...rawReach, reachedFiles: [], unreachedPlantedFiles: [] } : undefined;
+    est = calibratedFaultEstimate({
+      caught: newDecided().filter((m) => m.result === "caught").length,
+      decided: newDecided().length,
+      rule,
+      minForPass: rubric.mutation.minForPass,
+      planted: mutants.filter((m) => m.result !== "not_run" && !isCarried(m)).length,
+      carried: carried.length,
+      carriedCaught: carried.filter((m) => m.result === "caught").length,
+      ...(freshSaltSlice ? { freshSalt: freshSaltSlice } : {}),
+      ...(draftReach ? { reach: draftReach } : {}),
+    });
     const cutNote = (cut ? "; the time budget ran out before the estimate was decided" : "") + (stalledOut ? "; planting stopped after two runs with planted faults timed out" : "") + memoryNote(memoryStops);
     const scopedNote = [...scopes.values()].some(Boolean) ? "; each ran only the tests that import its file" : "";
     const share = `caught ${est.caught} of ${est.decided} ${est.carried ? "new " : ""}planted faults (${pct(est.rate)})`;
@@ -1569,16 +1630,60 @@ function saveMutantDetails(tree: string, mutants: Mutant[]): void {
   writeJson(f, [...prior, ...mutants]);
 }
 
-// At the seal, after every result is final: put each fault's site back and name the missed ones.
-export function revealMutants(audit: Audit, tree: string): void {
+// At the seal, after every result is final: put each fault's site back, name the missed ones,
+// restore full source-file reach paths, and reconcile persistent missed sites against prior audits.
+export function revealMutants(audit: Audit, tree: string, repo?: string): void {
   const f = mutantsFile(tree);
-  if (!exists(f)) return;
-  const details = new Map(readJson<Mutant[]>(f).map((m) => [m.id, m]));
-  audit.mutants = audit.mutants.map((m) => ({ ...details.get(m.id), ...m }));
-  for (const e of audit.evidence) {
-    if (!e.missedFaults?.length || !e.summary.endsWith(MISSED_AFTER_SEAL)) continue;
-    const where = e.missedFaults.map((id) => details.get(id)).filter((m): m is Mutant => Boolean(m)).map((m) => `${m.operator} at ${m.file}:${m.line}`);
-    if (where.length) e.summary = e.summary.replace(/; missed \d+ \(the sealed report says where\)$/, `; missed: ${where.join(", ")}`);
+  if (exists(f)) {
+    const details = new Map(readJson<Mutant[]>(f).map((m) => [m.id, m]));
+    audit.mutants = audit.mutants.map((m) => ({ ...details.get(m.id), ...m }));
+    for (const e of audit.evidence) {
+      if (!e.missedFaults?.length || !e.summary.endsWith(MISSED_AFTER_SEAL)) continue;
+      const where = e.missedFaults.map((id) => details.get(id)).filter((m): m is Mutant => Boolean(m)).map((m) => `${m.operator} at ${m.file}:${m.line}`);
+      if (where.length) e.summary = e.summary.replace(/; missed \d+ \(the sealed report says where\)$/, `; missed: ${where.join(", ")}`);
+    }
+  }
+  const rubric = loadRubric(audit.rubric);
+  if (!rubric.mutation.recordReach && !rubric.mutation.persistMissedSites) return;
+  let prevAudit: Audit | null = null;
+  if (repo && rubric.mutation.persistMissedSites) {
+    const p = paths(repo);
+    const prevId = [...readHistory(p)].reverse().find((h) => h.kind === "audit" && h.id !== audit.id)?.id;
+    if (prevId) {
+      try {
+        prevAudit = loadSealedAudit(p, prevId).audit;
+      } catch {
+        prevAudit = null;
+      }
+    }
+  }
+  for (const comp of audit.profile?.components ?? []) {
+    if (!comp.assessed) continue;
+    const faultEv = [...audit.evidence].reverse().find((e) => e.condition === "faults" && e.component === comp.id);
+    if (!faultEv?.estimate) continue;
+    const est = faultEv.estimate as CalibratedFaultEstimate;
+    const compMutants = audit.mutants.filter((m) => m.component === comp.id);
+    const compSrc = exists(tree) ? sourceFiles(tree, comp) : [];
+    if (rubric.mutation.recordReach && (compMutants.length > 0 || compSrc.length > 0)) {
+      est.reach = sourceFileReach(compSrc, compMutants, exists(tree) ? targetFiles(tree, comp) : undefined);
+    }
+    if (rubric.mutation.persistMissedSites) {
+      let priorPersistent: MissedFaultSite[] = [];
+          if (prevAudit) {
+            const prevFaultEv = [...(prevAudit.evidence ?? [])].reverse().find((e) => e.condition === "faults" && e.component === comp.id);
+        const prevEst = prevFaultEv?.estimate as CalibratedFaultEstimate | undefined;
+        priorPersistent = prevEst?.persistentMissed ?? missedSitesFromMutants(prevAudit.mutants.filter((m) => m.component === comp.id), prevAudit.id);
+      }
+      const currentSites = exists(tree) && compSrc.length > 0 ? allSites(tree, compSrc, comp.language) : undefined;
+      const reconciled = reconcilePersistentMissedSites({
+        prior: priorPersistent,
+        currentMutants: compMutants,
+        currentSites,
+        auditId: audit.id,
+      });
+      if (reconciled.persistent.length > 0) est.persistentMissed = reconciled.persistent;
+      else delete est.persistentMissed;
+    }
   }
 }
 
@@ -2492,8 +2597,10 @@ async function prepareServiceEmulation(
 
 async function runServiceChecks(
   audit: Audit,
+  repo: string,
   tree: string,
   profile: Profile,
+  rubric: Rubric,
   exs: Executors,
   results: PhaseResult[],
   prepared: Map<string, PreparedServiceComponent>,
@@ -2706,8 +2813,16 @@ async function runServiceChecks(
     });
     records.push(mig);
 
+    if (rubric.level3.rule === "scored-0.3") {
+      records.push(checkExternalApiFidelity({ classification, policy, tree, files: treeFiles }));
+      records.push(checkApiBreakingDiff({ classification, repo, tree, files: treeFiles, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }));
+    }
+
     audit.serviceChecks ??= {};
-    audit.serviceChecks[compId] = records.map(toServiceCheckRecord);
+    const merged = new Map<AuditServiceCheckRecord["checkId"], AuditServiceCheckRecord>();
+    for (const existing of audit.serviceChecks[compId] ?? []) merged.set(existing.checkId, existing);
+    for (const r of records) merged.set(r.checkId, toServiceCheckRecord(r));
+    audit.serviceChecks[compId] = [...merged.values()];
     for (const r of records) {
       log(`  ${r.checkId.padEnd(32)} ${compId.padEnd(12)} ${r.outcome} (${r.summary})`);
     }
@@ -2827,7 +2942,7 @@ async function replayIn(
       }
     }
     if (preparedServices.size > 0) {
-      await runServiceChecks(audit, tree, profile, exs, results, preparedServices, budget, treeFiles, opts.log);
+      await runServiceChecks(audit, repo, tree, profile, rubric, exs, results, preparedServices, budget, treeFiles, opts.log);
     }
     if (opts.mutants) {
       for (const comp of components) {
@@ -2941,7 +3056,33 @@ async function replayIn(
     }
     if (opts.heldOut) {
       const inputs = [...components].map((comp) => heldOutInput(audit, exs, results, comp));
-      const record = await heldOutCheck({ repo, tree, commit: audit.repo.commit, seed: plantSeed(audit, { tree, createdAt: audit.createdAt }), rubric, since: addDays(today(), -rubric.components.historyDays), budget: heldOutBudget(), write: writeStamped, log: opts.log }, inputs);
+      const baseRun = {
+        repo,
+        tree,
+        commit: audit.repo.commit,
+        seed: plantSeed(audit, { tree, createdAt: audit.createdAt }),
+        rubric,
+        since: addDays(today(), -rubric.components.historyDays),
+        write: writeStamped,
+        log: opts.log,
+      };
+      const record =
+        rubric.level3.rule === "scored-0.3"
+          ? await scoredHeldOutCheck(
+              { ...baseRun, budget: scoredHeldOutBudget() },
+              inputs,
+              {
+                thresholds: rubricQ6Thresholds(rubric),
+                ...(rubric.level3.heldOut
+                  ? {
+                      headRuns: rubric.level3.heldOut.headRuns,
+                      nonQualifierSampleSize: rubric.level3.heldOut.nonQualifierSampleSize,
+                      nonQualifierFaultsPerChange: rubric.level3.heldOut.nonQualifierFaultsPerChange,
+                    }
+                  : {}),
+              },
+            )
+          : await heldOutCheck({ ...baseRun, budget: heldOutBudget() }, inputs);
       const ran = new Set(record.components.map((c) => c.component));
       audit.heldOut = { ...record, components: [...(audit.heldOut?.components ?? []).filter((c) => !ran.has(c.component)), ...record.components] };
       for (const comp of components) {

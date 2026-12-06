@@ -10,8 +10,11 @@ import type { NamedValue } from "./history.ts";
 import type { LevelResult, OutcomeReason } from "./levels.ts";
 import { activeComponents, capAt, componentLevel, level3Run, outcomeLevel, partialCoverage, previousAtLevel3, recheckStates, repoLevel, scenariosFor, statesOf } from "./levels.ts";
 import { emptyStats } from "./outcomes.ts";
+import { loadPolicy, loadPolicyFromHead } from "./policy.ts";
 import { budgetFloors, checkExecutors, groundContext, makeExecutors, newBudget, phaseRow, reapOrphans, registryValuesOf, revealMutants, runContracts, workspacePackages } from "./replay.ts";
 import type { Executors, PhaseResult } from "./replay.ts";
+import { HISTORY_BRANCH_NAME, evaluateLevel4Ledger, readHistoryLedger, weeklyRecheckStatus } from "./session.ts";
+import type { LedgerEntry } from "./session.ts";
 import type { ModelInput, NarrationChoices } from "./model.ts";
 import { buildReport, narrationChoices, slotErrors } from "./model.ts";
 import { renderMarkdown } from "./render.ts";
@@ -55,6 +58,8 @@ export interface SealInfo {
 
 export type AttestedSeal = NonNullable<Audit["sealed"]> & {
   attestation?: SealAttestation;
+  method?: SealMethod;
+  // Legacy alias accepted on read for audits sealed prior to schema alignment.
   attestationMethod?: SealMethod;
   oidcIssuer?: string;
   oidcSubject?: string;
@@ -63,6 +68,8 @@ export type AttestedSeal = NonNullable<Audit["sealed"]> & {
 
 export type AttestedHistoryLine = HistoryLine & {
   attestation?: SealAttestation;
+  parentAuditId?: string;
+  sealDigest?: string;
 };
 
 // An unkeyed digest only shows the audit wasn't edited by accident: anyone with the scripts can
@@ -105,6 +112,14 @@ export function sealAttestationOf(sealed: Audit["sealed"] | AttestedSeal | undef
   if (!s) return "local";
   if (s.attestation === "ci-attested" || s.attestation === "local") return s.attestation;
   return s.keyed === true ? "ci-attested" : "local";
+}
+
+export function sealMethodOf(sealed: Audit["sealed"] | AttestedSeal | undefined): SealMethod {
+  const s = sealed as AttestedSeal | undefined;
+  if (!s) return "unkeyed";
+  if (s.method === "hmac" || s.method === "oidc" || s.method === "unkeyed") return s.method;
+  if (s.attestationMethod === "hmac" || s.attestationMethod === "oidc" || s.attestationMethod === "unkeyed") return s.attestationMethod;
+  return s.keyed === true ? "hmac" : "unkeyed";
 }
 
 export function isCiAttested(sealed: Audit["sealed"] | AttestedSeal | undefined): boolean {
@@ -217,17 +232,88 @@ export function supportDocIn(repo: string): string | null {
   return rel.startsWith("..") || isAbsolute(rel) ? null : rel.split(sep).join("/");
 }
 
-export function buildSealedReport(audit: Audit, rubric: Rubric, history: HistoryLine[], prevRoadmap: Roadmap | null, repo: string, storedAt: string, previousReport: ReportJson | null = null): SealedReport {
+// Populates audit.ledger from the agent-readiness/history ledger (and local history.jsonl) using
+// readHistoryLedger, evaluateLevel4Ledger, and weeklyRecheckStatus. When trustedAuditIds is given,
+// unverified audit lines are excluded so forged history entries never anchor Level 4.
+export function populateAuditLedger(
+  repo: string,
+  audit: Audit,
+  rubric: Rubric,
+  trustedAuditIds?: ReadonlySet<string>,
+): NonNullable<Audit["ledger"]> {
+  const rawLedger = readHistoryLedger(repo);
+  const entries = trustedAuditIds
+    ? rawLedger.entries.filter((e) => e.kind !== "audit" || trustedAuditIds.has(e.id))
+    : rawLedger.entries;
+  const maxIntervalDays = rubric.level4.weeklyRecheckDays ?? 7;
+  const requireCiAttested = rubric.level4.requireCiAttested !== false;
+  const requireProduction = !audit.seed.pinned && !audit.clockPinned && audit.outcomes?.source !== "file";
+  const weeklyRecheck = weeklyRecheckStatus(entries, {
+    asOf: today(),
+    maxIntervalDays,
+    requireCiAttested,
+  });
+
+  const comps = audit.profile?.components.filter((c) => c.assessed) ?? [];
+  const evalEntries: LedgerEntry[] = [...entries];
+  if (audit.outcomes && !entries.some((e) => e.id === audit.id)) {
+    const currentAttestation = audit.sealed ? sealAttestationOf(audit.sealed) : sealInfo().attestation;
+    const provisionalLevels: Record<string, number> = {};
+    for (const c of comps) provisionalLevels[c.id] = 3;
+    evalEntries.push({
+      id: audit.id,
+      kind: "audit",
+      date: today(),
+      commit: audit.repo.commit,
+      rubric: audit.rubric,
+      scriptsDigest: audit.skill.scriptsDigest,
+      result: "sealed",
+      levels: provisionalLevels,
+      repoLevel: 3,
+      seedPinned: audit.seed.pinned,
+      ...(audit.clockPinned ? { clockPinned: true } : {}),
+      attestation: currentAttestation,
+      outcomes: {
+        window: `${audit.outcomes.window.from} to ${audit.outcomes.window.to}`,
+        source: audit.outcomes.source,
+        agent: { opened: audit.outcomes.agent.opened, merged: audit.outcomes.agent.merged },
+        control: { opened: audit.outcomes.control.opened, merged: audit.outcomes.control.merged },
+      },
+    });
+  }
+
+  const byComponent: Record<string, ReturnType<typeof evaluateLevel4Ledger>> = {};
+  const targetIds = comps.length > 0 ? comps.map((c) => c.id) : ["*"];
+  for (const id of targetIds) {
+    byComponent[id] = evaluateLevel4Ledger(evalEntries, id, {
+      windowDays: rubric.level4.windowDays ?? 28,
+      requiredWindows: rubric.level4.consecutiveWindows,
+      maxRecheckIntervalDays: maxIntervalDays,
+      requireCiAttested,
+      requireProduction,
+    });
+  }
+
+  return {
+    branch: rawLedger.branch || HISTORY_BRANCH_NAME,
+    byComponent,
+    weeklyRecheck,
+  };
+}
+
+export function buildSealedReport(audit: Audit, rubric: Rubric, history: HistoryLine[], prevRoadmap: Roadmap | null, repo: string, storedAt: string, previousReport: ReportJson | null = null, policyOwner: string | null = null): SealedReport {
   if (!audit.profile) fail("Run `readiness scan` before sealing.");
   refreshAssetStatus(audit.assets, audit.instructions);
-  const c = compute(audit, rubric, history, prevRoadmap?.targets ?? null, prevRoadmap?.owner ?? null);
+  const resolvedPolicyOwner = policyOwner ?? loadPolicyFromHead(repo, audit.profile, audit.repo.commit)?.policy?.owner ?? null;
+  const effectiveOwner = prevRoadmap?.owner ?? resolvedPolicyOwner;
+  const c = compute(audit, rubric, history, prevRoadmap?.targets ?? null, effectiveOwner);
   const noResults = noRealResults(audit, c.states);
   // With no real results there is nothing to plan fixes from; only the decisions stay open.
-  const rm = updateRoadmap(prevRoadmap, { audit, rubric, components: audit.profile.components, states: c.states, active: c.active, outcomes: audit.outcomes, decisionsOnly: Boolean(noResults) });
+  const rm = updateRoadmap(prevRoadmap, { audit, rubric, components: audit.profile.components, states: c.states, active: c.active, outcomes: audit.outcomes, decisionsOnly: Boolean(noResults), policyOwner: resolvedPolicyOwner });
   const prevAuditLine = [...history].reverse().find((h) => h.kind === "audit");
   let weak: string | null = null;
   let previousOutcomes: { window: string; agent: OutcomeStats } | null = null;
-  if (prevAuditLine) weak = weakeningText(weakening(repo, prevAuditLine.commit, audit.repo.commit, assessedLanguages(audit)));
+  if (prevAuditLine) weak = weakeningText(weakening(repo, prevAuditLine.commit, audit.repo.commit, assessedLanguages(audit), { loadPolicyAllowlist: true }));
   const prevWithOutcomes = [...history].reverse().find((h) => h.kind === "audit" && h.outcomes);
   if (prevWithOutcomes?.outcomes && audit.outcomes) {
     const [from, to] = prevWithOutcomes.outcomes.window.split(" to ");
@@ -345,7 +431,7 @@ export function trustedHistory(p: Paths, history: HistoryLine[], log: (s: string
       // The same rule as verify-seal: with a key, only keyed seals that verify with it (or OIDC
       // ci-attested seals whose digest matches). Without a key, an unkeyed local seal must match
       // unless requireCiAttested is set.
-      const oidcOk = Boolean(s && s.attestation === "ci-attested" && s.attestationMethod === "oidc" && Boolean(s.oidcIssuer) && Boolean(s.oidcSubject) && auditDigest(audit, null) === s.digest);
+      const oidcOk = Boolean(s && s.attestation === "ci-attested" && sealMethodOf(s) === "oidc" && Boolean(s.oidcIssuer) && Boolean(s.oidcSubject) && auditDigest(audit, null) === s.digest);
       const hmacOk = Boolean(s && s.keyed === true && (key ? auditDigest(audit, key) === s.digest : true));
       const localOk = Boolean(s && !s.keyed && s.attestation !== "ci-attested" && !key && !opts.requireCiAttested && auditDigest(audit, null) === s.digest);
       const sealOk = hmacOk || oidcOk || localOk;
@@ -388,7 +474,7 @@ export function seal(audit: Audit, local: LocalInfo, p: Paths, log: (s: string) 
   if (!audit.profile) fail("Run `readiness scan` before sealing.");
   const rubric = loadRubric(audit.rubric);
   if (audit.skill.scriptsDigest !== skillDigest()) fail("The skill's scripts changed since this audit started. Start a new audit with `readiness init --force`.");
-  revealMutants(audit, local.tree);
+  revealMutants(audit, local.tree, p.repo);
   const workingCopy = join(p.repo, WAIVER_FILE);
   const waivers = loadWaivers(local.tree, rubric, today(), exists(workingCopy) ? readText(workingCopy) : null);
   if (waivers) {
@@ -402,6 +488,13 @@ export function seal(audit: Audit, local: LocalInfo, p: Paths, log: (s: string) 
   if (process.env.SA_READINESS_NOW) audit.clockPinned = true;
   const storedAt = join(p.history, "audits", audit.id).replace(p.repo + "/", "");
   const history = trustedHistory(p, readHistory(p), log);
+  if (rubric.level4.rule === "statistical-ledger") {
+    const trustedAuditIds = new Set(history.filter((h) => h.kind === "audit").map((h) => h.id));
+    const ledger = populateAuditLedger(p.repo, audit, rubric, trustedAuditIds);
+    const hasLedgerData = Object.values(ledger.byComponent ?? {}).some((a) => a.windows.length > 0) || ledger.weeklyRecheck?.lastAuditId !== null;
+    if (!audit.ledger || hasLedgerData) audit.ledger = ledger;
+  }
+  const policyOwner = loadPolicy(local.tree, audit.profile)?.policy?.owner ?? null;
   const named = namedValues(audit);
   // The repo's own text, such as a token in an example command, is masked rather than refused, so
   // the report, the seal and the stored audit all read the masked copy.
@@ -410,12 +503,12 @@ export function seal(audit: Audit, local: LocalInfo, p: Paths, log: (s: string) 
     Object.assign(audit, own.value);
     audit.masked = own.masked;
   }
-  let built = buildSealedReport(audit, rubric, history, readRoadmap(p), p.repo, storedAt, previousSealedReport(p, history));
+  let built = buildSealedReport(audit, rubric, history, readRoadmap(p), p.repo, storedAt, previousSealedReport(p, history), policyOwner);
   // Text the report adds beyond the audit's own, masked the same way, and listed with the rest.
   const extra = maskSecrets("the report", built.report, named).masked;
   if (extra.length) {
     audit.masked = [...(audit.masked ?? []), ...extra];
-    built = buildSealedReport(audit, rubric, history, readRoadmap(p), p.repo, storedAt, previousSealedReport(p, history));
+    built = buildSealedReport(audit, rubric, history, readRoadmap(p), p.repo, storedAt, previousSealedReport(p, history), policyOwner);
   }
   const report = maskSecrets("the report", built.report, named).value;
   const roadmap = maskSecrets("roadmap.json", built.roadmap, named).value;
@@ -447,7 +540,7 @@ export function seal(audit: Audit, local: LocalInfo, p: Paths, log: (s: string) 
     historyLineDigest: sha256(stableStringify(line)),
     keyed: info.keyed,
     attestation: info.attestation,
-    attestationMethod: info.method,
+    method: info.method,
     ...(info.oidc ? { oidcIssuer: info.oidc.issuer, oidcSubject: info.oidc.subject, oidcTokenDigest: info.oidc.tokenDigest } : {}),
   };
   audit.sealed = sealed;
@@ -488,7 +581,7 @@ export function verifySeal(p: Paths, ref: string, opts: { releaseRepo?: string; 
   const s = audit.sealed as AttestedSeal;
   const attestation = sealAttestationOf(s);
   const ciAttested = attestation === "ci-attested";
-  const isOidc = attestation === "ci-attested" && s.attestationMethod === "oidc" && !s.keyed;
+  const isOidc = attestation === "ci-attested" && sealMethodOf(s) === "oidc" && !s.keyed;
   const key = sealKey();
   // The audit file never chooses how it is checked: with a key configured, only a keyed seal counts
   // (or an OIDC ci-attested seal when explicitly attested via OIDC).
@@ -698,7 +791,8 @@ export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: H
   const repoLevelNow = (vals.length ? Math.min(...vals) : 0) as Level;
   const id = `rck-${today()}-${audit.seed.pinned ? sha256(`${audit.id}:${nowIso()}`).slice(0, 4) : randomHex(2)}`;
   const firstFail = failed[0];
-  const line: HistoryLine = {
+  const info = sealInfo();
+  const line: AttestedHistoryLine = {
     id,
     kind: "recheck",
     date: today(),
@@ -717,6 +811,9 @@ export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: H
     outcomes: null,
     seedPinned: audit.seed.pinned,
     ...(audit.clockPinned ? { clockPinned: true } : {}),
+    attestation: info.attestation,
+    parentAuditId: audit.id,
+    ...(audit.sealed?.digest ? { sealDigest: audit.sealed.digest } : {}),
   };
   const record = { schema: "agent-readiness/recheck@1", id, from: audit.id, at: nowIso(), commit, environment: work.environment, results: judged.map(({ r, row, j }) => ({ id: r.cmd.id, kind: r.cmd.kind, component: r.cmd.component, status: RECORD_WORD[j.verdict], exitCode: r.outcome?.exitCode ?? null, diagnosis: r.diagnosis, ...(j.verdict === "blocked" || j.verdict === "undetermined" ? { reason: j.reason } : {}), ...(r.blocked ? { blocked: r.blocked } : {}), ...(row.attribution ? { attribution: row.attribution } : {}), note: r.note })) };
   storeRecheck(p, id, record, namedValues(audit));

@@ -54,10 +54,13 @@ describe("the cascade in report.md", () => {
   });
 
   test("roadmap steps are grouped by the level they reach, up to Level 4", () => {
-    const md = renderMarkdown(reportFor(makeAudit(mixed)), rubric);
-    const idx = ["### Level 1, bootable (next)", "### Level 2, verifiable (later)", "### Level 3, delegable (later, experimental)", "### Level 4, scalable (later, experimental)"].map((h) => md.indexOf(h));
-    assert.ok(idx.every((i, n) => i >= 0 && (n === 0 || i > idx[n - 1])), String(idx));
-    assert.match(md.slice(idx[0], idx[1]), /Set up the service the tests expect on port 5432 for agents in api/);
+    const md2027 = renderMarkdown(reportFor(makeAudit(mixed)), loadRubric("2027-01"));
+    const idx2027 = ["### Level 1, bootable (next)", "### Level 2, verifiable (later)", "### Level 3, delegable (later)", "### Level 4, scalable (later)"].map((h) => md2027.indexOf(h));
+    assert.ok(idx2027.every((i, n) => i >= 0 && (n === 0 || i > idx2027[n - 1])), String(idx2027));
+    assert.match(md2027.slice(idx2027[0], idx2027[1]), /Set up the service the tests expect on port 5432 for agents in api/);
+    const mdLegacy = renderMarkdown(reportFor(makeAudit({ ...mixed, rubric: "2026-10-alpha" })), rubric);
+    const idxLegacy = ["### Level 1, bootable (next)", "### Level 2, verifiable (later)", "### Level 3, delegable (later, experimental)", "### Level 4, scalable (later, experimental)"].map((h) => mdLegacy.indexOf(h));
+    assert.ok(idxLegacy.every((i, n) => i >= 0 && (n === 0 || i > idxLegacy[n - 1])), String(idxLegacy));
   });
 });
 
@@ -129,7 +132,9 @@ describe("report.html", () => {
     assert.match(html, /@media print\{\.theme,#theme:checked\+\.theme\{color-scheme:light;/);
     assert.match(html, /@media print\{[^@]*\.toggle\{display:none\}/);
     assert.match(html, /<svg role="img" aria-label="Level 0 of 4, Not bootable"/);
-    assert.match(html, /<p class="ladder-text small">Level ladder: <b>0 not bootable<\/b> → 1 bootable → 2 verifiable → 3 delegable \(experimental\) → 4 scalable \(experimental\)<\/p>/);
+    assert.match(html, /<p class="ladder-text small">Level ladder: <b>0 not bootable<\/b> → 1 bootable → 2 verifiable → 3 delegable → 4 scalable<\/p>/);
+    const legacyHtml = renderHtml(reportFor(makeAudit({ ...mixed, rubric: "2026-12-beta" })));
+    assert.match(legacyHtml, /<p class="ladder-text small">Level ladder: <b>0 not bootable<\/b> → 1 bootable → 2 verifiable → 3 delegable \(experimental\) → 4 scalable \(experimental\)<\/p>/);
   });
 
   test("page 1 says what holds a component without the missed-fault list", () => {
@@ -139,15 +144,20 @@ describe("report.html", () => {
     assert.equal(shortReason("caught 0 of 5 planted faults; missed: change_constant at src/retry.js:5"), "caught 0 of 5 planted faults");
   });
 
-  test("page 1 leads with the next move and labels Levels 3 and 4 experimental", () => {
+  test("page 1 leads with the next move, scores Levels 3 and 4 under 2027-01, and preserves experimental labels for 2026-* rubrics", () => {
     const r = reportFor(makeAudit(mixed));
     const html = renderHtml(r);
-    const md = renderMarkdown(r, rubric);
+    const md = renderMarkdown(r, loadRubric("2027-01"));
     const move = nextMove(r)!;
     assert.ok(html.indexOf('id="next-move"') < html.indexOf('id="improved"'));
     assert.match(md.slice(0, md.indexOf("## 2.")), new RegExp(`> \\*\\*Next move, step ${move.step}:\\*\\* `));
-    assert.match(md, /### Level 3, delegable \(later, experimental\)/);
-    assert.match(md.slice(0, md.indexOf("## 2.")), /Level 2 is the proven top of this version\./);
+    assert.match(md, /### Level 3, delegable \(later\)/);
+    assert.doesNotMatch(md.slice(0, md.indexOf("## 2.")), /Level 2 is the proven top of this version\./);
+
+    const legacy = reportFor(makeAudit({ ...mixed, rubric: "2026-12-beta" }));
+    const legacyMd = renderMarkdown(legacy, loadRubric("2026-12-beta"));
+    assert.match(legacyMd, /### Level 3, delegable \(later, experimental\)/);
+    assert.match(legacyMd.slice(0, legacyMd.indexOf("## 2.")), /Level 2 is the proven top of this version\./);
   });
 
   test("follows the cascade, shows the sealed headline, and every evidence link has a row to land on", () => {

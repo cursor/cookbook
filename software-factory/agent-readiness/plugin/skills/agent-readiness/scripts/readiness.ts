@@ -2,17 +2,21 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { inventory, orgSkillBuilders } from "./lib/assets.ts";
 import { applySelectiveRepoWideAttribution } from "./lib/attribute.ts";
+import { evaluateBlastRadius } from "./lib/blast-radius.ts";
 import { addContractCommand, checkComponent, discoverContract } from "./lib/contract.ts";
 import { compareAudits, weakeningFlags } from "./lib/diff.ts";
 import { changeCounts } from "./lib/discover/ownership.ts";
 import { DEFAULT_MAX_FILES, formatScanTelemetry, resolveMaxFiles, scanTreeFiles } from "./lib/discover/scan.ts";
 import { addEvidence, recordObservation } from "./lib/evidence.ts";
 import { levelResult } from "./lib/format.ts";
-import { ghAvailable, ghJson } from "./lib/gh.ts";
+import { evaluateCiAtHeadGround, fetchBranchProtection, fetchCiAtHead, ghAvailable, ghJson, summarizeCiAtHead } from "./lib/gh.ts";
+import type { RawCheckRun, RawCommitStatus } from "./lib/gh.ts";
 import { HOOKS_FILE, guardInstalled, installGuard, probeGuard, uninstallGuard } from "./lib/guard.ts";
 import { auditIds, loadSealedAudit, pushHistory, readHistory, readRoadmap, writeRoadmap } from "./lib/history.ts";
 import { foreignLockfiles } from "./lib/languages/index.ts";
-import { MAX_PRS, computeOutcomes, fetchPrs, loadPrsFile } from "./lib/outcomes.ts";
+import { rubricL4Thresholds } from "./lib/levels.ts";
+import { MAX_PRS, componentsTouched, computeOutcomes, evaluateLevel4Outcomes, fetchPrs, isAgentPr, loadPrsFile } from "./lib/outcomes.ts";
+import type { Level4Thresholds } from "./lib/outcomes.ts";
 import { PREVIEW } from "./lib/preview.ts";
 import { buildProfile, classifyProfileArchetypes } from "./lib/profile.ts";
 import { redact } from "./lib/redact.ts";
@@ -20,13 +24,15 @@ import { MEMORY_ENV, memoryOverride } from "./lib/container.ts";
 import { ALLOW_HOST_ENV, HOST_NOT_ALLOWED, assertPlatformSupported, evidenceFromPhase, hostAllowed, hostExecutor, newBudget, reapOrphans, recordHostConsent, registryValuesOf, replay, runContract } from "./lib/replay.ts";
 import { renderRoadmapRisk } from "./lib/roadmap.ts";
 import { latestRubricVersion, loadRubric } from "./lib/rubric.ts";
-import { COMPONENTS_FILE, POLICY_FILE, loadDeclaredComponents, loadPolicy, loadScopedPolicy } from "./lib/policy.ts";
+import { COMPONENTS_FILE, POLICY_FILE, componentPolicy, loadDeclaredComponents, loadPolicy, loadPolicyFromHead, loadScopedPolicy } from "./lib/policy.ts";
 import { SCAN_BOUND_MINUTES, applyDeclaredComponents, buildScopedProfile, capCutFolders, cleanTempComponentNames, continueSecretScanPastCap, excludeSubmodulesFromProfile, formatScopeList, inheritRootContract, normalizeScopePaths, runScopedCheck, sampledScope, sanitizeTopic, scanScopedSafety, scopeInstructions, scopeSafetyFindings } from "./lib/scope.ts";
 import { validateAgainst } from "./lib/schema.ts";
 import { componentStates, gatingInstruction, heldForReview, secretScanShort } from "./lib/score.ts";
 import type { Rubric } from "./lib/rubric.ts";
 import { VERDICT_WORD, blockedBy, judge, verdictWord } from "./lib/verdict.ts";
-import { buildSealedReport, recheck, seal, verifySeal } from "./lib/seal.ts";
+import { buildSealedReport, populateAuditLedger, recheck, seal, trustedHistory, verifySeal } from "./lib/seal.ts";
+import { checkApiBreakingDiff, checkExternalApiFidelity } from "./lib/service-checks.ts";
+import type { ServiceCheckReport } from "./lib/service-checks.ts";
 import { LEASE_HOURS, endSession, lease, recordGrant, startSession } from "./lib/session.ts";
 import { DEFAULT_CHECK_BUDGET_SEC, formatCheckReport, runCheck } from "./lib/check.ts";
 import type { CheckLayerSelection } from "./lib/check.ts";
@@ -36,8 +42,8 @@ import { staticSignals } from "./lib/signals.ts";
 import { applyUniversalToolchainPins, instructionItems, safetyScan } from "./lib/static.ts";
 import type { NarrationChoices } from "./lib/model.ts";
 import { WORKS_LEAD, slotErrors } from "./lib/model.ts";
-import type { Audit, CommandKind, CondId, Level, Narration, Result, Roadmap, ScanBound, ScenarioId, ScenarioSpec, Strength, Tier } from "./lib/types.ts";
-import { exists, fail, git, nowIso, randomHex, readJson, readText, sha256, today, windowStart, writeJson } from "./lib/util.ts";
+import type { Audit, AuditServiceCheckRecord, CommandKind, CondId, Level, Narration, Result, Roadmap, ScanBound, ScenarioId, ScenarioSpec, Strength, Tier } from "./lib/types.ts";
+import { addDays, exists, fail, git, nowIso, randomHex, readJson, readText, sha256, today, windowStart, writeJson } from "./lib/util.ts";
 import { WAIVER_FILE, applyWaivers, loadWaivers } from "./lib/waivers.ts";
 import { CONFIG_FILE, applyCommandConfig, isConfigCommand, loadCommandConfig } from "./lib/config.ts";
 import { assertDraft, commitReader, compareUpstreamRelease, currentDraftId, initAudit, listSubmodulePaths, loadDraft, loadResumeState, paths, recordCompletedComponent, refreshTree, releaseManifest, resolveRepo, saveDraft, saveLocal, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
@@ -380,7 +386,44 @@ function cmdScan(a: Args): void {
       settleBy: cls.settleBy,
     };
   }
-  audit.signals = staticSignals(local.tree, profile, audit.contract);
+  audit.signals = staticSignals(local.tree, profile, audit.contract, loadedPolicy, scanTel.files);
+  if (rubric.level3.rule === "scored-0.3") {
+    const br = evaluateBlastRadius(local.tree, profile, { files: scanTel.files });
+    audit.blastRadius = {
+      checkId: br.checkId,
+      outcome: br.outcome,
+      summary: br.summary,
+      issues: br.issues,
+      branchProtection: br.branchProtection,
+      codeowners: br.codeowners,
+      ciPermissions: br.ciPermissions,
+    };
+    const toRecord = (r: ServiceCheckReport): AuditServiceCheckRecord => ({
+      checkId: r.checkId,
+      component: r.component,
+      outcome: r.outcome,
+      summary: r.summary,
+      ...(r.exempt ? { exempt: r.exempt } : {}),
+      ...(r.blockedReason ? { blockedReason: r.blockedReason } : {}),
+      ...(r.settleBy ? { settleBy: r.settleBy } : {}),
+      ...(r.details ? { details: r.details } : {}),
+    });
+    for (const c of profile.components) {
+      if (!c.assessed) continue;
+      const cls = archetypes[c.id];
+      if (!cls || !(cls.requiresServiceGates === true || (cls.archetype === "cli" && cls.externalApis.length > 0))) continue;
+      const compPolicy = componentPolicy(loadedPolicy, c.id);
+      const apiRecords = [
+        checkExternalApiFidelity({ classification: cls, policy: compPolicy, tree: local.tree, files: scanTel.files }),
+        checkApiBreakingDiff({ classification: cls, repo, tree: local.tree, files: scanTel.files, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }),
+      ];
+      audit.serviceChecks ??= {};
+      const merged = new Map<AuditServiceCheckRecord["checkId"], AuditServiceCheckRecord>();
+      for (const existing of audit.serviceChecks[c.id] ?? []) merged.set(existing.checkId, existing);
+      for (const rec of apiRecords) merged.set(rec.checkId, toRecord(rec));
+      audit.serviceChecks[c.id] = [...merged.values()];
+    }
+  }
   saveDraft(p, audit);
   log(`Scanned ${audit.repo.name}${activeScopes.length > 0 ? ` (scope: ${formatScopeList(activeScopes)})` : ""}${activeTopic ? ` [topic: ${activeTopic}]` : ""}: ${profile.repoType}, package manager ${profile.packageManager ?? "none"}.`);
   for (const c of profile.components) log(`  ${c.id.padEnd(14)} ${String(Math.round(c.changeShare * 100)).padStart(3)}% of changes  ${c.assessed ? "assessed" : `not assessed: ${c.notAssessedReason}`}`);
@@ -637,9 +680,13 @@ function lockPatterns(audit: Audit): string[] {
 
 async function cmdOutcomes(a: Args): Promise<void> {
   const repo = repoOf(a);
-  const { audit, paths: p } = loadDraft(repo);
+  const { audit, local, paths: p } = loadDraft(repo);
   if (!audit.profile) fail("Run `readiness scan` first.");
   const rubric = loadRubric(audit.rubric);
+  const loadedPolicy = exists(local.tree)
+    ? loadPolicy(local.tree, audit.profile)
+    : loadPolicyFromHead(repo, audit.profile, audit.repo.commit);
+  const policyOutcomes = loadedPolicy?.policy?.outcomes;
   const d = rubric.outcomes.defaultFilter;
   const filter = {
     branchPrefixes: opt(a, "branch-prefix") !== undefined ? csv(opt(a, "branch-prefix")) : d.branchPrefixes,
@@ -647,28 +694,123 @@ async function cmdOutcomes(a: Args): Promise<void> {
     authors: opt(a, "author") !== undefined ? csv(opt(a, "author")) : d.authors,
     coAuthorTrailers: opt(a, "co-author") !== undefined ? csv(opt(a, "co-author")) : d.coAuthorTrailers,
   };
-  const days = Number(str(a, "window-days", String(rubric.outcomes.windowDays)));
+  const days =
+    opt(a, "window-days") !== undefined
+      ? Number(str(a, "window-days"))
+      : (policyOutcomes?.windowDays ?? rubric.outcomes.windowDays);
+  const isStatisticalL4 = rubric.level4.rule === "statistical-ledger";
+  const lookbackPair = rubric.level4.adaptiveLookbackDays ?? [90, 180];
+  const primaryLookback = policyOutcomes?.lookbackDays ?? lookbackPair[0];
+  const maxLookback = Math.max(days, primaryLookback, lookbackPair[1]);
+
   let prs;
   let source: "gh" | "file";
   let truncated = false;
   let reverts: { unavailable?: string; limited?: string } | undefined;
+  let slug: string | null = null;
+  let inputCiAtHead: { repoSlug?: string; checkRuns?: RawCheckRun[]; commitStatuses?: RawCommitStatus[] } | null = null;
   const input = opt(a, "input");
   if (input) {
-    prs = loadPrsFile(resolve(input));
+    const inputPath = resolve(input);
+    prs = loadPrsFile(inputPath);
+    const rawInput = readJson<unknown>(inputPath);
+    if (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput) && "ciAtHead" in rawInput) {
+      const candidate = (rawInput as { ciAtHead?: unknown }).ciAtHead;
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        inputCiAtHead = candidate as { repoSlug?: string; checkRuns?: RawCheckRun[]; commitStatuses?: RawCommitStatus[] };
+      }
+    }
     source = "file";
   } else {
     requireTier(audit, "external-systems", "Reading pull requests from GitHub");
     if (!ghAvailable()) fail("gh isn't authenticated. Run `gh auth login`, or pass --input with a recorded PR file.");
-    const slug = opt(a, "repo-slug") ?? ghJson<{ nameWithOwner: string }>(["repo", "view", "--json", "nameWithOwner"], repo).nameWithOwner;
-    ({ prs, truncated, reverts } = await fetchPrs(slug, days, MAX_PRS, { reverts: rubric.outcomes.revertDays !== undefined }));
+    slug = opt(a, "repo-slug") ?? ghJson<{ nameWithOwner: string }>(["repo", "view", "--json", "nameWithOwner"], repo).nameWithOwner;
+    const fetchDays = isStatisticalL4 ? maxLookback : days;
+    ({ prs, truncated, reverts } = await fetchPrs(slug, fetchDays, MAX_PRS, { reverts: rubric.outcomes.revertDays !== undefined }));
     source = "gh";
   }
-  audit.outcomes = computeOutcomes(prs, audit.profile.components, rubric, filter, days, source, lockPatterns(audit), truncated, reverts);
+  const windowFrom = addDays(today(), -days);
+  const oldestFetched = prs.length > 0 ? prs[prs.length - 1].createdAt.slice(0, 10) : null;
+  const windowTruncated = isStatisticalL4 && truncated && oldestFetched !== null && oldestFetched <= windowFrom ? false : truncated;
+  audit.outcomes = computeOutcomes(prs, audit.profile.components, rubric, filter, days, source, lockPatterns(audit), windowTruncated, reverts);
+
+  if (rubric.level3.rule === "scored-0.3") {
+    const assessedComps = audit.profile.components.filter((c) => c.assessed);
+    const localPassed =
+      assessedComps.length > 0 &&
+      assessedComps.every((c) => {
+        const st = componentStates(audit, rubric, c.id);
+        return st["clean.install"].state === "met" && st["clean.build"].state === "met" && st["clean.test"].state === "met" && st.commands.state !== "not_met";
+      });
+    if (source === "gh" && slug) {
+      const ciSnap = await fetchCiAtHead(slug, audit.repo.commit);
+      audit.ciAtHead = evaluateCiAtHeadGround(ciSnap, localPassed);
+      const liveBp = fetchBranchProtection(slug);
+      if (liveBp && exists(local.tree)) {
+        const br = evaluateBlastRadius(local.tree, audit.profile, { branchProtection: liveBp });
+        audit.blastRadius = {
+          checkId: br.checkId,
+          outcome: br.outcome,
+          summary: br.summary,
+          issues: br.issues,
+          branchProtection: br.branchProtection,
+          codeowners: br.codeowners,
+          ciPermissions: br.ciPermissions,
+        };
+      }
+    } else if (inputCiAtHead) {
+      const ciSnap = summarizeCiAtHead(
+        inputCiAtHead.repoSlug ?? audit.repo.name,
+        audit.repo.commit,
+        inputCiAtHead.checkRuns ?? [],
+        inputCiAtHead.commitStatuses ?? [],
+      );
+      audit.ciAtHead = evaluateCiAtHeadGround(ciSnap, localPassed);
+    }
+  }
+
+  if (isStatisticalL4) {
+    const l4Thresholds: Partial<Level4Thresholds> = {
+      ...rubricL4Thresholds(rubric),
+      ...(policyOutcomes?.minAgentPrs !== undefined
+        ? { minAgentPrs: Math.max(rubric.level4.absoluteMinAgentPRs ?? rubric.level3.absoluteMinAgentPRs, policyOutcomes.minAgentPrs) }
+        : {}),
+      ...(policyOutcomes?.revertDays !== undefined ? { revertWindowDays: policyOutcomes.revertDays } : {}),
+      ...(policyOutcomes?.maxRevertRate !== undefined ? { maxRevertRate: policyOutcomes.maxRevertRate } : {}),
+    };
+    const asOf = `${today()}T23:59:59Z`;
+    const l4RevertsUnavailable =
+      reverts?.unavailable ??
+      (prs.some((p) => p.revertedAt !== undefined) ? undefined : audit.outcomes?.reverts?.unavailable);
+    const evalCohort = (cohortPrs: typeof prs) =>
+      evaluateLevel4Outcomes({
+        prs: cohortPrs,
+        filter,
+        asOf,
+        windowDays: primaryLookback,
+        adaptiveLookback: true,
+        botAuthorPatterns: rubric.components.botAuthorPatterns,
+        revertsUnavailable: l4RevertsUnavailable,
+        thresholds: l4Thresholds,
+        sealedTeamTargets: audit.sealedTeamTargets ?? null,
+      });
+    const byComp: NonNullable<Audit["level4Outcomes"]> = { "*": evalCohort(prs) };
+    const allControlPrs = prs.filter((pr) => !isAgentPr(pr, filter));
+    const allComps = audit.profile.components;
+    for (const c of allComps.filter((x) => x.assessed)) {
+      const compAgentPrs = prs.filter((pr) => isAgentPr(pr, filter) && !pr.filesIncomplete && componentsTouched(pr, allComps).includes(c.id));
+      byComp[c.id] = evalCohort([...compAgentPrs, ...allControlPrs]);
+    }
+    audit.level4Outcomes = byComp;
+    const trustedAuditIds = new Set(trustedHistory(p, readHistory(p)).filter((h) => h.kind === "audit").map((h) => h.id));
+    audit.ledger = populateAuditLedger(repo, audit, rubric, trustedAuditIds);
+  }
+
   saveDraft(p, audit);
   const o = audit.outcomes;
   log(`Outcomes ${o.window.from} to ${o.window.to}: ${o.agent.opened} agent PRs (${o.agent.merged} merged), ${o.control.opened} other PRs. Filter: ${JSON.stringify(filter)}.`);
   if (source === "file") log("Outcomes from a recorded PR file make this an eval audit: verify-seal won't accept it as a production result.");
-  if (truncated) log(`GitHub's search returns at most ${MAX_PRS} PRs and the window holds more, so Level 3 isn't measured from it. Pass a shorter --window-days.`);
+  if (windowTruncated) log(`GitHub's search returns at most ${MAX_PRS} PRs and the window holds more, so Level 3 isn't measured from it. Pass a shorter --window-days.`);
   if (o.filesIncomplete) log(`${o.filesIncomplete} agent ${o.filesIncomplete === 1 ? "PR changes" : "PRs change"} more files than GitHub lists, so ${o.filesIncomplete === 1 ? "it isn't" : "they aren't"} counted toward any component.`);
 }
 
@@ -822,7 +964,7 @@ function cmdDiff(a: Args): void {
   const from = loadSealedAudit(p, a.positional[1] ?? "previous").audit;
   const to = loadSealedAudit(p, a.positional[2] ?? "latest").audit;
   const history = readHistory(p);
-  const d = compareAudits(p.repo, from, to, history.find((h) => h.id === from.id), history.find((h) => h.id === to.id));
+  const d = compareAudits(p.repo, from, to, history.find((h) => h.id === from.id), history.find((h) => h.id === to.id), { loadPolicyAllowlist: true });
   const stale = a.flags.json ? null : staleAuditNote(p.repo, to);
   if (stale) log(stale);
   if (a.flags.json) log(JSON.stringify(d, null, 2));
@@ -1076,7 +1218,12 @@ function cmdValidate(a: Args): void {
   if (!file) fail(`Missing <file> for \`readiness validate\`. Example: \`${SUBCOMMAND_HELP.validate.examples[0]}\`. Run \`readiness validate --help\` for options.`);
   const data = readJson<Record<string, unknown>>(resolve(file));
   const schema = String(data.schema ?? "");
-  const kind = (opt(a, "kind") ?? (schema.includes("report") ? "report" : schema.includes("roadmap") ? "roadmap" : "audit")) as "audit" | "report" | "roadmap";
+  const inferred = schema.includes("policy") ? "policy" : schema.includes("report") ? "report" : schema.includes("roadmap") ? "roadmap" : "audit";
+  const rawKind = opt(a, "kind") ?? inferred;
+  if (rawKind !== "audit" && rawKind !== "report" && rawKind !== "roadmap" && rawKind !== "policy") {
+    fail(`--kind must be audit, report, roadmap or policy; got ${rawKind}. Run \`readiness validate --help\` for options.`);
+  }
+  const kind: "audit" | "report" | "roadmap" | "policy" = rawKind;
   const errors = validateAgainst(kind, data);
   if (errors.length) fail(`${file} is not a valid ${kind}:\n- ${errors.join("\n- ")}`);
   log(`${file} is a valid ${kind}.`);
@@ -1290,7 +1437,7 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
       "--component <id>               Limit replay to one assessed component",
       "--resume                       Skip already-completed components in this open draft and resume remaining ones",
       "--no-mutants                   Skip planted-fault checks (disclosed in the report)",
-      "--held-out                     Run the held-out check on recent merged changes (up to 45 min; decides no level)",
+      "--held-out                     Run held-out check on recent merged changes (up to 45 min/component; required to score Level 3 Q6 under 2027-01)",
       "--no-instructions              Skip instruction replay",
       "--runtime <auto|docker|none>   Container runtime (default: SA_READINESS_RUNTIME or auto)",
       "--image <ref>                  Override base image for all components",
@@ -1429,7 +1576,7 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
       "--image <ref>                                    Override base image for all components",
       "--memory <MB>                                    Container memory limit in MiB",
       "--no-mutants                                     Skip planted-fault checks",
-      "--held-out                                       Add held-out check on recent merged changes",
+      "--held-out                                       Run held-out check on recent merged changes (required to score Level 3 Q6 under 2027-01)",
       "--no-instructions                                Skip instruction replay",
       "--no-outcomes                                    Skip GitHub PR outcomes on external-systems tier",
       "--outcomes-input <file>                          Load PR outcomes from a recorded JSON file",
@@ -1615,14 +1762,15 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
   },
   validate: {
     group: "After an audit",
-    summary: "Validate an audit, report or roadmap JSON file against its shipped schema.",
-    usage: "readiness validate <file> [--kind <audit|report|roadmap>]",
+    summary: "Validate an audit, report, roadmap or policy JSON file against its shipped schema.",
+    usage: "readiness validate <file> [--kind <audit|report|roadmap|policy>]",
     options: [
-      "--kind <audit|report|roadmap>   Schema to validate against (default: inferred from schema field)",
+      "--kind <audit|report|roadmap|policy>   Schema to validate against (default: inferred from schema field)",
     ],
     examples: [
       "readiness validate .agent-readiness/latest/report.json",
       "readiness validate .agent-readiness/roadmap.json --kind roadmap",
+      "readiness validate .agent-readiness/policy.json --kind policy",
     ],
   },
   session: {

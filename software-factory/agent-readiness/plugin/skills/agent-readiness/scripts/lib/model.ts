@@ -206,7 +206,12 @@ function capReasons(input: ModelInput): ReportJson["maturity"]["capReasons"] {
       ? rollup.outcomeReasons.map((r) => {
           const cond = r.condition ?? "outcomes";
           const label = cond !== "outcomes" && rubric.conditions[cond] ? condLabel(rubric, cond) : outcomeLabel(rollup.level);
-          return { component: "*", condition: cond, label, state: r.state, reason: r.text, cite: citeOf(cond) };
+          let grounds: ReportJson["maturity"]["capReasons"][number]["grounds"];
+          if (r.state === "not_met" && cond !== "outcomes") {
+            const fromStates = capComps(input).flatMap((id) => input.states.get(id)?.[cond]?.grounds ?? []);
+            grounds = fromStates.length ? fromStates : [{ kind: "static_fact", at: ".", rule: cond }];
+          }
+          return { component: "*", condition: cond, label, state: r.state, reason: r.text, cite: citeOf(cond), ...(grounds ? { grounds } : {}) };
         })
       : [];
   }
@@ -797,10 +802,14 @@ function coverageLine(input: ModelInput): string {
 // report states both beside those levels. It names the yardstick only, never a result.
 export function outcomeYardstick(targets: Targets | null, filter: string | null, rubric: Rubric): string {
   const pct = (x: number) => `${Math.round(x * 100)}%`;
+  const who = filter ? `agent PRs are the ones matched by ${filter}` : "agent PRs are the ones the outcomes step's filter matches (`readiness outcomes`)";
+  if (rubric.level3.rule === "scored-0.3") {
+    const extra = targets ? "; optional Level 4 team targets are also recorded" : "";
+    return `Level 3 is scored on held-out Q6 (>= ${rubric.level3.heldOut?.minTasks ?? 10} tasks), Path A API fidelity, breaking-change diffs, blast-radius controls, CI-at-HEAD parity, a ci-attested seal, a recorded owner and 14-day revert rate <= ${pct(rubric.level3.maxRevertRate ?? 0.05)}; Level 4 adds two contiguous ${rubric.level4.windowDays ?? 28}-day ci-attested ledger windows with weekly rechecks, >= ${rubric.level4.volumeMultiplier}x agent PR volume and Newcombe-Wilson control-group parity${extra}; ${who}`;
+  }
   const bar = targets
     ? `the team's targets: a merge rate of at least ${pct(targets.mergeRate)}, a first-time CI pass rate of at least ${pct(targets.firstPass)} and change requests on at most ${pct(targets.maxChangesRequested)} of agent PRs, over at least ${Math.max(rubric.level3.absoluteMinAgentPRs, targets.minAgentPrs)} agent PRs`
     : "the team's targets, which aren't recorded in this roadmap (`readiness roadmap targets` records them)";
-  const who = filter ? `agent PRs are the ones matched by ${filter}` : "agent PRs are the ones the outcomes step's filter matches (`readiness outcomes`)";
   return `Levels 3 and 4 are measured against ${bar}; ${who}`;
 }
 
@@ -1688,7 +1697,9 @@ function postLevel2GapsOf(input: ModelInput): PostLevel2Gap[] {
     if (!ev) continue;
     const currentMissed = ev.missedFaults?.length ?? (ev.estimate ? Math.max(0, ev.estimate.decided - ev.estimate.caught) : 0);
     const carriedMissed = ev.estimate ? Math.max(0, ev.estimate.carried - (ev.estimate.carriedCaught ?? 0)) : 0;
-    const totalMissed = Math.max(currentMissed, carriedMissed);
+    const estRec = ev.estimate as unknown as { persistentMissed?: unknown[] } | undefined;
+    const persistentCount = Array.isArray(estRec?.persistentMissed) ? estRec.persistentMissed.length : 0;
+    const totalMissed = Math.max(currentMissed, carriedMissed, persistentCount);
     if (totalMissed > 0) missedByComp.push({ id: c.id, count: totalMissed });
   }
   if (missedByComp.length > 0) {

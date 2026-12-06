@@ -192,7 +192,10 @@
         "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
         "keyed": { "type": "boolean" },
         "attestation": { "enum": ["local", "ci-attested"] },
-        "method": { "enum": ["unkeyed", "hmac", "oidc"] }
+        "method": { "enum": ["unkeyed", "hmac", "oidc"] },
+        "oidcIssuer": { "type": "string", "minLength": 1 },
+        "oidcSubject": { "type": "string", "minLength": 1 },
+        "oidcTokenDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
       }
     }
   }

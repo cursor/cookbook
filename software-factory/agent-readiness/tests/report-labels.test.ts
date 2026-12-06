@@ -58,8 +58,10 @@ describe("Levels 3 and 4 show what they are measured against (architecture revie
   });
 
   test("the report carries it beside the Level 3 and 4 rows", () => {
-    const r = reportFor(makeAudit({ components: [{ id: "app", share: 1 }] }));
-    assert.match(r.details.levelRules.levels3and4 ?? "", /^Levels 3 and 4 are measured against the team's targets/);
+    const legacy = reportFor(makeAudit({ rubric: "2026-12-beta", components: [{ id: "app", share: 1 }] }));
+    assert.match(legacy.details.levelRules.levels3and4 ?? "", /^Levels 3 and 4 are measured against the team's targets/);
+    const current = reportFor(makeAudit({ rubric: "2027-01", components: [{ id: "app", share: 1 }] }));
+    assert.match(current.details.levelRules.levels3and4 ?? "", /^Level 3 is scored on held-out Q6/);
   });
 
   test("a window from an audit whose clock SA_READINESS_NOW set never counts toward a production Level 4", () => {

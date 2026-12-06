@@ -175,13 +175,21 @@ describe("standalone plugin root and triple manifests", () => {
     }
   });
 
-  test("licensing omits plugin/LICENSE while parent repository has no LICENSE file", () => {
+  test("licensing keeps plugin/LICENSE as an explicit TODO placeholder with no license grant while parent repository has no LICENSE file", () => {
     const repoRoot = resolve(ACCELERATOR, "..", "..");
     if (!existsSync(join(repoRoot, "LICENSE"))) {
-      assert.equal(existsSync(join(PLUGIN_ROOT, "LICENSE")), false, "plugin/LICENSE must not assert an unapproved license");
+      const licensePath = join(PLUGIN_ROOT, "LICENSE");
+      assert.equal(existsSync(licensePath), true, "plugin/LICENSE must exist as an explicit TODO release-blocker placeholder");
+      const text = readFileSync(licensePath, "utf8");
+      assert.match(text, /TODO/i, "plugin/LICENSE must clearly mark itself as a TODO placeholder");
+      assert.match(text, /release blocker/i, "plugin/LICENSE must clearly state it is a release blocker");
+      assert.match(text, /not yet chosen|no license/i, "plugin/LICENSE must state no license has been chosen");
+      assert.doesNotMatch(text, /\b(?:MIT|Apache-2\.0|Apache License|BSD-[23]-Clause|GPL|LGPL|MPL|ISC|CC0|Unlicense)\b/i, "plugin/LICENSE must not name or grant any SPDX license");
+      assert.doesNotMatch(text, /permission is hereby granted|redistribution and use|licensed under the/i, "plugin/LICENSE must contain zero license grant text");
       const readme = readFileSync(join(PLUGIN_ROOT, "README.md"), "utf8");
       assert.match(readme, /cursor\/cookbook/i);
       assert.match(readme, /license/i);
+      assert.match(readme, /\[LICENSE\]\(LICENSE\)/);
     }
   });
 

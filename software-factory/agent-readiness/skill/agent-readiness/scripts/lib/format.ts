@@ -60,10 +60,18 @@ export function ladderLine(r: ReportJson): string {
   return `Level ladder: ${steps}${here === null ? " (no level marked: this audit couldn't give one)" : ""}`;
 }
 
-// Levels 3 and 4 rest on agent PR outcomes, which this version tests only in unit tests.
+// Levels 3 and 4 rest on agent PR outcomes, which pre-2027 rubrics test only in unit tests.
 export const EXPERIMENTAL_NOTE = "Levels 3 and 4 are experimental: they measure agent PR outcomes, and this version doesn't yet validate them end to end. Level 2 is the proven top of this version.";
 
-export function isExperimental(level: Level | null | undefined): boolean {
+// Rubrics from 2027-01 onward score Levels 3 and 4 end-to-end; 2026-* rubrics keep them experimental.
+export function levels3And4Scored(r: Pick<ReportJson, "audit"> | undefined): boolean {
+  const v = r?.audit.rubric;
+  if (!v) return false;
+  return !v.startsWith("2026-");
+}
+
+export function isExperimental(level: Level | null | undefined, r?: Pick<ReportJson, "audit">): boolean {
+  if (r && levels3And4Scored(r)) return false;
   return level !== null && level !== undefined && level >= 3;
 }
 
@@ -78,7 +86,8 @@ export function levelDefinition(r: ReportJson): string | null {
   const here = markedLevel(r);
   if (here === null) return null;
   const meaning = r.scale[here].meaning.replace(/\.$/, "");
-  const next = here === 0 ? r.details.levelRules.level1 : here === 1 ? r.details.levelRules.level2 : here < 4 ? `Level ${here + 1} (experimental) needs: ${r.scale[here + 1].meaning.charAt(0).toLowerCase()}${r.scale[here + 1].meaning.slice(1).replace(/\.$/, "")}` : null;
+  const expTag = levels3And4Scored(r) ? "" : " (experimental)";
+  const next = here === 0 ? r.details.levelRules.level1 : here === 1 ? r.details.levelRules.level2 : here < 4 ? `Level ${here + 1}${expTag} needs: ${r.scale[here + 1].meaning.charAt(0).toLowerCase()}${r.scale[here + 1].meaning.slice(1).replace(/\.$/, "")}` : null;
   return `Level ${here} means: ${meaning.charAt(0).toLowerCase()}${meaning.slice(1)}.${next ? ` ${next}.` : ""}`;
 }
 
@@ -86,13 +95,28 @@ export function levelDefinition(r: ReportJson): string | null {
 // report.json and in part 5; only the view's wording changes.
 export function pageNumbers(r: ReportJson): ReportJson["executive"]["numbers"] {
   const here = markedLevel(r);
+  const scored34 = levels3And4Scored(r);
   return r.executive.numbers.map((n, i) => {
     if (n.value === "not measured") return { ...n, comparison: "Not measured yet: give the audit read access to pull requests, then rerun it to measure this" };
     const first = n.comparison.match(/first audit: ([^;.,]+)/i)?.[1];
     const last = n.comparison.match(/last audit: ([^;.,]+)/i)?.[1];
     const hist = first && last ? `first audit: ${first}; last audit: ${last}` : last ? `last audit: ${last}` : null;
-    if (here !== null && here >= 2 && i === 0) return { ...n, comparison: `Every active component is at Level 2${hist ? ` (${hist})` : ""}. Level 3 (experimental) is measured on agent PRs, not components` };
-    if (here !== null && here >= 2 && i === 2) return { ...n, comparison: `Nothing is below Level 2${hist ? ` (${hist})` : ""}. Level 3 (experimental) needs agent PRs that meet targets your team sets` };
+    if (here !== null && here >= 2 && i === 0) {
+      return {
+        ...n,
+        comparison: scored34
+          ? `Every active component is at Level 2${hist ? ` (${hist})` : ""}. Level 3 adds scored held-out Q6, API contracts, blast-radius controls, CI-at-HEAD parity, a ci-attested seal and revert-rate checks`
+          : `Every active component is at Level 2${hist ? ` (${hist})` : ""}. Level 3 (experimental) is measured on agent PRs, not components`,
+      };
+    }
+    if (here !== null && here >= 2 && i === 2) {
+      return {
+        ...n,
+        comparison: scored34
+          ? `Nothing is below Level 2${hist ? ` (${hist})` : ""}. Level 3 requires scored held-out Q6, API contracts, blast-radius controls, CI-at-HEAD parity, a ci-attested seal and revert rate within ceiling`
+          : `Nothing is below Level 2${hist ? ` (${hist})` : ""}. Level 3 (experimental) needs agent PRs that meet targets your team sets`,
+      };
+    }
     // With history the sealed comparison is against past audits; page 1 leads with what Level 2 needs.
     if (!hist) return n;
     const total = n.value.match(/^\d+ of (\d+)$/)?.[1];
@@ -107,7 +131,7 @@ export function nextMove(r: ReportJson): { step: number | null; title: string; u
   const a = r.actions[0];
   if (!a) return null;
   const item = r.roadmap.items.find((i) => i.id === a.itemId);
-  return { step: stepOf(r, a.itemId), title: a.title, unlocks: a.movesTheNeedle, effort: a.effortAndOwner, decision: a.decision, itemId: a.itemId, experimental: isExperimental(item?.level) };
+  return { step: stepOf(r, a.itemId), title: a.title, unlocks: a.movesTheNeedle, effort: a.effortAndOwner, decision: a.decision, itemId: a.itemId, experimental: isExperimental(item?.level, r) };
 }
 
 // "Give agents work in alpha", "… in bravo" and so on read as one step for the reader.

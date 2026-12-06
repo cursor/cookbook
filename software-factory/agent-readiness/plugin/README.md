@@ -35,4 +35,4 @@ See [CHANGELOG.md](CHANGELOG.md) for plugin release history and [skills/agent-re
 
 ## Licensing
 
-`plugin/LICENSE` is intentionally omitted for now. Licensing for this plugin follows the parent [`cursor/cookbook`](https://github.com/cursor/cookbook) repository pending repository license sign-off. Check with the `cursor/cookbook` maintainers before redistributing or copying into external repositories.
+**Release blocker:** No license has been chosen yet for this plugin or the parent [`cursor/cookbook`](https://github.com/cursor/cookbook) repository. [LICENSE](LICENSE) is an explicit `TODO — Release Blocker: License not yet chosen` placeholder with no license grant, and `"license"` is intentionally omitted from all three plugin manifests until repository license sign-off. Check with the `cursor/cookbook` maintainers before redistributing or copying into external repositories.

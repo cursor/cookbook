@@ -1,0 +1,9 @@
+TODO — Release Blocker: License not yet chosen
+
+This file is an explicit placeholder. No license has been selected or granted
+for the agent-readiness plugin or the parent cursor/cookbook repository yet.
+
+Do not publish this plugin or merge the upstream cursor/cookbook pull request
+until the repository maintainers choose a license, add the repository root
+LICENSE file, replace this placeholder, and record the chosen license in the
+plugin manifests.
