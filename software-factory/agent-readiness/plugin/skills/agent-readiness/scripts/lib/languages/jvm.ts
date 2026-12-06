@@ -5,6 +5,7 @@ import { clip, exists, listFiles, readText } from "../util.ts";
 import { ciForPath, ciMakeTest, isMakeTestInvocation, isNonHermeticCommand, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { inComponent, namedAfter } from "./coverage.ts";
 import type { ContractContext, DraftCommand, Ecosystem, LanguageDef } from "./language.ts";
+import { universalToolchainPin } from "./toolchain-pins.ts";
 
 // Owned by the Java, Kotlin and .NET group. Java and Kotlin built with Maven or Gradle are scored;
 // an Android build is recognized and not scored.
@@ -187,6 +188,11 @@ function jdkPin(tree: string, path: string): JdkPin | null {
       const v = exists(file) ? versionFileJdk(f, readText(file)) : null;
       if (v) return { version: v, file: rel(dir, f), toolchain: false };
     }
+  }
+  const uni = universalToolchainPin(tree, path, "java");
+  if (uni) {
+    const m = uni.version.match(/(?:^|[-_])(?:1\.)?(\d+)(?:[.+\-_]|$)/);
+    if (m) return { version: Number(m[1]), file: uni.file, toolchain: false };
   }
   // A toolchain beats a release level, and a higher version beats a lower one of the same kind.
   const found: JdkPin[] = [];
@@ -865,11 +871,15 @@ export const jvm: LanguageDef = {
       else missing.push("the Java version (.java-version, or the release or toolchain the build sets)");
       if (isMaven(tree, dir)) {
         const props = rel(dir, ".mvn/wrapper/maven-wrapper.properties");
+        const uniMaven = universalToolchainPin(tree, dir, "maven");
         if (exists(join(tree, props)) && exists(join(tree, dir, "mvnw"))) found.push(props);
+        else if (uniMaven) found.push(uniMaven.file);
         else missing.push("the Maven version (a committed Maven Wrapper, mvnw and .mvn/wrapper/maven-wrapper.properties)");
       } else {
         const props = rel(dir, "gradle/wrapper/gradle-wrapper.properties");
+        const uniGradle = universalToolchainPin(tree, dir, "gradle");
         if (exists(join(tree, props)) && exists(join(tree, dir, "gradlew"))) found.push(props);
+        else if (uniGradle) found.push(uniGradle.file);
         else missing.push("the Gradle version (a committed Gradle Wrapper, gradlew and gradle/wrapper/gradle-wrapper.properties)");
       }
       return { found, missing };

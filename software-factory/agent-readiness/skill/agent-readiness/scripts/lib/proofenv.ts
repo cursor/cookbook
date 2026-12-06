@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { fail, nowIso, shellQuote } from "./util.ts";
 import type { Executor } from "./replay.ts";
 import type { Rubric } from "./rubric.ts";
@@ -183,14 +183,201 @@ export function provesIn(rubric: Rubric, kind: ProofKind): boolean {
 }
 
 // What the audit sets itself rather than inheriting: a git identity, so tests that commit work,
-// and the time zone. The locale stays as it was (the image's default in a container, this
-// machine's on the host): the diagnosis reads tool output in the plain quotes the C locale prints.
+// and the time zone. Containers additionally normalize LANG/LC_ALL in container.ts; on the host
+// the locale stays as the machine set it so macOS and non-C.UTF-8 hosts keep working.
 // The identity is a git config file at system scope, git's lowest, so an identity a test sets in its
 // own repo or home config wins, as on CI. GIT_AUTHOR_* variables would override it there.
 export const GIT_IDENTITY = { name: "Agent Readiness", email: "readiness@audit.invalid" };
 export const GIT_IDENTITY_CONFIG = `[user]\n\tname = ${GIT_IDENTITY.name}\n\temail = ${GIT_IDENTITY.email}\n`;
 export function normalizedEnv(gitConfig: string): Record<string, string> {
-  return { GIT_CONFIG_SYSTEM: gitConfig, TZ: "UTC" };
+  const base: Record<string, string> = { GIT_CONFIG_SYSTEM: gitConfig, TZ: "UTC" };
+  // In host/VM mode (not a container's fixed GIT_CONFIG path), forward validated registry-file
+  // config env vars (NPM_CONFIG_USERCONFIG, PIP_CONFIG_FILE, UV_CONFIG_FILE) directly.
+  if (gitConfig !== "/tmp/readiness-gitconfig" && process.env[REGISTRY_FILES_ENV]) {
+    for (const mount of registryFileMounts(process.env)) {
+      if (mount.hostEnv) Object.assign(base, mount.hostEnv);
+    }
+  }
+  return base;
+}
+
+// Private dependency registry configuration files passed via `--registry-file <path>`, mounted
+// read-only inside audit containers (never copied into the repo and never logged by content).
+export const REGISTRY_FILES_ENV = "SA_READINESS_REGISTRY_FILES";
+export const REGISTRY_MOUNT_DIR = "/tmp/readiness-registry";
+const DEFAULT_CONTAINER_HOME = "/tmp/home";
+
+export type RegistryFileKind =
+  | "npmrc"
+  | "yarnrc"
+  | "pip_conf"
+  | "uv_toml"
+  | "netrc"
+  | "maven_settings"
+  | "gradle_properties"
+  | "nuget_config"
+  | "cargo_config"
+  | "composer_auth"
+  | "gemrc"
+  | "custom";
+
+export interface RegistryFileMount {
+  hostPath: string;
+  containerPath: string;
+  kind: RegistryFileKind;
+  env?: Record<string, string>;
+  hostEnv?: Record<string, string>;
+}
+
+const FORBIDDEN_REGISTRY_FILE = [
+  { re: /(?:^|\/)(?:docker|podman|containerd)\.sock$/i, why: "mounting container runtime sockets is forbidden" },
+  { re: /\/var\/run\/docker\.sock/i, why: "mounting /var/run/docker.sock is forbidden" },
+  { re: /(?:^|\/)\.ssh(?:\/|$)/i, why: "SSH directory files cannot be mounted via --registry-file" },
+  { re: /(?:^|\/)id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?$/i, why: "SSH keys cannot be mounted via --registry-file" },
+  { re: /^\/etc\/g?shadow$/i, why: "system credential databases cannot be mounted via --registry-file" },
+  { re: /(?:^|\/)\.agent-readiness(?:\/|$)/i, why: "audit records under .agent-readiness/ cannot be mounted via --registry-file" },
+] as const;
+
+function classifyRegistryFile(fullPath: string): RegistryFileKind {
+  const name = basename(fullPath);
+  const lower = name.toLowerCase();
+  const parent = basename(dirname(fullPath)).toLowerCase();
+  if (lower === ".npmrc" || lower === "npmrc") return "npmrc";
+  if (lower === ".yarnrc.yml" || lower === ".yarnrc") return "yarnrc";
+  if (lower === "pip.conf" || lower === "pip.ini") return "pip_conf";
+  if (lower === "uv.toml") return "uv_toml";
+  if (lower === ".netrc" || lower === "netrc") return "netrc";
+  if (lower === "settings.xml") return "maven_settings";
+  if (lower === "gradle.properties") return "gradle_properties";
+  if (lower === "nuget.config") return "nuget_config";
+  if (lower === "credentials.toml" || lower === "cargo-config.toml" || ((lower === "config.toml" || lower === "credentials") && parent === ".cargo")) return "cargo_config";
+  if (lower === "auth.json") return "composer_auth";
+  if (lower === ".gemrc" || lower === "gemrc") return "gemrc";
+  return "custom";
+}
+
+function mountSpecFor(kind: RegistryFileKind, hostPath: string, homeDir: string): Pick<RegistryFileMount, "containerPath" | "env" | "hostEnv"> {
+  const name = basename(hostPath);
+  switch (kind) {
+    case "npmrc": {
+      const containerPath = `${homeDir}/.npmrc`;
+      return {
+        containerPath,
+        env: { NPM_CONFIG_USERCONFIG: containerPath, npm_config_userconfig: containerPath },
+        hostEnv: { NPM_CONFIG_USERCONFIG: hostPath, npm_config_userconfig: hostPath },
+      };
+    }
+    case "yarnrc":
+      return { containerPath: `${homeDir}/${name.toLowerCase() === ".yarnrc" ? ".yarnrc" : ".yarnrc.yml"}` };
+    case "pip_conf": {
+      const containerPath = `${homeDir}/.config/pip/pip.conf`;
+      return {
+        containerPath,
+        env: { PIP_CONFIG_FILE: containerPath },
+        hostEnv: { PIP_CONFIG_FILE: hostPath },
+      };
+    }
+    case "uv_toml": {
+      const containerPath = `${homeDir}/.config/uv/uv.toml`;
+      return {
+        containerPath,
+        env: { UV_CONFIG_FILE: containerPath },
+        hostEnv: { UV_CONFIG_FILE: hostPath },
+      };
+    }
+    case "netrc":
+      return { containerPath: `${homeDir}/.netrc` };
+    case "maven_settings":
+      return { containerPath: `${homeDir}/.m2/settings.xml` };
+    case "gradle_properties":
+      return { containerPath: `${homeDir}/.gradle/gradle.properties` };
+    case "nuget_config":
+      return { containerPath: `${homeDir}/.nuget/NuGet/NuGet.Config` };
+    case "cargo_config": {
+      const targetName = name.toLowerCase() === "cargo-config.toml" ? "config.toml" : name;
+      return { containerPath: `${homeDir}/.cargo/${targetName}` };
+    }
+    case "composer_auth":
+      return { containerPath: `${homeDir}/.composer/auth.json` };
+    case "gemrc":
+      return { containerPath: `${homeDir}/.gemrc` };
+    case "custom": {
+      const safeName = name.replace(/[^A-Za-z0-9._-]/g, "_") || "registry.conf";
+      return { containerPath: `${REGISTRY_MOUNT_DIR}/${safeName}` };
+    }
+    default: {
+      const _exhaustive: never = kind;
+      throw new Error(`Unhandled registry file kind: ${String(_exhaustive)}`);
+    }
+  }
+}
+
+function assertSafeRegistryPath(p: string): void {
+  const norm = p.replace(/\\/g, "/");
+  for (const rule of FORBIDDEN_REGISTRY_FILE) {
+    if (rule.re.test(norm)) fail(`--registry-file refused (${p}): ${rule.why}.`);
+  }
+}
+
+export function parseRegistryFileSpec(raw: string | readonly string[] | undefined): string[] {
+  if (!raw) return [];
+  const items: readonly string[] = typeof raw === "string" ? (raw.includes("\n") ? raw.split("\n") : raw.split(",")) : raw;
+  return items.map((s) => s.trim()).filter(Boolean);
+}
+
+export function formatRegistryFilesEnv(files: readonly string[]): string {
+  return files.join("\n");
+}
+
+export interface ResolveRegistryFileOptions {
+  homeDir?: string;
+  cwd?: string;
+  env?: Record<string, string | undefined>;
+}
+
+export function resolveRegistryFile(inputPath: string, opts: ResolveRegistryFileOptions = {}): RegistryFileMount {
+  const trimmed = inputPath.trim();
+  if (!trimmed) fail("--registry-file takes a file path.");
+  const hostHome = (opts.env ?? process.env).HOME ?? "";
+  const expanded = trimmed.startsWith("~/") && hostHome ? join(hostHome, trimmed.slice(2)) : trimmed;
+  const candidate = resolve(opts.cwd ?? process.cwd(), expanded);
+  assertSafeRegistryPath(candidate);
+  if (!existsSync(candidate)) fail(`--registry-file path does not exist: ${trimmed}`);
+  const real = realpathSync(candidate);
+  assertSafeRegistryPath(real);
+  let st;
+  try {
+    st = statSync(real);
+  } catch {
+    fail(`--registry-file path cannot be read: ${trimmed}`);
+  }
+  if (!st.isFile()) fail(`--registry-file must be a regular file, not a directory or special file: ${trimmed}`);
+  const kind = classifyRegistryFile(real);
+  const spec = mountSpecFor(kind, real, opts.homeDir ?? DEFAULT_CONTAINER_HOME);
+  return { hostPath: real, kind, ...spec };
+}
+
+export function registryFileMounts(
+  env: Record<string, string | undefined> = process.env,
+  opts: ResolveRegistryFileOptions = {},
+): RegistryFileMount[] {
+  const raw = env[REGISTRY_FILES_ENV];
+  if (!raw?.trim()) return [];
+  const entries = parseRegistryFileSpec(raw);
+  const mounts: RegistryFileMount[] = [];
+  const byTarget = new Map<string, string>();
+  for (const entry of entries) {
+    const mount = resolveRegistryFile(entry, { ...opts, env });
+    const prev = byTarget.get(mount.containerPath);
+    if (prev && prev !== mount.hostPath) {
+      fail(`--registry-file mounts ${prev} and ${mount.hostPath} to the same container path (${mount.containerPath}); pass only one file for that registry.`);
+    }
+    if (!prev) {
+      byTarget.set(mount.containerPath, mount.hostPath);
+      mounts.push(mount);
+    }
+  }
+  return mounts;
 }
 
 const MARK = "readiness-canary";

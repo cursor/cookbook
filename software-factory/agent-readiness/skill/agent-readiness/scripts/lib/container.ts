@@ -4,8 +4,8 @@ import { hostname } from "node:os";
 import { basename, dirname, isAbsolute } from "node:path";
 import { IDLE_MARK, IDLE_OFFLINE, OOM_MARK } from "./diagnose.ts";
 import { pinnedRef } from "./images.ts";
-import { GIT_IDENTITY_CONFIG, METADATA_HOSTS, METADATA_IPS, isMetadataAddress, metadataBlockScript, metadataProbeScript, normalizedEnv, parseMetadataProbe, stripMetadataFromNoProxy } from "./proofenv.ts";
-import type { MetadataEgressCheck } from "./proofenv.ts";
+import { GIT_IDENTITY_CONFIG, METADATA_HOSTS, METADATA_IPS, REGISTRY_FILES_ENV, isMetadataAddress, metadataBlockScript, metadataProbeScript, normalizedEnv, parseMetadataProbe, registryFileMounts, stripMetadataFromNoProxy } from "./proofenv.ts";
+import type { MetadataEgressCheck, RegistryFileMount } from "./proofenv.ts";
 import { runCommand } from "./run.ts";
 import type { RunOutcome } from "./run.ts";
 import { onTeardown, ownerGone } from "./teardown.ts";
@@ -342,9 +342,28 @@ export function postInstallImageTag(name: string): string {
   return `readiness-postinstall-${safe}:latest`;
 }
 
+// Deterministic UTF-8 locale inside audit containers, with safe fallback to C when the image
+// doesn't ship C.UTF-8 so locale-dependent sorting/encoding never causes flaky audit diffs.
+export const CONTAINER_LOCALE = "C.UTF-8";
+export const FALLBACK_LOCALE = "C";
+
+export function containerLocaleEnv(locale: string = CONTAINER_LOCALE): Record<string, string> {
+  return { LANG: locale, LC_ALL: locale };
+}
+
+export function localeProbeCommand(): string {
+  return `if command -v locale >/dev/null 2>&1; then if locale -a 2>/dev/null | grep -qiE '^c\\.utf-?8$'; then echo ${CONTAINER_LOCALE}; else echo ${FALLBACK_LOCALE}; fi; else w=$(LC_ALL=${CONTAINER_LOCALE} LANG=${CONTAINER_LOCALE} bash -c 'true' 2>&1); if [ -z "$w" ]; then echo ${CONTAINER_LOCALE}; else echo ${FALLBACK_LOCALE}; fi; fi`;
+}
+
+export function parseLocaleProbe(ok: boolean, output: string): string {
+  if (!ok) return FALLBACK_LOCALE;
+  const last = output.trim().split(/\r?\n/).pop()?.trim() ?? "";
+  return last === CONTAINER_LOCALE ? CONTAINER_LOCALE : FALLBACK_LOCALE;
+}
+
 // Starts a fresh container from a committed post-install snapshot with `--network none` so the
 // confirmation run starts completely offline with no online-warmed container caches.
-export function freshOfflineStartArgs(name: string, snapshotImage: string, hostDir: string, limits: Limits | null = null, lifetimeSec = DEFAULT_LIFETIME_SEC): string[] {
+export function freshOfflineStartArgs(name: string, snapshotImage: string, hostDir: string, limits: Limits | null = null, lifetimeSec = DEFAULT_LIFETIME_SEC, locale: string = CONTAINER_LOCALE): string[] {
   const args = [
     "run",
     "-d",
@@ -372,7 +391,7 @@ export function freshOfflineStartArgs(name: string, snapshotImage: string, hostD
   ];
   args.push("--cap-drop=ALL", ...CAPS_ADDED.map((c) => `--cap-add=${c}`), "--security-opt", "no-new-privileges", "--init");
   args.push(...metadataBlockArgs());
-  for (const [k, v] of Object.entries(normalizedEnv(GIT_CONFIG))) args.push("-e", `${k}=${v}`);
+  for (const [k, v] of Object.entries({ ...normalizedEnv(GIT_CONFIG), ...containerLocaleEnv(locale) })) args.push("-e", `${k}=${v}`);
   if (limits) {
     if (limits.cpus) args.push("--cpus", String(limits.cpus));
     args.push("--memory", `${limits.memoryMb}m`, "--memory-swap", `${limits.memoryMb}m`, "--pids-limit", String(limits.pids));
@@ -388,13 +407,13 @@ export function wipeOnlineCachesCommand(markerFile: string): string {
   return `if [ -f ${m} ]; then find ${HOME_DIR} /tmp/cache -maxdepth 8 -type f -newer ${m} -delete 2>/dev/null; find ${HOME_DIR} -depth -type d -empty -delete 2>/dev/null; rm -f ${m}; fi; true`;
 }
 
-export function startArgs(name: string, image: string, hostDir: string, limits: Limits | null = null, env: Record<string, string | undefined> = process.env, pathExists: (p: string) => boolean = existsSync, lifetimeSec = DEFAULT_LIFETIME_SEC): string[] {
+export function startArgs(name: string, image: string, hostDir: string, limits: Limits | null = null, env: Record<string, string | undefined> = process.env, pathExists: (p: string) => boolean = existsSync, lifetimeSec = DEFAULT_LIFETIME_SEC, locale: string = CONTAINER_LOCALE, registryMounts?: readonly RegistryFileMount[]): string[] {
   const args = ["run", "-d", "--rm", "--name", name, "--label", `${OWNER_PID_LABEL}=${process.pid}`, "--label", `${OWNER_HOST_LABEL}=${hostname()}`, "-v", `${hostDir}:/work`, "-w", "/work", "-e", "CI=1", "-e", `HOME=${HOME_DIR}`, "-e", `npm_config_store_dir=${PNPM_STORE}`, "-e", `pnpm_config_store_dir=${PNPM_STORE}`];
   args.push("--cap-drop=ALL", ...CAPS_ADDED.map((c) => `--cap-add=${c}`), "--security-opt", "no-new-privileges");
   // An init as PID 1 reaps orphaned processes. Without it a killed child stays a zombie, and a test
   // that checks its process tree was stopped (kill -0) sees it as still running.
   args.push("--init", ...metadataBlockArgs());
-  for (const [k, v] of Object.entries(normalizedEnv(GIT_CONFIG))) args.push("-e", `${k}=${v}`);
+  for (const [k, v] of Object.entries({ ...normalizedEnv(GIT_CONFIG), ...containerLocaleEnv(locale) })) args.push("-e", `${k}=${v}`);
   if (limits) {
     if (limits.cpus) args.push("--cpus", String(limits.cpus));
     args.push("--memory", `${limits.memoryMb}m`, "--memory-swap", `${limits.memoryMb}m`, "--pids-limit", String(limits.pids));
@@ -413,6 +432,16 @@ export function startArgs(name: string, image: string, hostDir: string, limits: 
     const path = env[key];
     if (!path || !isAbsolute(path) || !pathExists(path)) continue;
     args.push("-e", key, "-v", `${path}:${path}:ro`);
+  }
+  const mounts = registryMounts ?? (env[REGISTRY_FILES_ENV] ? registryFileMounts(env, { homeDir: HOME_DIR }) : []);
+  for (const mount of mounts) {
+    if (isDockerSocketPath(mount.hostPath) || isDockerSocketPath(mount.containerPath)) {
+      fail(DOCKER_SOCKET_MOUNT_REFUSED);
+    }
+    args.push("-v", `${mount.hostPath}:${mount.containerPath}:ro`);
+    for (const [k, v] of Object.entries(mount.env ?? {})) {
+      args.push("-e", `${k}=${v}`);
+    }
   }
   args.push(pinnedRef(image), "sleep", String(Math.max(60, Math.round(lifetimeSec))));
   return args;
@@ -537,6 +566,8 @@ export class ContainerSession {
   // Processes the kernel stopped at the memory limit so far, from the container's cgroup.
   oomKills = 0;
   pullTimeoutMs = pullTimeoutMs();
+  // Active container locale: C.UTF-8 when the image supports it, falling back cleanly to C.
+  locale: string = CONTAINER_LOCALE;
   // Result of probing/blocking cloud metadata IPs during online setup phases.
   metadataEgress: MetadataEgressCheck | null = null;
   blockedBy: string | null = null;
@@ -597,6 +628,8 @@ export class ContainerSession {
       }
       this.asImageUser(`printf %s ${shellQuote(GIT_IDENTITY_CONFIG)} > ${GIT_CONFIG} && chmod 644 ${GIT_CONFIG}`, 30000);
       this.reclaimHome();
+      const loc = this.asImageUser(localeProbeCommand(), 15000);
+      this.locale = parseLocaleProbe(loc.ok, loc.output);
       const meta = this.enforceMetadataBlock();
       if (!meta.ok && meta.reachableIps.length > 0) {
         this.remove();
@@ -618,7 +651,8 @@ export class ContainerSession {
     }
     const user = opts.imageUser ? null : this.user;
     const execId = randomHex(6);
-    const env = [...(opts.registry ? this.registryEnv : []), ...Object.entries(opts.env ?? {}).map(([k, v]) => `${k}=${v}`)];
+    const localeEnv = this.locale !== CONTAINER_LOCALE ? Object.entries(containerLocaleEnv(this.locale)).map(([k, v]) => `${k}=${v}`) : [];
+    const env = [...localeEnv, ...(opts.registry ? this.registryEnv : []), ...Object.entries(opts.env ?? {}).map(([k, v]) => `${k}=${v}`)];
     const argv = [this.runtime.bin, ...execArgs(this.name, command, cwd, user, env, execId)].map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(" ");
     let out = await runCommand(argv, process.cwd(), process.env as Record<string, string>, timeoutSec);
     if (out.timedOut) {
@@ -640,7 +674,8 @@ export class ContainerSession {
   }
 
   asImageUser(command: string, timeoutMs = 300000, opts: { registry?: boolean } = {}): { ok: boolean; output: string } {
-    const r = spawnSync(this.runtime.bin, imageUserArgs(this.name, command, opts.registry ? this.registryEnv : []), { encoding: "utf8", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
+    const localeEnv = this.locale !== CONTAINER_LOCALE ? Object.entries(containerLocaleEnv(this.locale)).map(([k, v]) => `${k}=${v}`) : [];
+    const r = spawnSync(this.runtime.bin, imageUserArgs(this.name, command, [...localeEnv, ...(opts.registry ? this.registryEnv : [])]), { encoding: "utf8", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
     return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
   }
 
@@ -690,7 +725,7 @@ export class ContainerSession {
   confirmInFreshContainer(): boolean {
     if (!this.postInstallSnapshot) return false;
     const freshName = `${this.name}-confirm-${randomHex(3)}`;
-    const args = freshOfflineStartArgs(freshName, this.postInstallSnapshot, this.hostDir, this.limits, this.lifetimeSec);
+    const args = freshOfflineStartArgs(freshName, this.postInstallSnapshot, this.hostDir, this.limits, this.lifetimeSec, this.locale);
     const started = spawnSync(this.runtime.bin, args, { encoding: "utf8", timeout: 120000 });
     if (started.status !== 0) return false;
     const oldName = this.name;

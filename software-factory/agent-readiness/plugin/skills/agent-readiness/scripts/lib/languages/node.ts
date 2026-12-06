@@ -7,6 +7,7 @@ import { importedFiles, plantable, reachingTests } from "./imports.ts";
 import type { ContractContext, Ecosystem, LanguageDef, ToolSetup } from "./language.ts";
 import { typecheckProbe } from "./probes.ts";
 import { isNodeTestFile } from "./test-paths.ts";
+import { universalToolchainPin } from "./toolchain-pins.ts";
 
 export interface PackageJson {
   name?: string;
@@ -223,6 +224,10 @@ function nodeImage(tree: string, dirs: string[]): string {
     for (const f of [".nvmrc", ".node-version"]) {
       if (exists(join(tree, dir, f))) major = nodeMajor(readText(join(tree, dir, f)), true);
       if (major) break;
+    }
+    if (!major) {
+      const uni = universalToolchainPin(tree, dir, "node");
+      if (uni) major = nodeMajor(uni.version, true);
     }
     if (!major && exists(join(tree, dir, "package.json"))) {
       try {

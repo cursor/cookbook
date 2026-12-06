@@ -5,6 +5,7 @@ import { exists, readText } from "../util.ts";
 import { isMakeTestInvocation, isNonHermeticCommand, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { sameFolder } from "./coverage.ts";
 import type { Ecosystem, LanguageDef } from "./language.ts";
+import { universalToolchainPin } from "./toolchain-pins.ts";
 
 // Owned by the Go and Rust group.
 
@@ -201,11 +202,14 @@ const GO_MINORS = Object.keys(GO_IMAGES).map((t) => Number(t.match(/1\.(\d+)/)![
 
 const goMod = (tree: string, dir: string) => (exists(join(tree, dir, "go.mod")) ? readText(join(tree, dir, "go.mod")) : "");
 
-// The Go minor the module asks for: the higher of its go line and its toolchain line.
+// The Go minor the module asks for: the higher of its go line and its toolchain line,
+// falling back to universal version-manager pins (mise.toml, .mise.toml, .tool-versions).
 export function goMinor(tree: string, dir: string): number | null {
   const text = goMod(tree, dir);
   const minors = [text.match(/^go\s+1\.(\d+)/m)?.[1], text.match(/^toolchain\s+go1\.(\d+)/m)?.[1]].filter((x): x is string => Boolean(x)).map(Number);
-  return minors.length ? Math.max(...minors) : null;
+  if (minors.length) return Math.max(...minors);
+  const uni = universalToolchainPin(tree, dir, "go")?.version.match(/^(?:go)?1\.(\d+)/)?.[1];
+  return uni ? Number(uni) : null;
 }
 
 // The image's Go never fetches a newer toolchain (GOTOOLCHAIN=local), so the image is the first
@@ -299,7 +303,9 @@ export const go: LanguageDef = {
     doctor: "go version",
     pins: (tree, dir) => {
       const rel = dir === "." ? "go.mod" : `${dir}/go.mod`;
-      return /^go\s+1\.\d+/m.test(goMod(tree, dir)) ? { found: [rel], missing: [] } : { found: [], missing: ["the Go version (the go line in go.mod)"] };
+      if (/^go\s+1\.\d+/m.test(goMod(tree, dir))) return { found: [rel], missing: [] };
+      const uni = universalToolchainPin(tree, dir, "go");
+      return uni ? { found: [uni.file], missing: [] } : { found: [], missing: ["the Go version (the go line in go.mod)"] };
     },
     commands: (tree, comp) => {
       const vet = declaredBy(tree, comp.path, /\bgo vet\b/);

@@ -6,6 +6,7 @@ import { withInlineTests } from "./coverage.ts";
 import { braceSites, declaredBy, ownedFiles } from "./go.ts";
 import type { BraceSyntax } from "./go.ts";
 import type { Ecosystem, LanguageDef } from "./language.ts";
+import { universalToolchainPin } from "./toolchain-pins.ts";
 
 // Owned by the Go and Rust group.
 
@@ -74,9 +75,11 @@ export function toolchainFile(tree: string, dir: string): string | null {
 
 export function rustChannel(tree: string, dir: string): string | null {
   const file = toolchainFile(tree, dir);
-  if (!file) return null;
-  const text = readText(join(tree, file));
-  return text.match(/^\s*channel\s*=\s*["']([^"']+)["']/m)?.[1] ?? (/^[\w.-]+\s*$/.test(text.trim()) ? text.trim() : null);
+  if (file) {
+    const text = readText(join(tree, file));
+    return text.match(/^\s*channel\s*=\s*["']([^"']+)["']/m)?.[1] ?? (/^[\w.-]+\s*$/.test(text.trim()) ? text.trim() : null);
+  }
+  return universalToolchainPin(tree, dir, "rust")?.version ?? null;
 }
 
 // Pinned on Nov 15, 2026 (`docker buildx imagetools inspect`): multi-arch indexes with amd64 and arm64.
@@ -611,7 +614,9 @@ export const rust: LanguageDef = {
     doctor: "cargo --version && rustc --version",
     pins: (tree, dir) => {
       const file = toolchainFile(tree, dir);
-      return file ? { found: [file], missing: [] } : { found: [], missing: ["the Rust toolchain (rust-toolchain.toml)"] };
+      if (file) return { found: [file], missing: [] };
+      const uni = universalToolchainPin(tree, dir, "rust");
+      return uni ? { found: [uni.file], missing: [] } : { found: [], missing: ["the Rust toolchain (rust-toolchain.toml)"] };
     },
     commands: (tree, comp) => {
       const ws = scope(tree, comp);

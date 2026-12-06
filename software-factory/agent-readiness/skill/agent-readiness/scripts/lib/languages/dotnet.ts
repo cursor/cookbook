@@ -5,6 +5,7 @@ import { ciForPath, ciMakeTest, ciTaskRunnerTest, isMakeTestInvocation, isNonHer
 import { namedAfter } from "./coverage.ts";
 import { cLikeQuoted, cLikeSites } from "./jvm.ts";
 import type { ContractContext, DraftCommand, Ecosystem, LanguageDef, ToolSetup } from "./language.ts";
+import { universalToolchainPin } from "./toolchain-pins.ts";
 
 // Microsoft's install script, pinned to a commit of dotnet/install-scripts and checked against its
 // digest before it runs as root in the audit's container: the pattern the audit flags in a repo's
@@ -371,10 +372,12 @@ function sdkPin(tree: string, path: string): { version: string; rollForward: str
   return version ? { version, rollForward: text.match(/"rollForward"\s*:\s*"([^"]+)"/)?.[1] ?? "patch" } : null;
 }
 
-// The SDK global.json pins, else the newest target framework the projects name (net8.0, net9.0).
+// The SDK global.json or universal version manager pins, else the newest target framework the projects name (net8.0, net9.0).
 export function sdkFor(tree: string, path: string): number {
   const pin = globalJson(tree, path);
-  const pinned = pin ? Number(readText(join(tree, pin)).match(/"version"\s*:\s*"(\d+)\./)?.[1] ?? NaN) : NaN;
+  const fromGlobal = pin ? Number(readText(join(tree, pin)).match(/"version"\s*:\s*"(\d+)\./)?.[1] ?? NaN) : NaN;
+  const fromUni = Number(universalToolchainPin(tree, path, "dotnet")?.version.match(/^(\d+)(?:\.|$)/)?.[1] ?? NaN);
+  const pinned = Number.isFinite(fromGlobal) ? fromGlobal : fromUni;
   const frameworks = portable(tree, path)
     .flatMap((f) => [...readText(join(tree, path, f)).matchAll(/<TargetFrameworks?>([^<]+)</g)].flatMap((m) => [...m[1].matchAll(/\bnet(\d+)\.\d/g)].map((x) => Number(x[1]))));
   const want = Number.isFinite(pinned) ? pinned : frameworks.length ? Math.max(...frameworks) : DEFAULT_SDK;
@@ -651,7 +654,9 @@ export const dotnet: LanguageDef = {
     doctor: "dotnet --version",
     pins: (tree, dir) => {
       const pin = globalJson(tree, dir);
-      return pin && /"version"\s*:/.test(readText(join(tree, pin))) ? { found: [pin], missing: [] } : { found: [], missing: ["the .NET SDK version (the sdk version in global.json)"] };
+      if (pin && /"version"\s*:/.test(readText(join(tree, pin)))) return { found: [pin], missing: [] };
+      const uni = universalToolchainPin(tree, dir, "dotnet");
+      return uni ? { found: [uni.file], missing: [] } : { found: [], missing: ["the .NET SDK version (the sdk version in global.json)"] };
     },
     commands: (tree, comp, ctx) => dotnetCommands(tree, comp.path, ctx),
     // A global.json that pins a feature band the image doesn't ship, such as 10.0.100 under the

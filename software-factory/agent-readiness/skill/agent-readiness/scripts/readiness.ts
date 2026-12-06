@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { inventory, orgSkillBuilders } from "./lib/assets.ts";
+import { applySelectiveRepoWideAttribution } from "./lib/attribute.ts";
 import { addContractCommand, checkComponent, discoverContract } from "./lib/contract.ts";
 import { compareAudits, weakeningFlags } from "./lib/diff.ts";
 import { addEvidence, recordObservation } from "./lib/evidence.ts";
@@ -29,7 +30,7 @@ import type { CheckLayerSelection } from "./lib/check.ts";
 import { cleanupLeftovers } from "./lib/cleanup.ts";
 import { composeServices, renderEnvFiles, renderVerifySkill, serviceKey, writeFiles } from "./lib/skill.ts";
 import { staticSignals } from "./lib/signals.ts";
-import { instructionItems, safetyScan } from "./lib/static.ts";
+import { applyUniversalToolchainPins, instructionItems, safetyScan } from "./lib/static.ts";
 import type { NarrationChoices } from "./lib/model.ts";
 import { WORKS_LEAD, slotErrors } from "./lib/model.ts";
 import type { Audit, CommandKind, CondId, Level, Narration, Result, Roadmap, ScanBound, ScenarioId, ScenarioSpec, Strength, Tier } from "./lib/types.ts";
@@ -37,9 +38,10 @@ import { exists, fail, git, nowIso, randomHex, readJson, readText, sha256, today
 import { WAIVER_FILE, applyWaivers, loadWaivers } from "./lib/waivers.ts";
 import { CONFIG_FILE, applyCommandConfig, isConfigCommand, loadCommandConfig } from "./lib/config.ts";
 import { assertDraft, commitReader, compareUpstreamRelease, currentDraftId, initAudit, loadDraft, paths, refreshTree, releaseManifest, resolveRepo, saveDraft, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
-import { disposableAnswer } from "./lib/proofenv.ts";
+import { REGISTRY_FILES_ENV, disposableAnswer, formatRegistryFilesEnv, parseRegistryFileSpec, registryFileMounts } from "./lib/proofenv.ts";
 
-const BOOLEAN = new Set(["images", "force", "remediate", "inherit-env", "allow-host", "no-mutants", "held-out", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "smoke", "all", "help"]);
+const BOOLEAN = new Set(["images", "force", "remediate", "inherit-env", "allow-host", "no-mutants", "held-out", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "smoke", "all", "seal", "no-seal", "help"]);
+const MULTI_VALUE = new Set(["registry-file"]);
 
 const MIN_NODE: [number, number] = [22, 14];
 
@@ -59,12 +61,16 @@ function parse(argv: string[]): Args {
     }
     if (a.startsWith("--")) {
       const [key, inline] = a.slice(2).split(/=(.*)/s, 2);
-      if (inline !== undefined) flags[key] = inline;
+      const setFlag = (val: string | boolean) => {
+        if (MULTI_VALUE.has(key) && typeof val === "string" && typeof flags[key] === "string") flags[key] = `${flags[key]}\n${val}`;
+        else flags[key] = val;
+      };
+      if (inline !== undefined) setFlag(inline);
       else if (BOOLEAN.has(key)) flags[key] = true;
       else {
         const next = argv[i + 1];
         if (next === undefined || next.startsWith("--") || next === "-h") fail(missingValueMessage(positional[0], key));
-        flags[key] = next;
+        setFlag(next);
         i++;
       }
     } else positional.push(a);
@@ -151,13 +157,18 @@ function agentHistory(repo: string): string | null {
   return [branches.length ? `${branches.length} agent branch ${branches.length === 1 ? "merge" : "merges"}` : "", trailers.length ? `${trailers.length} agent co-author ${trailers.length === 1 ? "trailer" : "trailers"}` : ""].filter(Boolean).join(" and ");
 }
 
+function parseRegistryEnv(raw: string | undefined): string[] {
+  const vars = csv(raw);
+  for (const k of vars) if (!/^[A-Z_][A-Z0-9_]*$/.test(k)) fail(`--registry-env takes variable names, not values: ${k}`);
+  for (const k of vars) if (k.startsWith("SA_")) fail(`--registry-env can't pass ${k}: the audit's own settings, such as the seal key, never reach the repo's code.`);
+  return vars;
+}
+
 function cmdInit(a: Args): void {
   const scenarios: ScenarioSpec[] = scenarioIds(a).map((id) => ({ id, components: ["*"] }));
   const tier = str(a, "tier", "local-exec") as Tier;
   if (!TIERS.includes(tier)) fail(`--tier must be one of ${TIERS.join(", ")}`);
-  const registryEnv = csv(opt(a, "registry-env"));
-  for (const k of registryEnv) if (!/^[A-Z_][A-Z0-9_]*$/.test(k)) fail(`--registry-env takes variable names, not values: ${k}`);
-  for (const k of registryEnv) if (k.startsWith("SA_")) fail(`--registry-env can't pass ${k}: the audit's own settings, such as the seal key, never reach the repo's code.`);
+  const registryEnv = parseRegistryEnv(opt(a, "registry-env"));
   const { audit, local, abandoned } = initAudit({ repo: repoOf(a), scenarios, tier, registryEnv, inheritEnv: Boolean(a.flags["inherit-env"]), force: Boolean(a.flags.force) });
   if (abandoned) log(`Abandoned ${abandoned}: its draft and audit tree are removed.`);
   for (const gone of reapOrphans(process.env.SA_READINESS_RUNTIME || "auto")) log(`Removed ${gone}, left by an audit that was stopped before it could clean up.`);
@@ -178,6 +189,7 @@ function cmdScan(a: Args): void {
   const bound: ScanBound = { until: Date.now() + boundMinutes * 60000, scope: { boundMinutes, files: 0, fileCap: null, secrets: { scanned: 0, total: 0 }, assetHistory: { read: 0, total: 0 } } };
   refreshTree(repo, audit.repo.commit, local.tree);
   const profile = buildProfile(repo, local.tree, rubric, audit.repo.commit);
+  profile.toolchain = applyUniversalToolchainPins(local.tree, profile);
   profile.scope = bound.scope;
   if (profile.sharesUnread) log(`Change shares couldn't be read (${profile.sharesUnread}), so every component's share reads 0% and the coverage line says so.`);
   audit.profile = profile;
@@ -311,6 +323,7 @@ async function cmdRun(a: Args): Promise<void> {
       const ev = evidenceFromPhase(audit, ex, r, registryValues);
       log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${verdictWord(ev, rubric)}${r.diagnosis ? ` (${r.diagnosis.detail})` : ""}`);
     }
+    applySelectiveRepoWideAttribution(audit.evidence, audit.profile.components.filter((c) => c.assessed), scratch.dir);
     recordHostConsent(audit, repo);
     if (a.flags.instructions) {
       for (const item of audit.instructions.filter((i) => i.category === "replay" && i.staticResult === "pass")) {
@@ -351,6 +364,8 @@ async function cmdReplay(a: Args): Promise<void> {
   const { audit, local, paths: p } = loadDraft(repo);
   const rubric = loadRubric(audit.rubric);
   const before = audit.evidence.length;
+  const regMounts = registryFileMounts(process.env);
+  if (regMounts.length) log(`Mounting read-only registry config: ${regMounts.map((m) => basename(m.hostPath)).join(", ")}.`);
   try {
     await replay(audit, repo, local.tree, rubric, {
       component: opt(a, "component"),
@@ -366,12 +381,68 @@ async function cmdReplay(a: Args): Promise<void> {
   } catch (e) {
     // Whatever ran before the error is real evidence; keep it so `status` and a rerun can use it.
     if (audit.evidence.length > before) {
+      applySelectiveRepoWideAttribution(audit.evidence, audit.profile?.components.filter((c) => c.assessed) ?? []);
       saveDraft(p, audit);
       log(`Kept ${audit.evidence.length - before} results from before the error.`);
     }
     throw e;
   }
+  applySelectiveRepoWideAttribution(audit.evidence, audit.profile?.components.filter((c) => c.assessed) ?? []);
   saveDraft(p, audit);
+}
+
+function blockedComponentToRerun(audit: Audit, rubric: Rubric): string | undefined {
+  const assessed = audit.profile?.components.filter((c) => c.assessed) ?? [];
+  if (assessed.length <= 1) return undefined;
+  const needsRetry = (e: Audit["evidence"][number]) => {
+    const v = judge(e, rubric).verdict;
+    return v === "blocked" || v === "repo_fault" || v === "undetermined";
+  };
+  if (audit.evidence.some((e) => !e.supersededBy && e.component === "*" && needsRetry(e))) return undefined;
+  const failing = new Set<string>();
+  for (const e of audit.evidence) {
+    if (e.supersededBy || !e.component || e.component === "*") continue;
+    if (needsRetry(e)) failing.add(e.component);
+  }
+  return failing.size === 1 ? [...failing][0] : undefined;
+}
+
+async function cmdRerun(a: Args): Promise<void> {
+  const repo = repoOf(a);
+  const p = paths(repo);
+  const extraEnv = parseRegistryEnv(opt(a, "registry-env"));
+  const openId = currentDraftId(p);
+  if (openId) {
+    const { audit } = loadDraft(repo, openId);
+    if (extraEnv.length) audit.environment.registryEnv = [...new Set([...audit.environment.registryEnv, ...extraEnv])];
+    if (a.flags["inherit-env"]) audit.environment.inheritEnv = true;
+    saveDraft(p, audit);
+    if (!audit.profile) cmdScan(a);
+    const refreshed = loadDraft(repo, openId).audit;
+    const autoComp = !opt(a, "component") && !a.flags.all ? blockedComponentToRerun(refreshed, loadRubric(refreshed.rubric)) : undefined;
+    const replayArgs: Args = autoComp ? { positional: a.positional, flags: { ...a.flags, component: autoComp } } : a;
+    log(`Rerunning open draft ${openId}${autoComp ? ` (targeting ${autoComp})` : ""}${extraEnv.length ? ` with --registry-env ${extraEnv.join(",")}` : ""}.`);
+    await cmdReplay(replayArgs);
+    if (a.flags.seal) cmdSeal(a);
+    else log(`Rerun finished on draft ${openId}. Run \`readiness seal\` to write the updated report, or pass --seal next time.`);
+    return;
+  }
+  const ref = opt(a, "audit") ?? "latest";
+  if (ref === "latest" && !readHistory(p).some((h) => h.kind === "audit")) {
+    fail("No open draft or sealed audit found. Run `readiness audit` first.");
+  }
+  const prior = loadSealedAudit(p, ref).audit;
+  const tier = (opt(a, "tier") as Tier | undefined) ?? (prior.tier === "read-only" ? "local-exec" : prior.tier);
+  if (!TIERS.includes(tier)) fail(`--tier must be one of ${TIERS.join(", ")}`);
+  const scenarios = opt(a, "scenario") ? scenarioIds(a).map((id) => ({ id, components: ["*"] })) : prior.scenarios;
+  const registryEnv = [...new Set([...prior.environment.registryEnv, ...extraEnv])];
+  const inheritEnv = Boolean(a.flags["inherit-env"]) || prior.environment.inheritEnv;
+  const { audit } = initAudit({ repo, scenarios, tier, registryEnv, inheritEnv, force: true });
+  log(`Rerunning from sealed audit ${prior.id} as ${audit.id} (${tier})${registryEnv.length ? ` with --registry-env ${registryEnv.join(",")}` : ""}.`);
+  cmdScan(a);
+  await cmdReplay(a);
+  if (!a.flags["no-seal"]) cmdSeal(a);
+  else log(`Rerun finished on draft ${audit.id}. Run \`readiness seal\` when ready.`);
 }
 
 function cmdRecord(a: Args): void {
@@ -978,6 +1049,32 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
       "readiness scenario remove bug_fixes",
     ],
   },
+  rerun: {
+    group: "Audit",
+    summary: "Retry a blocked or private-dependency audit without starting from scratch.",
+    usage: "readiness rerun [options]",
+    options: [
+      "--registry-file <path>         Private registry config file mounted read-only (repeatable; e.g. ~/.npmrc, pip.conf, .netrc, settings.xml, NuGet.Config)",
+      "--registry-env <VARS>          Additional env variable names forwarded to installs",
+      "--component <id>               Limit rerun to one assessed component (auto-targets a lone blocked component on an open draft)",
+      "--all                          Rerun every component even when only one was blocked",
+      "--audit <id|latest>            Sealed audit to carry settings from when no draft is open (default: latest)",
+      "--seal                         Seal immediately after rerunning an open draft",
+      "--no-seal                      Leave the new draft open after rerunning from a sealed audit",
+      "--runtime <auto|docker|none>   Container runtime (default: SA_READINESS_RUNTIME or auto)",
+      "--image <ref>                  Override base image for all components",
+      "--memory <MB>                  Container memory limit in MiB",
+      "--no-mutants                   Skip planted-fault checks",
+      "--no-instructions              Skip instruction replay",
+      "--allow-host                   Allow host-mode fallback (requires user approval)",
+      "--repo <path>                  Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness rerun --registry-file ~/.npmrc",
+      "readiness rerun --registry-env NPM_TOKEN --seal",
+      "readiness rerun --registry-file ~/.m2/settings.xml --component api",
+    ],
+  },
   replay: {
     group: "Audit",
     summary: "Run the verification contract, planted faults and instruction checks in a clean environment.",
@@ -990,6 +1087,7 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
       "--runtime <auto|docker|none>   Container runtime (default: SA_READINESS_RUNTIME or auto)",
       "--image <ref>                  Override base image for all components",
       "--memory <MB>                  Container memory limit in MiB",
+      "--registry-file <path>         Private registry config file mounted read-only (repeatable; e.g. ~/.npmrc, pip.conf, .netrc, settings.xml, NuGet.Config)",
       "--budget-component <minutes>   Per-component time budget",
       "--budget-total <minutes>       Total replay time budget",
       "--allow-host                   Run in a scrubbed host copy when no container runtime is available (needs user approval)",
@@ -1114,6 +1212,7 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
       "--tier <read-only|local-exec|external-systems>   Permission tier (default: local-exec)",
       "--scenario <ids>                                 Optional comma-separated scenario breakdowns",
       "--registry-env <VARS>                            Env variable names forwarded to installs",
+      "--registry-file <path>                           Private registry config file mounted read-only (repeatable)",
       "--inherit-env                                    Pass shell env to host-mode runs, excluding credentials",
       "--runtime <auto|docker|none>                     Container runtime (default: auto)",
       "--image <ref>                                    Override base image for all components",
@@ -1163,6 +1262,7 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
       "--runtime <auto|docker|none>   Container runtime (default: SA_READINESS_RUNTIME or auto)",
       "--image <ref>                  Override base image",
       "--memory <MB>                  Container memory limit in MiB",
+      "--registry-file <path>         Private registry config file mounted read-only (repeatable)",
       "--allow-host                   Allow host-mode fallback (requires user approval)",
       "--repo <path>                  Target repository path (default: current directory)",
     ],
@@ -1469,6 +1569,11 @@ async function main(): Promise<void> {
     process.env[MEMORY_ENV] = memory;
     memoryOverride();
   }
+  const registryFiles = parseRegistryFileSpec(opt(a, "registry-file"));
+  if (registryFiles.length) {
+    process.env[REGISTRY_FILES_ENV] = formatRegistryFilesEnv(registryFiles);
+    registryFileMounts(process.env);
+  }
   const table: Record<string, (a: Args) => void | Promise<void>> = {
     check: cmdCheck,
     init: cmdInit,
@@ -1477,6 +1582,7 @@ async function main(): Promise<void> {
     scenario: cmdScenario,
     run: cmdRun,
     replay: cmdReplay,
+    rerun: cmdRerun,
     record: cmdRecord,
     outcomes: cmdOutcomes,
     narrate: cmdNarrate,

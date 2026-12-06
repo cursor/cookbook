@@ -9,6 +9,7 @@ import { importedFiles, plantable, reachingTests } from "./imports.ts";
 import type { ContractContext, Ecosystem, LanguageDef } from "./language.ts";
 import { typecheckProbe } from "./probes.ts";
 import { isPythonTestFile } from "./test-paths.ts";
+import { universalToolchainPin } from "./toolchain-pins.ts";
 
 export const VENV = ".readiness-venv";
 
@@ -1860,7 +1861,8 @@ function pythonFor(dirs: string[]): string {
 function pythonImage(tree: string, dir: string, pm: Profile["packageManager"]): string {
   const file = [dir, "."].map((d) => join(tree, d, ".python-version")).find(exists);
   const pv = file ? readText(file).trim().match(/^(\d+\.\d+)/)?.[1] : null;
-  const version = pv ?? pythonFor([join(tree, dir)]);
+  const uni = !pv ? universalToolchainPin(tree, dir, "python")?.version.match(/^(\d+\.\d+)/)?.[1] ?? null : null;
+  const version = pv ?? uni ?? pythonFor([join(tree, dir)]);
   return pm === "uv" ? `ghcr.io/astral-sh/uv:python${version}-trixie-slim` : `python:${version}-slim`;
 }
 

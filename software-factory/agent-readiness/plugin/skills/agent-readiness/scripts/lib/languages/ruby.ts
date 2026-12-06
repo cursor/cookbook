@@ -7,6 +7,7 @@ import { exists, listFiles, readText } from "../util.ts";
 import { ciForPath, ciMakeTest, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { inComponent, namedAfter } from "./coverage.ts";
 import type { ContractContext, DraftCommand, Ecosystem, LanguageDef } from "./language.ts";
+import { universalToolchainPin } from "./toolchain-pins.ts";
 
 // Owned by the PHP and Ruby group.
 
@@ -748,10 +749,11 @@ function rubyPin(tree: string, dir: string): { file: string; version: string } |
     const at = (f: string) => (d === "." ? f : `${d}/${f}`);
     const rv = read(tree, d, ".ruby-version").trim().replace(/^ruby-/, "");
     if (/^\d+\.\d+/.test(rv)) return { file: at(".ruby-version"), version: rv };
-    const tv = read(tree, d, ".tool-versions").match(/^ruby\s+(\d+\.\d+\S*)/m)?.[1];
-    if (tv) return { file: at(".tool-versions"), version: tv };
-    const mise = miseRubyVersion(tree, d);
-    if (mise && /^\d+\.\d+/.test(mise.version.replace(/^ruby-/, ""))) return { file: mise.file, version: mise.version.replace(/^ruby-/, "") };
+    const uni = universalToolchainPin(tree, d, "ruby");
+    if (uni) {
+      const ver = uni.version.replace(/^ruby-/, "");
+      if (/^\d+\.\d+/.test(ver)) return { file: uni.file, version: ver };
+    }
     const gf = read(tree, d, "Gemfile").match(/^\s*ruby\s*\(?\s*["'][~>=<\s]*(\d+\.\d+[\d.]*)["']/m)?.[1];
     if (gf) return { file: at("Gemfile"), version: gf };
   }

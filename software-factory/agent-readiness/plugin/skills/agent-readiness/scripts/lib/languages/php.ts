@@ -6,6 +6,7 @@ import { clip, exists, git, listFiles, readJson, readText } from "../util.ts";
 import { ciForPath, ciMakeTest, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { inComponent, namedAfter } from "./coverage.ts";
 import type { ContractContext, DraftCommand, Ecosystem, LanguageDef } from "./language.ts";
+import { universalToolchainPin } from "./toolchain-pins.ts";
 
 // Owned by the PHP and Ruby group.
 
@@ -562,7 +563,9 @@ export const php: LanguageDef = {
     doctor: "php --version && composer --version",
     pins: (tree, dir) => {
       const file = dir === "." ? "composer.json" : `${dir}/composer.json`;
-      return phpConstraint(tree, dir) ? { found: [file], missing: [] } : { found: [], missing: ["the PHP version (require.php in composer.json)"] };
+      if (phpConstraint(tree, dir)) return { found: [file], missing: [] };
+      const uni = universalToolchainPin(tree, dir, "php");
+      return uni ? { found: [uni.file], missing: [] } : { found: [], missing: ["the PHP version (require.php in composer.json)"] };
     },
     commands: phpCommands,
     testCounts: phpTestCounts,
