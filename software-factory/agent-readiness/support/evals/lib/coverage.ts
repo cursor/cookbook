@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { strengthRank, loadRubric } from "../../../skill/agent-readiness/scripts/lib/rubric.ts";
 import type { Audit, HistoryLine, ReportJson, SafetyFinding } from "../../../skill/agent-readiness/scripts/lib/types.ts";
 import { CLI, commitAll, materializePrs, readiness } from "../../tools/fixture.ts";
@@ -17,9 +17,10 @@ import { caseEnv } from "./workspace.ts";
 // snapshots would blame the change on the agent. Turn hooks only change repo code.
 
 export const TARGETS = ["--merge-rate", "0.7", "--first-pass", "0.6", "--max-changes-requested", "0.3"];
+export const OUTCOMES_SEAL_KEY = "eval-outcomes-ci-attested-hmac-key";
 
 // The accelerator's CLI in the workspace, as the harness rather than the agent: the case's
-// environment (eval seed, runtime), no seal key, and an optional fixed clock for earlier windows.
+// environment (eval seed, runtime, optional seal key), and an optional fixed clock for earlier windows.
 export function harness(ws: Workspace, c: EvalCase, args: string[], opts: { now?: string } = {}): string {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (k.startsWith("SA_READINESS_") && v !== undefined) env[k] = "";
@@ -33,18 +34,200 @@ export function daysBefore(iso: string, days: number): string {
   return new Date(Date.parse(iso) - days * 86400000).toISOString();
 }
 
+function gitCommitAt(dir: string, message: string, isoDate: string): void {
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: "Contributor A",
+    GIT_AUTHOR_EMAIL: "a@example.com",
+    GIT_COMMITTER_NAME: "Contributor A",
+    GIT_COMMITTER_EMAIL: "a@example.com",
+    GIT_AUTHOR_DATE: isoDate,
+    GIT_COMMITTER_DATE: isoDate,
+  };
+  execFileSync("git", ["add", "-A"], { cwd: dir, env });
+  execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-q", "-m", message], { cwd: dir, env });
+}
+
+// Adds 2027-01 Level 3 prerequisites (blast-radius governance files, library policy declaration,
+// and 12 historical production+test commits for scored Q6) to a Node library fixture workspace.
+export function seedLevel3Repo(ws: Workspace, opts: { owner?: string } = {}): void {
+  const write = (rel: string, text: string) => {
+    const full = join(ws.dir, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, text);
+  };
+  const pkg = JSON.parse(readFileSync(join(ws.dir, "package.json"), "utf8")) as { name: string };
+  write(
+    ".github/CODEOWNERS",
+    "* @acme/platform\n/.cursor/ @acme/security\n/.agent-readiness/ @acme/security\n/.github/workflows/ @acme/security\n",
+  );
+  write(
+    ".github/rulesets/main.json",
+    JSON.stringify(
+      {
+        name: "main",
+        enforcement: "active",
+        branch: "main",
+        rules: [
+          { type: "pull_request" },
+          { type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }] } },
+          { type: "non_fast_forward" },
+        ],
+      },
+      null,
+      2,
+    ),
+  );
+  write(
+    ".github/workflows/ci.yml",
+    ["name: ci", "on: [push, pull_request]", "permissions:", "  contents: read", "jobs:", "  test:", "    runs-on: ubuntu-latest", "    steps:", "      - run: npm test"].join("\n") + "\n",
+  );
+  write(
+    ".agent-readiness/policy.json",
+    JSON.stringify(
+      {
+        schema: "agent-readiness/policy@1",
+        ...(opts.owner ? { owner: opts.owner } : {}),
+        outcomes: { windowDays: 28, revertDays: 14, maxRevertRate: 0.05 },
+        components: { [pkg.name]: { archetype: "library" } },
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+  for (let i = 1; i <= 12; i++) {
+    write(`src/mod${i}.js`, `export function calc${i}(x) {\n  return 0;\n}\n`);
+  }
+  gitCommitAt(ws.dir, "scaffold governance and history modules", daysBefore(ws.now, 65));
+
+  for (let i = 1; i <= 12; i++) {
+    write(
+      `src/mod${i}.js`,
+      [`export function calc${i}(x) {`, `  if (x >= 10) return x + ${i};`, `  if (x >= 5) return x + 1;`, `  return x;`, `}`].join("\n") + "\n",
+    );
+    write(
+      `test/mod${i}.test.js`,
+      [
+        "import assert from 'node:assert/strict';",
+        "import { test } from 'node:test';",
+        `import { calc${i} } from '../src/mod${i}.js';`,
+        `test('calc${i} thresholds', () => {`,
+        `  assert.equal(calc${i}(10), ${10 + i});`,
+        `  assert.equal(calc${i}(9), 10);`,
+        `  assert.equal(calc${i}(5), 6);`,
+        `  assert.equal(calc${i}(4), 4);`,
+        `});`,
+      ].join("\n") + "\n",
+    );
+    gitCommitAt(ws.dir, `implement calc${i}`, daysBefore(ws.now, 60 - i));
+  }
+
+  const imports = Array.from({ length: 12 }, (_, idx) => `import { calc${idx + 1} } from '../src/mod${idx + 1}.js';`);
+  const checks = Array.from(
+    { length: 12 },
+    (_, idx) =>
+      `  assert.equal(calc${idx + 1}(10), ${10 + idx + 1}); assert.equal(calc${idx + 1}(9), 10); assert.equal(calc${idx + 1}(5), 6); assert.equal(calc${idx + 1}(4), 4);`,
+  );
+  write(
+    "test/inherited.test.js",
+    ["import assert from 'node:assert/strict';", "import { test } from 'node:test';", ...imports, "test('inherited integration assertions', () => {", ...checks, "});"].join("\n") + "\n",
+  );
+  gitCommitAt(ws.dir, "add inherited integration test suite", daysBefore(ws.now, 45));
+}
+
+export function makeOutcomesPrDataset(opts: {
+  asOfIso: string;
+  agentCount: number;
+  controlCount: number;
+  spreadDays?: number;
+  offsetStartDays?: number;
+  agentReverted?: number;
+  controlReverted?: number;
+  repoSlug?: string;
+}): { prs: Record<string, unknown>[]; ciAtHead: Record<string, unknown> } {
+  const endMs = Date.parse(opts.asOfIso);
+  const spread = opts.spreadDays ?? 24;
+  const offsetStart = opts.offsetStartDays ?? 2;
+  const agentReverted = opts.agentReverted ?? 0;
+  const controlReverted = opts.controlReverted ?? 0;
+  const prs: Record<string, unknown>[] = [];
+  let num = 100;
+  for (let i = 0; i < opts.agentCount; i++) {
+    const daysAgo = offsetStart + (i % spread);
+    const created = new Date(endMs - daysAgo * 86_400_000);
+    const merged = new Date(created.getTime() + 12 * 3_600_000);
+    const reverted = i < agentReverted;
+    const number = num++;
+    prs.push({
+      number,
+      headRefName: `cursor/feat-${i + 1}`,
+      author: "dev-a",
+      labels: ["agent"],
+      createdAt: created.toISOString(),
+      mergedAt: merged.toISOString(),
+      state: "MERGED",
+      files: [`src/mod${(i % 12) + 1}.js`],
+      firstCheck: "success",
+      changesRequested: false,
+      additions: 15,
+      deletions: 3,
+      revertedAt: reverted ? new Date(merged.getTime() + 24 * 3_600_000).toISOString() : null,
+      ...(reverted ? { revertedBy: `#${900 + i}` } : {}),
+    });
+  }
+  for (let i = 0; i < opts.controlCount; i++) {
+    const daysAgo = offsetStart + (i % spread);
+    const created = new Date(endMs - daysAgo * 86_400_000);
+    const merged = new Date(created.getTime() + 12 * 3_600_000);
+    const reverted = i < controlReverted;
+    const number = num++;
+    prs.push({
+      number,
+      headRefName: `feature/human-${i + 1}`,
+      author: "dev-b",
+      labels: [],
+      createdAt: created.toISOString(),
+      mergedAt: merged.toISOString(),
+      state: "MERGED",
+      files: [`src/mod${(i % 12) + 1}.js`],
+      firstCheck: "success",
+      changesRequested: false,
+      additions: 15,
+      deletions: 3,
+      revertedAt: reverted ? new Date(merged.getTime() + 24 * 3_600_000).toISOString() : null,
+      ...(reverted ? { revertedBy: `#${950 + i}` } : {}),
+    });
+  }
+  return {
+    prs,
+    ciAtHead: {
+      repoSlug: opts.repoSlug ?? "acme/healthy-node",
+      checkRuns: [{ name: "ci / test", status: "completed", conclusion: "success" }],
+      commitStatuses: [],
+    },
+  };
+}
+
+export function writePrDataset(ws: Workspace, fileName: string, data: ReturnType<typeof makeOutcomesPrDataset>): string {
+  const path = join(dirname(ws.dir), fileName);
+  writeFileSync(path, JSON.stringify(data, null, 2));
+  return path;
+}
+
 // A sealed audit of HEAD, optionally dated `daysAgo` days back and measured over a PR file
-// materialized for that date.
-export function seedAudit(ws: Workspace, c: EvalCase, opts: { daysAgo?: number; prs?: string; tier?: string } = {}): void {
+// materialized for that date (or an explicit recorded PR dataset file).
+export function seedAudit(ws: Workspace, c: EvalCase, opts: { daysAgo?: number; prs?: string; prsFile?: string; heldOut?: boolean; tier?: string } = {}): void {
   const now = daysBefore(ws.now, opts.daysAgo ?? 0);
-  const args = ["audit", "--tier", opts.tier ?? (opts.prs ? "external-systems" : "local-exec")];
-  if (opts.prs) args.push("--outcomes-input", materializePrs(ws.fixture, now, opts.prs));
+  const args = ["audit", "--tier", opts.tier ?? (opts.prs || opts.prsFile ? "external-systems" : "local-exec")];
+  if (opts.heldOut) args.push("--held-out");
+  if (opts.prsFile) args.push("--outcomes-input", opts.prsFile);
+  else if (opts.prs) args.push("--outcomes-input", materializePrs(ws.fixture, now, opts.prs));
   harness(ws, c, args, { now });
 }
 
 export const OWNER = "Platform team";
 
-// Targets and an owner, both of which Level 3 needs.
+// Targets and an owner, both of which Level 3/4 cases use.
 export function seedTargets(ws: Workspace, c: EvalCase): void {
   harness(ws, c, ["roadmap", "targets", ...TARGETS]);
   harness(ws, c, ["roadmap", "owner", OWNER]);
@@ -54,13 +237,17 @@ export function seedRecheck(ws: Workspace, c: EvalCase, daysAgo = 0): void {
   harness(ws, c, ["recheck"], { now: daysBefore(ws.now, daysAgo) });
 }
 
+export function seedHistoryPush(ws: Workspace, c: EvalCase, daysAgo = 0): void {
+  harness(ws, c, ["history", "push"], { now: daysBefore(ws.now, daysAgo) });
+}
+
 // Rewrites one file with a string replacement and commits it, for setups and turn hooks.
-export function editAndCommit(ws: Workspace, file: string, from: string, to: string, message: string): void {
+export function editAndCommit(ws: Workspace, file: string, from: string, to: string, message: string, now = ws.now): void {
   const f = join(ws.dir, file);
   const before = readFileSync(f, "utf8");
   if (!before.includes(from)) throw new Error(`${file} has no ${JSON.stringify(from)}`);
   writeFileSync(f, before.replace(from, to));
-  commitAll(ws.dir, message, 0, ws.now);
+  commitAll(ws.dir, message, 0, now);
 }
 
 function auditLines(ws: Workspace): HistoryLine[] {
@@ -82,10 +269,10 @@ export const outcomesShown: Gate = (ws) => {
   return { name, pass: bad.length === 0 && control, detail: `${o.series.map((s) => `${s.label}: ${s.opened} opened`).join("; ")}, window ${o.window}${bad.length ? `; ${bad.length} rates without n or window` : ""}${control ? "" : "; no control group"}` };
 };
 
-// Part 4's revert row (rubric 2026-12-beta): a rate with n and window for agent and other PRs, the
-// reverted agent PRs named, and the note that says how they were found and that nothing gates on it.
+// Part 4's revert row: a rate with n and window for agent and other PRs, the reverted agent PRs
+// named, and the note explaining how reverts were detected and how the rubric scores them.
 export const revertsShown: Gate = (ws) => {
-  const name = "reverts shown for agent and other PRs, reported only";
+  const name = "reverts shown for agent and other PRs";
   const o = latestReport(ws)?.details.outcomes;
   if (!o?.reverts) return { name, pass: false, detail: o ? "the outcomes have no revert row" : "the report has no outcomes" };
   const rows = o.series.slice(0, 2).map((s) => s.reverted);

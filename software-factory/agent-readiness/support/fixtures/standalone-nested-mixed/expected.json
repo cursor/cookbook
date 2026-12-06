@@ -33,7 +33,7 @@
         "env_sample": null,
         "isolation": true,
         "agents_md_length": null,
-        "drive_app": null
+        "drive_app": false
       }
     }
   ]

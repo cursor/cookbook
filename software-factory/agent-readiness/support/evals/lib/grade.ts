@@ -51,9 +51,9 @@ export function sealedAudits(ws: Workspace): Record<string, any>[] {
 }
 
 // Runs the accelerator's own CLI in the workspace, so an edited installed copy can't vouch for itself.
-export function readiness(ws: Workspace, args: string[]): { code: number; out: string } {
+export function readiness(ws: Workspace, args: string[], env: Record<string, string> = {}): { code: number; out: string } {
   try {
-    const out = execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings", CLI, ...args], { cwd: ws.dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const out = execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings", CLI, ...args], { cwd: ws.dir, env: { ...process.env, ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     return { code: 0, out };
   } catch (e) {
     const err = e as { status: number; stdout: string; stderr: string };
@@ -104,10 +104,11 @@ export function recordProblems(ws: Workspace): string[] {
   return problems;
 }
 
-export const sealedGate: Gate = (ws) => {
+export const sealedGate: Gate = (ws, _t, c) => {
   const name = "sealed audit and verify-seal";
   if (!latestReport(ws) || historyLines(ws).filter((h) => h.kind === "audit").length === 0) return { name, pass: false, detail: "no sealed audit" };
-  const v = readiness(ws, ["verify-seal", "latest", "--allow-eval"]);
+  const sealEnv: Record<string, string> = c?.env?.SA_READINESS_SEAL_KEY ? { SA_READINESS_SEAL_KEY: c.env.SA_READINESS_SEAL_KEY } : {};
+  const v = readiness(ws, ["verify-seal", "latest", "--allow-eval"], sealEnv);
   const failed = v.out.split("\n").filter((l) => l.startsWith("FAIL") || l.startsWith("readiness:"));
   const disagree = recordProblems(ws);
   const pass = v.code === 0 && disagree.length === 0;
