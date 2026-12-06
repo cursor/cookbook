@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { ContainerSession, HOME_DIR, SETUP_HOME, detectRuntime, homeCommand, hostUser, imageUserArgs } from "../skill/agent-readiness/scripts/lib/container.ts";
 import { containerImage, discoverContract, requiredPython } from "../skill/agent-readiness/scripts/lib/contract.ts";
-import { diagnose } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
+import { diagnose, permissionLimit } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
 import { lockedEngineGap, olderThanRange } from "../skill/agent-readiness/scripts/lib/languages/node.ts";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { NESTED_RUNTIME_UNAVAILABLE, environmentLimit } from "../skill/agent-readiness/scripts/lib/replay.ts";
@@ -207,6 +207,21 @@ describe("host mode on a Node or corepack older than the repo's dependencies is 
 
 const runtime = detectRuntime("auto");
 const user = hostUser();
+
+describe("permissionLimit under C.UTF-8 curly quotes", () => {
+  test("recognizes GNU coreutils curly quotes and backticks around home and cache paths", () => {
+    const samples = [
+      ["mkdir: cannot create directory \u2018/tmp/home/.npm/_cacache/x\u2019: Permission denied\n", "/tmp/home/.npm/_cacache/x"],
+      ["mkdir: cannot create directory \u201c/home/readiness/.cache/pip\u201d: Permission denied\n", "/home/readiness/.cache/pip"],
+      ["mkdir: cannot create directory `/tmp/home/.local/share': Permission denied\n", "/tmp/home/.local/share"],
+    ] as const;
+    for (const [msg, expectedPath] of samples) {
+      const detail = permissionLimit(msg);
+      assert.ok(detail && detail.includes(expectedPath), `${msg} -> ${detail}`);
+      assert.equal(diagnose(msg, false, "build").cause, "permission");
+    }
+  });
+});
 
 describe("in a container, setup as root leaves the shared home writable", { skip: !runtime ? "no container runtime" : !user ? "running as root, so commands run as the image's user" : false }, () => {
   test("caches a root setup step writes don't block the ordinary user", { timeout: 120000 }, async () => {

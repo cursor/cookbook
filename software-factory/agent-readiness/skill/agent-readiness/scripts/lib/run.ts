@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { SECRET_ENV_NAME, SUDO, insideString } from "./patterns.ts";
 import { onTeardown, tempDir } from "./teardown.ts";
 import type { TempDir } from "./teardown.ts";
-import { ensureDir } from "./util.ts";
+import { ensureDir, existsExact } from "./util.ts";
 
 export interface RunOutcome {
   exitCode: number | null;
@@ -235,6 +235,7 @@ function packageScriptBody(cwd: string, scriptName: string): string | null {
 
 function makeTargetRecipe(cwd: string, target: string): { file: string; lines: { line: number; text: string }[] } | null {
   for (const name of ["GNUmakefile", "makefile", "Makefile"]) {
+    if (!existsExact(cwd, name)) continue;
     const text = readSmallText(join(cwd, name));
     if (!text) continue;
     const all = text.split("\n");

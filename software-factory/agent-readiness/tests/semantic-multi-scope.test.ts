@@ -199,7 +199,8 @@ describe("topic / intent sanitization and safety", () => {
 
   test("never interpolates shell metacharacters in --topic into any shell command", async () => {
     const repo = makeMultiServiceMonorepo();
-    const sentinel = join(tmpdir(), `ar-t-${Math.random().toString(16).slice(2, 8)}`);
+    const sentinelDir = tmpdir().length <= 20 ? tmpdir() : "/tmp";
+    const sentinel = join(sentinelDir, `ar-t-${Math.random().toString(16).slice(2, 8)}`);
     const hostileTopic = `Upgrade $(touch ${sentinel}) \`touch ${sentinel}\`; touch ${sentinel}`;
     assert.ok(hostileTopic.length <= MAX_TOPIC_LENGTH);
     try {

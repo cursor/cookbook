@@ -11,6 +11,7 @@ import { componentLevel, statesOf } from "../skill/agent-readiness/scripts/lib/l
 import type { CalibratedFaultEstimate } from "../skill/agent-readiness/scripts/lib/mutate.ts";
 import { componentPolicy } from "../skill/agent-readiness/scripts/lib/policy.ts";
 import type { ArchetypeClassification } from "../skill/agent-readiness/scripts/lib/profile.ts";
+import { classifyMachine, thisMachine } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
 import { vmExecutor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { validateAgainst } from "../skill/agent-readiness/scripts/lib/schema.ts";
@@ -33,6 +34,15 @@ const DISPOSABLE_VM_ENV: Record<string, string> = {
   RUNNER_ENVIRONMENT: "github-hosted",
   SA_READINESS_EVAL_SEED: "v03-e2e-wiring",
 };
+
+const canRunDisposableVm =
+  classifyMachine({ ...thisMachine(), env: { ...process.env, ...DISPOSABLE_VM_ENV } })?.outcome === "detected";
+const hasDocker = detectRuntime("auto") !== null;
+const e2eRuntimeArgs = (): string[] => (canRunDisposableVm ? ["--runtime", "none"] : hasDocker ? [] : ["--runtime", "none"]);
+const e2eRuntimeEnv = (extra: Record<string, string> = {}): Record<string, string> =>
+  canRunDisposableVm
+    ? { ...DISPOSABLE_VM_ENV, ...extra }
+    : { SA_READINESS_EVAL_SEED: DISPOSABLE_VM_ENV.SA_READINESS_EVAL_SEED, ...extra };
 
 function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -89,7 +99,7 @@ describe("Wave 5C-1 real-entry-point E2E wiring", () => {
   test("service-mocked-only populates audit.archetypes & audit.serviceChecks and caps at Level 1 on real CLI audit", () => {
     const repo = materialize("service-mocked-only");
     try {
-      const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none"], DISPOSABLE_VM_ENV);
+      const r = readiness(repo, ["audit", "--tier", "local-exec", ...e2eRuntimeArgs()], e2eRuntimeEnv());
       assert.equal(r.code, 0, r.out);
       const { audit, report } = loadLatestSealed(repo);
 
@@ -127,7 +137,7 @@ describe("Wave 5C-1 real-entry-point E2E wiring", () => {
     for (const fixture of ["library-component-exempt", "healthy-node"]) {
       const repo = materialize(fixture);
       try {
-        const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none"], DISPOSABLE_VM_ENV);
+        const r = readiness(repo, ["audit", "--tier", "local-exec", ...e2eRuntimeArgs()], e2eRuntimeEnv());
         assert.equal(r.code, 0, `${fixture}: ${r.out}`);
         const { audit, report } = loadLatestSealed(repo);
         const compId = audit.profile!.components.find((c) => c.assessed)!.id;
@@ -283,7 +293,7 @@ describe("Wave 5C-1 real-entry-point E2E wiring", () => {
       ].join("\n"),
     });
     try {
-      const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none"], DISPOSABLE_VM_ENV);
+      const r = readiness(repo, ["audit", "--tier", "local-exec", ...e2eRuntimeArgs()], e2eRuntimeEnv());
       assert.equal(r.code, 0, r.out);
       const { audit, report } = loadLatestSealed(repo);
 
@@ -818,18 +828,17 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
       commitBaseDate: "2026-10-20T12:00:00Z",
     });
     const prsPath = join(tmpdir(), `readiness-l3-prs-${Date.now()}.json`);
-    const nowEnv = {
-      ...DISPOSABLE_VM_ENV,
+    const nowEnv = e2eRuntimeEnv({
       SA_READINESS_NOW: "2026-11-20T12:00:00Z",
       SA_READINESS_SEAL_KEY: "test-ci-hmac-secret-5c2",
-    };
+    });
     try {
       writeFileSync(prsPath, JSON.stringify(makeParityPrDataset({ asOfDate: "2026-11-20", agentCount: 80, controlCount: 80 }), null, 2));
 
       assert.equal(readiness(repo, ["init", "--tier", "local-exec"], nowEnv).code, 0);
       const scan = readiness(repo, ["scan"], nowEnv);
       assert.equal(scan.code, 0, scan.out);
-      const replayRes = readiness(repo, ["replay", "--runtime", "none", "--held-out"], nowEnv);
+      const replayRes = readiness(repo, ["replay", ...e2eRuntimeArgs(), "--held-out"], nowEnv);
       assert.equal(replayRes.code, 0, replayRes.out);
       const outcomesRes = readiness(repo, ["outcomes", "--input", prsPath], nowEnv);
       assert.equal(outcomesRes.code, 0, outcomesRes.out);
@@ -862,10 +871,10 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
       assert.doesNotMatch(html, /Levels 3 and 4 are experimental/);
 
       // Without SA_READINESS_SEAL_KEY (local unkeyed seal), the exact same repo stays capped at Level 2.
-      const unkeyedEnv = { ...DISPOSABLE_VM_ENV, SA_READINESS_NOW: "2026-11-21T12:00:00Z", SA_READINESS_SEAL_KEY: "" };
+      const unkeyedEnv = e2eRuntimeEnv({ SA_READINESS_NOW: "2026-11-21T12:00:00Z", SA_READINESS_SEAL_KEY: "" });
       assert.equal(readiness(repo, ["init", "--tier", "local-exec", "--force"], unkeyedEnv).code, 0);
       assert.equal(readiness(repo, ["scan"], unkeyedEnv).code, 0);
-      assert.equal(readiness(repo, ["replay", "--runtime", "none", "--held-out"], unkeyedEnv).code, 0);
+      assert.equal(readiness(repo, ["replay", ...e2eRuntimeArgs(), "--held-out"], unkeyedEnv).code, 0);
       assert.equal(readiness(repo, ["outcomes", "--input", prsPath], unkeyedEnv).code, 0);
       const unkeyedSeal = readiness(repo, ["seal"], unkeyedEnv);
       assert.equal(unkeyedSeal.code, 0, unkeyedSeal.out);
@@ -901,18 +910,18 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
     const w2Prs = join(tmpdir(), `readiness-l4-w2-${Date.now()}.json`);
     const lookbackPrs = join(tmpdir(), `readiness-l4-180d-${Date.now()}.json`);
     const ciKey = "test-ci-l4-secret-5c2";
-    const envAt = (iso: string, key = ciKey) => ({
-      ...DISPOSABLE_VM_ENV,
-      SA_READINESS_NOW: iso,
-      SA_READINESS_SEAL_KEY: key,
-    });
+    const envAt = (iso: string, key = ciKey) =>
+      e2eRuntimeEnv({
+        SA_READINESS_NOW: iso,
+        SA_READINESS_SEAL_KEY: key,
+      });
     try {
       // Window 1: 2026-10-08 to 2026-11-05 (80 agent PRs, 80 control PRs -> statistically powered 95% CI parity) -> Level 3.
       writeFileSync(w1Prs, JSON.stringify(makeParityPrDataset({ asOfDate: "2026-11-05", agentCount: 80, controlCount: 80 }), null, 2));
       const e1 = envAt("2026-11-05T12:00:00Z");
       assert.equal(readiness(repo, ["init", "--tier", "local-exec"], e1).code, 0);
       assert.equal(readiness(repo, ["scan"], e1).code, 0);
-      assert.equal(readiness(repo, ["replay", "--runtime", "none", "--held-out"], e1).code, 0);
+      assert.equal(readiness(repo, ["replay", ...e2eRuntimeArgs(), "--held-out"], e1).code, 0);
       assert.equal(readiness(repo, ["outcomes", "--input", w1Prs], e1).code, 0);
       const s1 = readiness(repo, ["seal"], e1);
       assert.equal(s1.code, 0, s1.out);
@@ -931,7 +940,7 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
         "2026-12-01T12:00:00Z",
       ];
       for (const dt of recheckDates) {
-        const rck = readiness(repo, ["recheck", "--runtime", "none"], envAt(dt));
+        const rck = readiness(repo, ["recheck", ...e2eRuntimeArgs()], envAt(dt));
         assert.equal(rck.code, 0, `recheck at ${dt}: ${rck.out}`);
       }
 
@@ -956,7 +965,7 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
       const e2 = envAt("2026-12-03T12:00:00Z");
       assert.equal(readiness(repo, ["init", "--tier", "local-exec"], e2).code, 0);
       assert.equal(readiness(repo, ["scan"], e2).code, 0);
-      assert.equal(readiness(repo, ["replay", "--runtime", "none", "--held-out"], e2).code, 0);
+      assert.equal(readiness(repo, ["replay", ...e2eRuntimeArgs(), "--held-out"], e2).code, 0);
       assert.equal(readiness(repo, ["outcomes", "--input", w2Prs], e2).code, 0);
       const s2 = readiness(repo, ["seal"], e2);
       assert.equal(s2.code, 0, s2.out);
@@ -982,7 +991,7 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
       assert.equal(l4Any?.verdict, "met");
 
       // Unkeyed recheck stamps attestation: "local" (never ci-attested).
-      const localRck = readiness(repo, ["recheck", "--runtime", "none"], envAt("2026-12-04T12:00:00Z", ""));
+      const localRck = readiness(repo, ["recheck", ...e2eRuntimeArgs()], envAt("2026-12-04T12:00:00Z", ""));
       assert.equal(localRck.code, 0, localRck.out);
       const lastLine = readFileSync(join(repo, ".agent-readiness/history/history.jsonl"), "utf8")
         .trim()
@@ -1103,12 +1112,12 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
 
     const repo1 = makeGitRepo("gap4-a", baseFiles);
     const repo2 = makeGitRepo("gap4-b", baseFiles);
-    const env = { ...DISPOSABLE_VM_ENV, SA_READINESS_EVAL_SEED: "gap4-determinism-seed" };
+    const env = e2eRuntimeEnv({ SA_READINESS_EVAL_SEED: "gap4-determinism-seed" });
     try {
       // 1. Run init -> scan -> replay on repo1 and inspect pre-seal draft BEFORE seal().
       assert.equal(readiness(repo1, ["init", "--tier", "local-exec"], env).code, 0);
       assert.equal(readiness(repo1, ["scan"], env).code, 0);
-      const rep1 = readiness(repo1, ["replay", "--runtime", "none"], env);
+      const rep1 = readiness(repo1, ["replay", ...e2eRuntimeArgs()], env);
       assert.equal(rep1.code, 0, rep1.out);
 
       const draft = loadDraftAudit(repo1);
@@ -1142,7 +1151,7 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
       assert.match(readFileSync(join(repo1, ".agent-readiness/latest/report.md"), "utf8"), /Fault reach:/);
 
       // 3. Pinned-seed determinism across an independent copy (repo2).
-      assert.equal(readiness(repo2, ["audit", "--tier", "local-exec", "--runtime", "none"], env).code, 0);
+      assert.equal(readiness(repo2, ["audit", "--tier", "local-exec", ...e2eRuntimeArgs()], env).code, 0);
       const sealed2 = loadLatestSealed(repo2);
       const sealedEst2 = ([...sealed2.audit.evidence].reverse().find((e) => e.condition === "faults")!.estimate as CalibratedFaultEstimate);
       assert.equal(sealedEst2.freshSalt?.salt, sealedEst.freshSalt?.salt);
@@ -1173,7 +1182,7 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
       }
       writeFileSync(testPath, updatedTest);
       gitCommitAt(repo1, "cover first missed branch", "2026-11-25T12:00:00Z");
-      const audit2 = readiness(repo1, ["audit", "--tier", "local-exec", "--runtime", "none"], env);
+      const audit2 = readiness(repo1, ["audit", "--tier", "local-exec", ...e2eRuntimeArgs()], env);
       assert.equal(audit2.code, 0, audit2.out);
       const sealedAfterFix = loadLatestSealed(repo1);
       const estAfterFix = [...sealedAfterFix.audit.evidence].reverse().find((e) => e.condition === "faults")!.estimate as CalibratedFaultEstimate;
@@ -1250,8 +1259,8 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
       assert.notEqual(valBad.code, 0, "invalid policy must fail readiness validate --kind policy");
 
       // Seam B & J: OIDC seal writes canonical `method: "oidc"` + OIDC fields, validates against schema, and scoreDriveApp exempts pure library with dev script.
-      const oidcEnv = { ...DISPOSABLE_VM_ENV, SA_READINESS_OIDC_TOKEN: fakeOidcJwt };
-      const a1 = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--no-mutants"], oidcEnv);
+      const oidcEnv = e2eRuntimeEnv({ SA_READINESS_OIDC_TOKEN: fakeOidcJwt });
+      const a1 = readiness(repo, ["audit", "--tier", "local-exec", ...e2eRuntimeArgs(), "--no-mutants"], oidcEnv);
       assert.equal(a1.code, 0, a1.out);
       const sealed1 = loadLatestSealed(repo);
       assert.equal(sealed1.audit.sealed?.attestation, "ci-attested");
@@ -1279,7 +1288,7 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
         ].join("\n") + "\n",
       );
       gitCommitAt(repo, "add allowlisted sandbox skip test", "2026-11-26T12:00:00Z");
-      const a2 = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--no-mutants"], oidcEnv);
+      const a2 = readiness(repo, ["audit", "--tier", "local-exec", ...e2eRuntimeArgs(), "--no-mutants"], oidcEnv);
       assert.equal(a2.code, 0, a2.out);
 
       const diffRes = readiness(repo, ["diff", "previous", "latest", "--json"], oidcEnv);

@@ -244,6 +244,12 @@ describe("host mode's environment", () => {
     const makeHit = findSudoInCommand("make install", dir);
     assert.ok(makeHit && /Makefile:3/.test(`${makeHit.where}:${makeHit.line}`), JSON.stringify(makeHit));
 
+    const gnuDir = tmp();
+    writeFileSync(join(gnuDir, "Makefile"), "install:\n\techo safe\n");
+    writeFileSync(join(gnuDir, "GNUmakefile"), "install:\n\tsudo true\n");
+    const gnuHit = findSudoInCommand("make install", gnuDir);
+    assert.deepEqual(gnuHit, { where: "GNUmakefile:2" });
+
     const safe = await runCommand("bash safe.sh", dir, env, 30);
     assert.equal(safe.exitCode, 0, safe.output);
     assert.equal(existsSync(join(dir, "safe-ran.txt")), true, "comments and quoted strings mentioning sudo are not refused");

@@ -126,7 +126,7 @@ function watchLine(item: RoadmapItem, rubric: Rubric, outcomes: OutcomesSnapshot
   return `${label}. Baseline: ${baseline}. Now: ${now.baseline}, ${now.window}.`;
 }
 
-function action(item: RoadmapItem, rank: number, rubric: Rubric, roadmap: Roadmap, startNow: boolean, outcomes: OutcomesSnapshot | null): ReportAction {
+function action(item: RoadmapItem, rank: number, rubric: Rubric, roadmap: Roadmap, startNow: boolean, outcomes: OutcomesSnapshot | null, validEvidence: ReadonlySet<string>): ReportAction {
   return {
     rank,
     itemId: item.id,
@@ -145,7 +145,7 @@ function action(item: RoadmapItem, rank: number, rubric: Rubric, roadmap: Roadma
     dependsOn: item.dependsOn.map((d) => roadmap.items.find((i) => i.id === d)?.title ?? d),
     impact: item.impact,
     effort: item.effort,
-    evidence: item.evidence,
+    evidence: item.evidence.filter((id) => validEvidence.has(id)),
     ...(item.risk ? { risk: item.risk } : {}),
   };
 }
@@ -1100,8 +1100,9 @@ export function buildReport(raw: ModelInput): ReportJson {
   let ask = (askItem ? itemAsk(askItem, askItem === top[0]) : settle ? settleAsk(input, settle) : defaultAsk).trim();
   if (!/[.!?]$/.test(ask)) ask += ".";
   if (!roadmap.owner && !/\bowner\b/i.test(ask)) ask += " Also name an owner for agent readiness.";
-  const actions: ReportAction[] = top.map((t, i) => action(t, i + 1, rubric, roadmap, t.status === "start_now", audit.outcomes));
-  if (startNow) actions.push(action(startNow, actions.length + 1, rubric, roadmap, true, audit.outcomes));
+  const validEvidence = new Set(audit.evidence.map((e) => e.id));
+  const actions: ReportAction[] = top.map((t, i) => action(t, i + 1, rubric, roadmap, t.status === "start_now", audit.outcomes, validEvidence));
+  if (startNow) actions.push(action(startNow, actions.length + 1, rubric, roadmap, true, audit.outcomes, validEvidence));
   // From 2026-11-alpha, impact is placed against the largest action's, so the top recommendation
   // sits in the top half and is never filed under "Later" just because every share is small.
   const relative = rubric.matrixImpact === "relative";

@@ -548,7 +548,7 @@ export async function runContract(
   contract: ContractCommand[],
   // tree: the audited commit, to list the files a check must leave alone and put them back from.
   // reruns: the experiments a failed test run gets (lib/attribute.ts).
-  opts: { components: Set<string>; budget: Budget; registryValues: string[]; tree?: string; onResult?: (r: PhaseResult) => void; workspacePackages?: WorkspacePackage[]; profile?: Profile | null; reruns?: ("network" | "tool")[]; ground?: (ex: Executor, r: PhaseResult) => GroundContext },
+  opts: { components: Set<string>; budget: Budget; registryValues: string[]; tree?: string; onResult?: (r: PhaseResult) => void; afterLint?: (ex: Executor, results: PhaseResult[], components: Set<string>) => Promise<void>; workspacePackages?: WorkspacePackage[]; profile?: Profile | null; reruns?: ("network" | "tool")[]; ground?: (ex: Executor, r: PhaseResult) => GroundContext },
 ): Promise<PhaseResult[]> {
   const results: PhaseResult[] = [];
   const push = (r: PhaseResult) => {
@@ -736,12 +736,20 @@ export async function runContract(
   // package's types, so it gets one more run after a build that passed.
   const builtFor = (comp: string) => online.some((c) => c.kind === "build" && (c.component === comp || c.component === "*" || comp === "*"));
   const beforeBuild = new Map<string, PhaseResult>();
+  let ranAfterLint = false;
+  const runAfterLint = async () => {
+    if (ranAfterLint) return;
+    ranAfterLint = true;
+    await opts.afterLint?.(ex, results, opts.components);
+  };
   for (const cmd of online) {
+    if (cmd.kind === "build" || cmd.kind === "start") await runAfterLint();
     const r = await attempt(cmd);
     if (!r) continue;
     if (cmd.kind === "lint" && r.status === "fail" && !r.blocked && !r.diagnosis?.detail.endsWith(REWROTE) && builtFor(cmd.component)) beforeBuild.set(cmd.id, r);
     else push(r);
   }
+  await runAfterLint();
   const firstOffline = results.length;
   const wentOffline = ex.offline();
   for (const first of beforeBuild.values()) {
@@ -1563,7 +1571,7 @@ async function typecheckCanary(audit: Audit, rubric: Rubric, repo: string, tree:
   record("pass", `the type-check (\`${caught[0].command}\`) failed on a type error planted in ${site.file} (${shown}) and passed again once it was removed`);
 }
 
-async function lintCanary(audit: Audit, repo: string, tree: string, ex: Executor, comp: Component, results: PhaseResult[], budget: Budget, log: (s: string) => void): Promise<void> {
+async function lintCanary(audit: Audit, repo: string, tree: string, ex: Executor, comp: Component, results: PhaseResult[], budget: Budget, log: (s: string) => void, emit: (entry: Omit<Evidence, "id" | "at">) => void = (entry) => addEvidence(audit, entry)): Promise<void> {
   const lints = commandsFor(audit.contract, comp.id, "lint");
   const runs = results.filter((r) => lints.some((c) => c.id === r.cmd.id));
   if (lints.length === 0 || runs.length !== lints.length || runs.some((r) => r.status !== "pass")) return;
@@ -1572,11 +1580,11 @@ async function lintCanary(audit: Audit, repo: string, tree: string, ex: Executor
   if (!site) {
     const summary = `no lint violation was planted: no ${LINT_CANARIES.map((c) => c.label).join(", ")} file was available in ${comp.id}, so its lint command counts on its exit code alone`;
     log(`  lint canary in ${comp.id}: ${summary}`);
-    addEvidence(audit, { ...base, result: "not_run", summary, canary: { kind: "lint", file: null, exempt: true } });
+    emit({ ...base, result: "not_run", summary, canary: { kind: "lint", file: null, exempt: true } });
     return;
   }
   if (overBudget(budget, comp.id) || budgetLeftSec(budget, comp.id) < 1) {
-    addEvidence(audit, { ...base, result: "not_run", summary: "no lint violation was planted: the time budget ran out first", command: lints[0].command, cwd: lints[0].cwd, canary: { kind: "lint", file: site.file, line: site.line }, blocked: BUDGET_OUT });
+    emit({ ...base, result: "not_run", summary: "no lint violation was planted: the time budget ran out first", command: lints[0].command, cwd: lints[0].cwd, canary: { kind: "lint", file: site.file, line: site.line }, blocked: BUDGET_OUT });
     return;
   }
   const fresh = ex.execFresh ?? ex.exec;
@@ -1591,14 +1599,14 @@ async function lintCanary(audit: Audit, repo: string, tree: string, ex: Executor
   const canary = { kind: "lint" as const, file: res.file, files: res.files, ...(res.line ? { line: res.line } : {}), ...(res.exempt ? { exempt: true } : {}) };
   switch (res.status) {
     case "pass":
-      addEvidence(audit, { ...base, result: "pass", summary: res.summary, command: res.command ?? lints[0].command, cwd: res.cwd ?? lints[0].cwd, canary });
+      emit({ ...base, result: "pass", summary: res.summary, command: res.command ?? lints[0].command, cwd: res.cwd ?? lints[0].cwd, canary });
       return;
     case "fail":
-      addEvidence(audit, { ...base, result: "fail", summary: res.summary, command: res.command ?? lints[0].command, cwd: res.cwd ?? lints[0].cwd, exitCode: res.exitCode ?? 0, canary });
+      emit({ ...base, result: "fail", summary: res.summary, command: res.command ?? lints[0].command, cwd: res.cwd ?? lints[0].cwd, exitCode: res.exitCode ?? 0, canary });
       return;
     case "exempt":
     case "not_run":
-      addEvidence(audit, { ...base, result: "not_run", summary: res.summary, command: res.command ?? lints[0].command, cwd: res.cwd ?? lints[0].cwd, canary });
+      emit({ ...base, result: "not_run", summary: res.summary, command: res.command ?? lints[0].command, cwd: res.cwd ?? lints[0].cwd, canary });
       return;
     default: {
       const never: never = res.status;
@@ -2852,6 +2860,7 @@ async function replayIn(
   const firstRow = audit.evidence.length;
   const treeFiles = rubric.serviceGates ? listFiles(tree, { includeHidden: true }) : [];
   const preparedServices = await prepareServiceEmulation(audit, tree, profile, rubric, opts, exs, components, treeFiles);
+  const preBuildLintCanary = new Map<string, { logs: string[]; entries: Omit<Evidence, "id" | "at">[] }>();
   try {
     const results = components.size > 0
       ? await runContracts(exs, activeContract, {
@@ -2864,6 +2873,28 @@ async function replayIn(
           profile,
           workspacePackages: workspacePackages(copyDir, profile),
           onResult: (r) => opts.log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${r.blocked ? "blocked" : r.status}${r.outcome ? ` in ${fmtDuration(r.outcome.durationMs)}` : ""}${r.blocked ? ` (${r.blocked})` : r.diagnosis ? ` (${r.diagnosis.detail})` : r.note ? ` (${r.note})` : ""}`),
+          // Run lint canaries right after clean lint passes and before build writes artifacts (e.g.
+          // dist/) that a repo's linter intentionally checks.
+          afterLint: rubric.canary?.lint
+            ? async (groupEx, groupResults, groupComponents) => {
+                for (const comp of components) {
+                  if (!groupComponents.has(comp) || preBuildLintCanary.has(comp)) continue;
+                  const lints = commandsFor(audit.contract, comp, "lint");
+                  const runs = groupResults.filter((r) => lints.some((c) => c.id === r.cmd.id));
+                  if (lints.length === 0 || runs.length !== lints.length || runs.some((r) => r.status !== "pass")) continue;
+                  const c = profile.components.find((x) => x.id === comp)!;
+                  const buffered: { logs: string[]; entries: Omit<Evidence, "id" | "at">[] } = { logs: [], entries: [] };
+                  try {
+                    await lintCanary(audit, repo, tree, groupEx, c, groupResults, budget, (s) => buffered.logs.push(s), (entry) => buffered.entries.push(entry));
+                  } catch (e) {
+                    const why = (e as Error).message.split("\n")[0].slice(0, 200);
+                    buffered.logs.push(`  lint canary in ${comp}: couldn't be planted (${why}); the other results are kept`);
+                    buffered.entries.push({ checkId: "verify.canonical_interface", condition: "commands", component: comp, strength: groupEx.strength, where: groupEx.where, result: "not_run", summary: `planting the lint violation failed: ${why}`, canary: { kind: "lint", file: null } });
+                  }
+                  preBuildLintCanary.set(comp, buffered);
+                }
+              }
+            : undefined,
         })
       : [];
     recordNetwork(audit, exs);
@@ -2931,6 +2962,12 @@ async function replayIn(
     }
     if (rubric.canary?.lint) {
       for (const comp of components) {
+        const buffered = preBuildLintCanary.get(comp);
+        if (buffered) {
+          for (const line of buffered.logs) opts.log(line);
+          for (const entry of buffered.entries) addEvidence(audit, entry);
+          continue;
+        }
         const c = profile.components.find((x) => x.id === comp)!;
         try {
           await lintCanary(audit, repo, tree, exs.forComponent(comp), c, results, budget, opts.log);

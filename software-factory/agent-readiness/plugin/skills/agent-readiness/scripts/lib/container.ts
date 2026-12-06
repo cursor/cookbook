@@ -221,13 +221,22 @@ export function removeOrphanedNetworks(): string[] {
 export function removeOrphanedContainers(): string[] {
   const runtime = detectRuntime("auto");
   if (!runtime) return [];
-  const ps = spawnSync(runtime.bin, ["ps", "-a", "--filter", `label=${OWNER_PID_LABEL}`, "--format", `{{.Names}}\t{{.Label "${OWNER_PID_LABEL}"}}\t{{.Label "${OWNER_HOST_LABEL}"}}`], { encoding: "utf8", timeout: 30000 });
+  const listArgs = ["ps", "-a", "--filter", `label=${OWNER_PID_LABEL}`, "--format", `{{.Names}}\t{{.Label "${OWNER_PID_LABEL}"}}\t{{.Label "${OWNER_HOST_LABEL}"}}`];
+  let ps = spawnSync(runtime.bin, listArgs, { encoding: "utf8", timeout: 30000 });
+  if (ps.status !== 0) ps = spawnSync(runtime.bin, listArgs, { encoding: "utf8", timeout: 30000 });
   if (ps.status !== 0) return [];
   const removed: string[] = [];
   for (const line of ps.stdout.split("\n").filter(Boolean)) {
     const [name, pid, host] = line.split("\t");
     if (!name?.startsWith("readiness-") || !ownerGone(Number(pid), host ?? "")) continue;
-    if (spawnSync(runtime.bin, ["rm", "-f", name], { encoding: "utf8", timeout: 60000 }).status === 0) removed.push(`container ${name}`);
+    let rm = spawnSync(runtime.bin, ["rm", "-f", name], { encoding: "utf8", timeout: 60000 });
+    if (rm.status !== 0) {
+      const still = spawnSync(runtime.bin, ["ps", "-a", "--filter", `name=^${name}$`, "--format", "{{.Names}}"], { encoding: "utf8", timeout: 15000 });
+      if (still.status === 0 && still.stdout.trim() === name) {
+        rm = spawnSync(runtime.bin, ["rm", "-f", name], { encoding: "utf8", timeout: 60000 });
+      }
+    }
+    if (rm.status === 0) removed.push(`container ${name}`);
   }
   return removed;
 }
@@ -395,6 +404,59 @@ export function freshOfflineStartArgs(name: string, snapshotImage: string, hostD
   if (limits) {
     if (limits.cpus) args.push("--cpus", String(limits.cpus));
     args.push("--memory", `${limits.memoryMb}m`, "--memory-swap", `${limits.memoryMb}m`, "--pids-limit", String(limits.pids));
+  }
+  args.push(snapshotImage, "sleep", String(Math.max(60, Math.round(lifetimeSec))));
+  return args;
+}
+
+// Starts a fresh online container from a committed post-install snapshot when reconnecting after
+// `confirmInFreshContainer()` replaced the container with `--network none` (which Docker forbids
+// reattaching to `bridge`).
+export function freshOnlineStartArgs(name: string, snapshotImage: string, hostDir: string, limits: Limits | null = null, lifetimeSec = DEFAULT_LIFETIME_SEC, locale: string = CONTAINER_LOCALE, env: Record<string, string | undefined> = process.env, pathExists: (p: string) => boolean = existsSync): string[] {
+  const args = [
+    "run",
+    "-d",
+    "--rm",
+    "--name",
+    name,
+    "--label",
+    `${OWNER_PID_LABEL}=${process.pid}`,
+    "--label",
+    `${OWNER_HOST_LABEL}=${hostname()}`,
+    "-v",
+    `${hostDir}:/work`,
+    "-w",
+    "/work",
+    "-e",
+    "CI=1",
+    "-e",
+    `HOME=${HOME_DIR}`,
+    "-e",
+    `npm_config_store_dir=${PNPM_STORE}`,
+    "-e",
+    `pnpm_config_store_dir=${PNPM_STORE}`,
+  ];
+  args.push("--cap-drop=ALL", ...CAPS_ADDED.map((c) => `--cap-add=${c}`), "--security-opt", "no-new-privileges", "--init");
+  args.push(...metadataBlockArgs());
+  for (const [k, v] of Object.entries({ ...normalizedEnv(GIT_CONFIG), ...containerLocaleEnv(locale) })) args.push("-e", `${k}=${v}`);
+  if (limits) {
+    if (limits.cpus) args.push("--cpus", String(limits.cpus));
+    args.push("--memory", `${limits.memoryMb}m`, "--memory-swap", `${limits.memoryMb}m`, "--pids-limit", String(limits.pids));
+  }
+  for (const key of NETWORK_ENV) {
+    const val = env[key];
+    if (!val) continue;
+    if ((key === "NO_PROXY" || key === "no_proxy") && val.split(",").some((part) => isMetadataAddress(part))) {
+      const cleaned = stripMetadataFromNoProxy(val);
+      if (cleaned) args.push("-e", `${key}=${cleaned}`);
+    } else {
+      args.push("-e", key);
+    }
+  }
+  for (const key of CA_ENV) {
+    const path = env[key];
+    if (!path || !isAbsolute(path) || !pathExists(path)) continue;
+    args.push("-e", key, "-v", `${path}:${path}:ro`);
   }
   args.push(snapshotImage, "sleep", String(Math.max(60, Math.round(lifetimeSec))));
   return args;
@@ -785,16 +847,47 @@ export class ContainerSession {
     return this.offline;
   }
 
+  // Replaces a `--network none` confirmation container with a fresh online container started from
+  // the post-install snapshot so subsequent phases that legitimately need network access (such as
+  // planting faults for network-dependent tests) can run online without violating Docker's
+  // `--network none` immutability rule.
+  private reconnectInFreshContainer(): boolean {
+    if (!this.postInstallSnapshot) return false;
+    const baseName = this.name.replace(/-(?:confirm|online)-[0-9a-f]+$/, "");
+    const freshName = `${baseName}-online-${randomHex(3)}`;
+    const args = freshOnlineStartArgs(freshName, this.postInstallSnapshot, this.hostDir, this.limits, this.lifetimeSec, this.locale);
+    const started = spawnSync(this.runtime.bin, args, { encoding: "utf8", timeout: 120000 });
+    if (started.status !== 0) return false;
+    const oldName = this.name;
+    this.name = freshName;
+    for (const net of this.internalNetworks) {
+      connectNetwork(this.runtime, net, freshName);
+    }
+    const meta = this.enforceMetadataBlock();
+    if (!meta.ok && meta.reachableIps.length > 0) {
+      spawnSync(this.runtime.bin, ["rm", "-f", freshName], { encoding: "utf8", timeout: 60000 });
+      this.name = oldName;
+      return false;
+    }
+    spawnSync(this.runtime.bin, ["rm", "-f", oldName], { encoding: "utf8", timeout: 60000 });
+    this.offline = false;
+    this.freshConfirmUsed = false;
+    this.reconnectedOnline = true;
+    return true;
+  }
+
   // Attaches the networks disconnectNetwork() cut, for one rerun with the network on.
   reconnectNetwork(): boolean {
+    if (this.freshConfirmUsed) return this.reconnectInFreshContainer();
     if (!this.cutFrom.length) return false;
     if (this.offline) this.snapshotPostInstall();
     const ok = this.cutFrom.every((net) => spawnSync(this.runtime.bin, ["network", "connect", net, this.name], { encoding: "utf8" }).status === 0);
     if (ok) {
       this.offline = false;
       this.reconnectedOnline = true;
+      return true;
     }
-    return ok;
+    return this.postInstallSnapshot ? this.reconnectInFreshContainer() : false;
   }
 
   // The kernel's count of processes it stopped at this container's memory limit: cgroup v2's

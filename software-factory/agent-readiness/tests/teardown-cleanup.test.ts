@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 import { cleanupLeftovers } from "../skill/agent-readiness/scripts/lib/cleanup.ts";
 import { hostExecutor, newBudget, openWithMountRetry, runContract } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { Executor, Executors } from "../skill/agent-readiness/scripts/lib/replay.ts";
-import { OWNER_FILE, isProcessAlive, killProcessTree, removeOrphanedTempDirs, removeTree, runTeardown, tempDir, verifyZeroOrphans } from "../skill/agent-readiness/scripts/lib/teardown.ts";
+import { OWNER_FILE, isDeadProcessState, isProcessAlive, killProcessTree, removeOrphanedTempDirs, removeTree, runTeardown, tempDir, verifyZeroOrphans } from "../skill/agent-readiness/scripts/lib/teardown.ts";
 import type { ContractCommand } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { paths } from "../skill/agent-readiness/scripts/lib/workspace.ts";
 import { readiness } from "../support/tools/fixture.ts";
@@ -331,5 +331,12 @@ describe("resilient temp-tree cleanup and teardown", () => {
     const withContainerOrphan = verifyZeroOrphans([], () => ["network readiness-net-orphan"]);
     assert.equal(withContainerOrphan.clean, false);
     assert.deepEqual(withContainerOrphan.orphans, ["network readiness-net-orphan"]);
+
+    for (const dead of ["Z", "Z+", "ZN", "X", "  Z  ", ""]) {
+      assert.equal(isDeadProcessState(dead), true, `state ${JSON.stringify(dead)} counts as dead/zombie`);
+    }
+    for (const live of ["S", "R", "S+", "Ss", "U"]) {
+      assert.equal(isDeadProcessState(live), false, `state ${JSON.stringify(live)} counts as alive`);
+    }
   });
 });

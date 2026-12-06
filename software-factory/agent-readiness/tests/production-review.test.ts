@@ -289,23 +289,41 @@ describe("B4: an interrupted or crashed audit leaves nothing behind", () => {
   });
 
   test("init and replay remove temp folders and containers whose process is gone, whatever their age", docker, () => {
-    const gone = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }).stdout;
+    const spawnDeadPid = (): number => {
+      for (let i = 0; i < 5; i++) {
+        const pid = Number(spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }).stdout.trim());
+        if (Number.isInteger(pid) && pid > 0) {
+          try {
+            process.kill(pid, 0);
+          } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === "ESRCH") return pid;
+          }
+        }
+      }
+      return 999999;
+    };
+    const gone = spawnDeadPid();
     const root = mkdtempSync(join(tmpdir(), "orphans-"));
     const orphan = join(root, "readiness-replay-old");
     const live = join(root, "readiness-replay-live");
     const other = join(root, "readiness-replay-elsewhere");
-    for (const [d, pid, host] of [[orphan, Number(gone), hostname()], [live, process.pid, hostname()], [other, Number(gone), "another-machine"]] as const) {
+    for (const [d, pid, host] of [[orphan, gone, hostname()], [live, process.pid, hostname()], [other, gone, "another-machine"]] as const) {
       mkdirSync(d);
       writeFileSync(join(d, OWNER_FILE), JSON.stringify({ pid, host }));
     }
     assert.deepEqual(orphanedTempDirs(root), [orphan]);
     assert.deepEqual(removeOrphanedTempDirs(root), [`temp folder ${orphan}`]);
     assert.ok(!existsSync(orphan) && existsSync(live) && existsSync(other), "a live owner's folder, or another machine's, stays");
-    const name = `readiness-orphan-${process.pid}`;
-    assert.equal(spawnSync(runtime!.bin, ["run", "-d", "--name", name, "--label", `${OWNER_PID_LABEL}=${gone}`, "--label", `${OWNER_HOST_LABEL}=${hostname()}`, "node:22-bookworm", "sleep", "300"]).status, 0);
-    // Another test file's replay may reap it first, which is the point: only that it's gone matters.
-    removeOrphanedContainers();
-    assert.equal(spawnSync(runtime!.bin, ["ps", "-a", "--filter", `name=^${name}$`, "--format", "{{.Names}}"], { encoding: "utf8" }).stdout.trim(), "");
+    const containerGone = spawnDeadPid();
+    const name = `readiness-orphan-${process.pid}-${Date.now()}`;
+    try {
+      assert.equal(spawnSync(runtime!.bin, ["run", "-d", "--name", name, "--label", `${OWNER_PID_LABEL}=${containerGone}`, "--label", `${OWNER_HOST_LABEL}=${hostname()}`, "node:22-bookworm", "sleep", "300"]).status, 0);
+      // Another test file's replay may reap it first, which is the point: only that it's gone matters.
+      removeOrphanedContainers();
+      assert.equal(spawnSync(runtime!.bin, ["ps", "-a", "--filter", `name=^${name}$`, "--format", "{{.Names}}"], { encoding: "utf8" }).stdout.trim(), "");
+    } finally {
+      spawnSync(runtime!.bin, ["rm", "-f", name], { encoding: "utf8", timeout: 30000 });
+    }
   });
 
   test("a refused `readiness run` makes no copy of the repo, and a host executor removes its home when it closes", async () => {

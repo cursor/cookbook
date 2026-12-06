@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { constants, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -205,6 +206,11 @@ export interface TrackedProcess {
   pgid?: number;
 }
 
+export function isDeadProcessState(state: string): boolean {
+  const trimmed = state.trim();
+  return !trimmed || trimmed.startsWith("Z") || trimmed.startsWith("X");
+}
+
 export function isProcessAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -212,15 +218,20 @@ export function isProcessAlive(pid: number): boolean {
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "EPERM";
   }
-  // On Linux, a terminated child process waiting to be reaped by its parent remains in state Z
-  // (zombie) and still answers kill(pid, 0) with 0. Treat zombies as dead, not live orphans.
+  // A terminated child process waiting to be reaped by its parent remains in state Z (zombie)
+  // and still answers kill(pid, 0) with 0. Treat zombies as dead, not live orphans.
   if (process.platform === "linux") {
     try {
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
       const afterComm = stat.slice(stat.lastIndexOf(")") + 1).trim();
-      if (afterComm.startsWith("Z") || afterComm.startsWith("X")) return false;
+      if (isDeadProcessState(afterComm)) return false;
     } catch {
       return false;
+    }
+  } else if (process.platform !== "win32") {
+    const ps = spawnSync("ps", ["-o", "state=", "-p", String(pid)], { encoding: "utf8", timeout: 1000 });
+    if (!ps.error) {
+      if (ps.status !== 0 || isDeadProcessState(ps.stdout)) return false;
     }
   }
   return true;

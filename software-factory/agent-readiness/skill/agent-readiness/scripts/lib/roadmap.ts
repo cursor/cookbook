@@ -397,6 +397,7 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
       byId.set(item.id, item);
     }
   }
+  const validEvidenceIds = new Set(audit.evidence.map((e) => e.id));
   for (const item of roadmap.items) {
     if (currentIds.has(item.id) || ctx.decisionsOnly) continue;
     // A step is done only when this audit shows every condition it fixes met; a condition left
@@ -405,6 +406,19 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
       item.status = "done";
       item.closedAt = date;
       item.closedBy = audit.id;
+    } else if (item.kind === "fix" && item.status !== "done") {
+      // Refresh carried-over evidence from the current audit so stale prior-audit ev-NNN ids
+      // never leak into the new audit's roadmap or sealed report.
+      const fresh = new Set<string>();
+      for (const f of item.fixes) {
+        const comps = f.component === "*" ? [...ctx.states.keys()] : [f.component];
+        for (const compId of comps) {
+          for (const id of ctx.states.get(compId)?.[f.condition]?.evidence ?? []) {
+            if (validEvidenceIds.has(id)) fresh.add(id);
+          }
+        }
+      }
+      item.evidence = [...fresh];
     }
     if (item.template === "delegate" && item.status !== "done") item.status = "later";
     // Done once the signal finds a way to drive the component; a component that dropped below
@@ -457,7 +471,7 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
         }
       }
     }
-    item.dependsOn = item.impact > 0 ? [] : [...prerequisites];
+    item.dependsOn = item.impact > 0 || coRequired.size > 0 ? [] : [...prerequisites];
     if (text) item.unlocks = text;
     else if (item.dependsOn.length) item.unlocks = `nothing on its own; first needs ${item.dependsOn.map((d) => byId.get(d)?.title ?? d).join(" and ")}`;
     else if (coRequired.size) {

@@ -91,7 +91,7 @@ const NETWORK: { re: RegExp; detail: string }[] = [
 // left behind. Poetry reports it as "All attempts to connect to pypi.org failed" with the
 // PermissionError only in its verbose output; npm says its cache holds root-owned files.
 const PERMISSION = /\bEACCES\b|\bEPERM\b|PermissionError|Permission denied/;
-const HOME_OR_CACHE = /(\/tmp\/home\b|\/root\b|\/home\/[^/\s'"]+\/\.|\.cache\/|\/\.npm\b|\/\.bun\/|\/\.yarn\/berry|pypoetry|corepack|ms-playwright|\/\.local\/)/;
+const HOME_OR_CACHE = /(\/tmp\/home\b|\/root\b|\/home\/[^/\s'"\u2018\u2019\u201c\u201d\x60]+\/\.|\.cache\/|\/\.npm\b|\/\.bun\/|\/\.yarn\/berry|pypoetry|corepack|ms-playwright|\/\.local\/)/;
 
 export function permissionLimit(output: string): string | null {
   const text = output.replace(/\x1b\[[0-9;]*m/g, "");
@@ -101,7 +101,7 @@ export function permissionLimit(output: string): string | null {
   for (let i = 0; i < lines.length; i++) {
     if (!PERMISSION.test(lines[i])) continue;
     const near = lines.slice(Math.max(0, i - 2), i + 5).join("\n");
-    const path = near.match(new RegExp(String.raw`(?:^|[\s'"=(])(\/[^\s'",)]*${HOME_OR_CACHE.source}[^\s'",)]*)`, "m"))?.[1];
+    const path = near.match(new RegExp(String.raw`(?:^|[\s'"\u2018\u2019\u201c\u201d\x60=(])(\/[^\s'",)\u2018\u2019\u201c\u201d\x60]*${HOME_OR_CACHE.source}[^\s'",)\u2018\u2019\u201c\u201d\x60]*)`, "m"))?.[1];
     if (path) return `the audit's user can't write ${path.replace(/[:.]+$/, "")}, a home or cache directory`;
   }
   return null;

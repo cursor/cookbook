@@ -352,7 +352,12 @@ describe("proof environments", () => {
     const dStored = JSON.parse(readFileSync(join(declaredRepo, ".agent-readiness/history/audits", dReport.audit.id, "audit.json"), "utf8")) as Audit;
     assert.equal(dStored.environment.hostMode, true);
     assert.ok(dStored.safety.some((s) => s.kind === "host_mode"));
-    assert.ok(dReport.maturity.confidence.reasons.some((r: string) => /user-declared disposable VM/.test(r)), JSON.stringify(dReport.maturity.confidence));
+    if (dStored.environment.proofEnv?.network === "cut") {
+      assert.ok(dReport.maturity.confidence.reasons.some((r: string) => /user-declared disposable VM/.test(r)), JSON.stringify(dReport.maturity.confidence));
+    } else {
+      assert.equal(dReport.maturity.confidence.level, "low", JSON.stringify(dReport.maturity.confidence));
+      assert.ok(dReport.maturity.confidence.reasons.some((r: string) => /blocked on this machine/.test(r)), JSON.stringify(dReport.maturity.confidence));
+    }
     assert.notEqual(dReport.maturity.confidence.level, "high");
   });
 });

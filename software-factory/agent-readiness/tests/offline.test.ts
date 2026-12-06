@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { CAPS_ADDED, freshOfflineStartArgs, limitsFor, postInstallImageTag, wipeOnlineCachesCommand } from "../skill/agent-readiness/scripts/lib/container.ts";
+import { CAPS_ADDED, ContainerSession, freshOfflineStartArgs, freshOnlineStartArgs, limitsFor, postInstallImageTag, wipeOnlineCachesCommand } from "../skill/agent-readiness/scripts/lib/container.ts";
 import { diagnose, registryFetch } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
 import { componentLevel, statesOf } from "../skill/agent-readiness/scripts/lib/levels.ts";
 import { restoreHomeCaches, snapshotHomeCaches, wipeOnlineCaches } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
@@ -262,6 +262,53 @@ describe("fresh-container and cache-wiped offline confirmation after an online r
       assert.equal(wipeOnlineCaches(home, before), 1);
       assert.equal(existsSync(join(home, "cache", "late-online.bin")), false);
       assert.equal(existsSync(oldFile), true);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("reconnectNetwork() starts a fresh online container from postInstallSnapshot after confirmInFreshContainer()", () => {
+    const base = mkdtempSync(join(tmpdir(), "readiness-reconnect-"));
+    try {
+      const tag = postInstallImageTag("readiness-aud-456");
+      const args = freshOnlineStartArgs("readiness-aud-456-online-abc", tag, "/tmp/work", limitsFor(4, 8 * 1024 ** 3));
+      const pairs = args.map((a, i) => `${a} ${args[i + 1]}`);
+      assert.ok(!pairs.includes("--network none"), "fresh online container must not pass --network none");
+      assert.ok(args.includes("--cap-drop=ALL"));
+      assert.deepEqual(args.filter((a) => a.startsWith("--cap-add=")), CAPS_ADDED.map((c) => `--cap-add=${c}`));
+      assert.ok(pairs.includes("--security-opt no-new-privileges"));
+      assert.ok(args.includes(tag));
+
+      // Drive ContainerSession.reconnectNetwork() against a fake runtime script after freshConfirmUsed=true.
+      const logFile = join(base, "calls.log");
+      const bin = join(base, "fake-docker");
+      writeFileSync(
+        bin,
+        [
+          "#!/usr/bin/env bash",
+          `printf '%s\\n' "$*" >> ${JSON.stringify(logFile)}`,
+          'if [ "$1" = "network" ] && [ "$2" = "connect" ]; then exit 1; fi',
+          "exit 0",
+        ].join("\n") + "\n",
+      );
+      chmodSync(bin, 0o755);
+
+      const session = new ContainerSession({ bin }, "readiness-aud-456-confirm-aaa", "node:22-bookworm", base, [], null, limitsFor(4, 8 * 1024 ** 3));
+      session.offline = true;
+      session.freshConfirmUsed = true;
+      session.cutFrom = ["bridge"];
+      session.postInstallSnapshot = tag;
+
+      assert.equal(session.reconnectNetwork(), true, "reconnectNetwork must succeed by starting a fresh online container");
+      assert.equal(session.offline, false);
+      assert.equal(session.freshConfirmUsed, false);
+      assert.equal(session.reconnectedOnline, true);
+      assert.match(session.name, /^readiness-aud-456-online-[0-9a-f]+$/);
+
+      const calls = readFileSync(logFile, "utf8").trim().split("\n");
+      assert.ok(calls.some((c) => c.startsWith("run -d --rm --name readiness-aud-456-online-") && !c.includes("--network none") && c.includes(tag)), calls.join("\n"));
+      assert.ok(calls.some((c) => c.startsWith("rm -f readiness-aud-456-confirm-aaa")), calls.join("\n"));
+      assert.ok(!calls.some((c) => c.startsWith("network connect")), "must not attempt docker network connect on a --network none container");
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

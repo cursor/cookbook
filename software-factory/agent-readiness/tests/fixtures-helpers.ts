@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import { detectRuntime } from "../skill/agent-readiness/scripts/lib/container.ts";
+import type { Runtime } from "../skill/agent-readiness/scripts/lib/container.ts";
+import { pinnedRef } from "../skill/agent-readiness/scripts/lib/images.ts";
 import { VM_DETECT_ENV, canCutNetwork, classifyMachine, thisMachine } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
 import { accusations } from "../support/evals/lib/expected.ts";
-import { auditFixtureAsync, expected, fixtureNames } from "../support/tools/fixture.ts";
+import { SKILL, auditFixtureAsync, expected, fixtureNames, materialize, materializePrs } from "../support/tools/fixture.ts";
 import type { ExpectedRun, FixtureAudit } from "../support/tools/fixture.ts";
 
 export const FIXTURE_PARTS = 2;
@@ -53,19 +56,100 @@ export function runFixturePart(part: number, total = FIXTURE_PARTS): void {
   );
 }
 
-// No container runtime is needed: these audit in host mode, as a cloud agent's VM does. CI's
-// GitHub-hosted runners show a clear sign, so CI runs them.
+async function auditDisposableVmInContainer(
+  runtime: Runtime,
+  fixture: string,
+  run: ExpectedRun,
+): Promise<{ audit: FixtureAudit; cut: boolean }> {
+  const exp = expected(fixture);
+  const now = new Date().toISOString();
+  const repo = materialize(fixture, { now });
+  const repoMount = realpathSync(repo);
+  const skillMount = realpathSync(SKILL);
+  const cliArgs = ["audit", "--tier", "local-exec", "--runtime", "none", "--allow-host"];
+  if (run.scenarios) cliArgs.push("--scenario", run.scenarios.join(","));
+  const envEntries: [string, string][] = [
+    ["SA_READINESS_EVAL_SEED", "fixture-seed"],
+    [VM_DETECT_ENV, "on"],
+  ];
+  if (run.registryEnv) {
+    cliArgs.push("--registry-env", Object.keys(run.registryEnv).join(","));
+    for (const [k, v] of Object.entries(run.registryEnv)) envEntries.push([k, v]);
+  }
+  const mounts: string[] = ["-v", `${repoMount}:/work`, "-v", `${skillMount}:/skill:ro`];
+  if (exp.outcomes) {
+    const prsPath = realpathSync(materializePrs(fixture, now, exp.outcomes));
+    mounts.push("-v", `${prsPath}:/tmp/prs.json:ro`);
+    cliArgs.push("--outcomes-input", "/tmp/prs.json");
+  }
+  const quotedCliArgs = cliArgs.map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(" ");
+  const script = [
+    "set -e",
+    "trap 'chmod -R a+rwX /work/.agent-readiness 2>/dev/null || true' EXIT",
+    "git config --global --add safe.directory '*'",
+    "node --experimental-strip-types --no-warnings -e \"import { canCutNetwork } from '/skill/scripts/lib/proofenv.ts'; console.log('__SA_CAN_CUT__=' + canCutNetwork());\"",
+    `node --experimental-strip-types --no-warnings /skill/scripts/readiness.ts ${quotedCliArgs}`,
+  ].join("\n");
+  const dockerArgs = [
+    "run",
+    "--rm",
+    "-w",
+    "/work",
+    ...mounts,
+    ...envEntries.flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+    pinnedRef("node:22-bookworm"),
+    "bash",
+    "-c",
+    script,
+  ];
+  const r = await new Promise<{ code: number; out: string }>((done, fail) => {
+    const child = spawn(runtime.bin, dockerArgs, { stdio: ["ignore", "pipe", "pipe"] });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    child.stdout.on("data", (b: Buffer) => stdout.push(b));
+    child.stderr.on("data", (b: Buffer) => stderr.push(b));
+    child.on("error", fail);
+    child.on("close", (code) => {
+      const out = Buffer.concat(stdout).toString("utf8");
+      done(code === 0 ? { code: 0, out } : { code: code ?? 1, out: out + Buffer.concat(stderr).toString("utf8") });
+    });
+  });
+  const cutMatch = r.out.match(/__SA_CAN_CUT__=(true|false)/);
+  const cut = cutMatch ? cutMatch[1] === "true" : false;
+  const read = (p: string) => (existsSync(join(repo, p)) ? JSON.parse(readFileSync(join(repo, p), "utf8")) : {});
+  const report = read(".agent-readiness/latest/report.json");
+  const md = join(repo, ".agent-readiness/latest/report.md");
+  const auditPath = report?.audit?.id ? `.agent-readiness/history/audits/${report.audit.id}/audit.json` : "";
+  return {
+    cut,
+    audit: {
+      repo,
+      code: r.code,
+      out: r.out,
+      report,
+      markdown: existsSync(md) ? readFileSync(md, "utf8") : "",
+      roadmap: read(".agent-readiness/roadmap.json"),
+      audit: auditPath ? read(auditPath) : {},
+    },
+  };
+}
+
+// No container runtime is needed on Linux disposable VMs: these audit in host mode, as a cloud
+// agent's VM does. On non-disposable hosts with Docker (such as macOS Docker Desktop), execute
+// inside a real Linux Node container so /.dockerenv triggers genuine disposable_vm detection.
 export function runDisposableVmFixtures(): void {
   // Detection as an audit outside the test suite sees it: npm test turns it off for every other test.
   const disposable = classifyMachine({ ...thisMachine(), env: { ...process.env, [VM_DETECT_ENV]: "on" } })?.outcome === "detected";
+  const runtime = disposable ? null : detectRuntime("auto");
   describe(
     "disposable-VM fixtures match expected.json, end to end on this machine",
-    { concurrency: 3, skip: disposable ? false : "this machine shows no clear sign of being disposable" },
+    { concurrency: 3, skip: disposable || runtime ? false : "this machine shows no clear sign of being disposable and has no container runtime" },
     () => {
       for (const { name, run } of fixtureRuns(true)) {
         test(`${name}: ${run.name}`, { timeout: 15 * 60 * 1000 }, async (t) => {
-          const cut = canCutNetwork();
-          const a = await auditFixtureAsync(name, run);
+          const { cut, audit: a } = disposable
+            ? { cut: canCutNetwork(), audit: await auditFixtureAsync(name, run) }
+            : await auditDisposableVmInContainer(runtime!, name, run);
           try {
             const pe = a.audit.environment.proofEnv;
             t.diagnostic(`${pe?.id} (${pe?.detectedBy?.join(", ")}), network ${pe?.network}`);
