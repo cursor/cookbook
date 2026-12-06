@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
   AUDIT_ID_LABEL,
+  ContainerSession,
   DOCKER_SOCKET_MOUNT_REFUSED,
   OWNER_HOST_LABEL,
   OWNER_PID_LABEL,
@@ -32,6 +33,9 @@ import {
 import { SIDECAR_IMAGES, SIDECAR_SERVICE_KEYS } from "../skill/agent-readiness/scripts/lib/images.ts";
 import { componentPolicy, loadPolicy } from "../skill/agent-readiness/scripts/lib/policy.ts";
 import type { ArchetypeClassification } from "../skill/agent-readiness/scripts/lib/profile.ts";
+import { makeExecutors, nativeTestcontainersComponents, newBudget, runServiceChecks } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import type { Executor, Executors, PhaseResult, PreparedServiceComponent } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import {
   checkApiBreakingDiff,
   checkBootSmoke,
@@ -46,6 +50,7 @@ import {
   validateApiSpecText,
 } from "../skill/agent-readiness/scripts/lib/service-checks.ts";
 import { removeTree } from "../skill/agent-readiness/scripts/lib/teardown.ts";
+import { makeAudit } from "./helpers.ts";
 
 function makeTree(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "readiness-emul-"));
@@ -386,6 +391,206 @@ describe("D7: Testcontainers detection and execution policy without DinD or dock
 
     assert.equal(isTestcontainersOutputFailure("java.lang.IllegalStateException: Could not find a valid Docker environment"), true);
     assert.equal(isTestcontainersOutputFailure("AssertionError: expected 1 to equal 2"), false);
+  });
+
+  test("B3: pickExecutors routes Testcontainers components to native VM executor on trusted disposable VMs with Docker", () => {
+    const dir = makeTree({
+      "package.json": JSON.stringify({ name: "tc-svc", devDependencies: { testcontainers: "10.13.0" } }),
+    });
+    const fakeBinDir = mkdtempSync(join(tmpdir(), "readiness-b3-docker-"));
+    const callLog = join(fakeBinDir, "docker.log");
+    const fakeDocker = join(fakeBinDir, "docker");
+    writeFileSync(
+      fakeDocker,
+      [
+        "#!/usr/bin/env bash",
+        `echo "$*" >> ${JSON.stringify(callLog)}`,
+        'if [ "$1" = "info" ]; then echo "26.1.0"; exit 0; fi',
+        "exit 1",
+      ].join("\n") + "\n",
+    );
+    chmodSync(fakeDocker, 0o755);
+
+    const prevPath = process.env.PATH;
+    try {
+      const audit = makeAudit({ rubric: "2027-01", components: [{ id: "app", share: 1, archetype: "service" }] });
+      const cloudVm = { kind: "cursor_cloud_agent" as const, label: "a Cursor Cloud Agent VM", signals: ["/exec-daemon"] };
+      const ciRunner = { kind: "ci_runner" as const, label: "an ephemeral CI runner", signals: ["RUNNER_ENVIRONMENT=github-hosted"] };
+
+      assert.deepEqual(
+        [...nativeTestcontainersComponents(dir, audit.profile!, audit.profile!.components, cloudVm, true)],
+        ["app"],
+      );
+      assert.deepEqual(
+        [...nativeTestcontainersComponents(dir, audit.profile!, audit.profile!.components, ciRunner, true)],
+        ["app"],
+      );
+      assert.deepEqual(
+        [...nativeTestcontainersComponents(dir, audit.profile!, audit.profile!.components, null, true)],
+        [],
+        "non-disposable host must never route Testcontainers natively",
+      );
+      assert.deepEqual(
+        [...nativeTestcontainersComponents(dir, audit.profile!, audit.profile!.components, { kind: "declared", label: "declared", signals: ["declared"] }, true)],
+        [],
+        "user-declared machine must not route Testcontainers natively",
+      );
+
+      // End-to-end makeExecutors() with Docker available on PATH and auto-detected disposable cloud VM:
+      // must pick native vmExecutor (where="disposable_vm", strength="clean_replay") without starting a container.
+      process.env.PATH = `${fakeBinDir}:${prevPath ?? ""}`;
+      const logs: string[] = [];
+      const exs = makeExecutors(audit, dir, "auto", (l) => logs.push(l), undefined, false, true, cloudVm);
+      try {
+        const compEx = exs.forComponent("app");
+        assert.equal(compEx.where, "disposable_vm");
+        assert.equal(compEx.strength, "clean_replay");
+        assert.ok(logs.some((l) => /running natively on the VM against host Docker/.test(l)), logs.join("\n"));
+        const calls = readFileSync(callLog, "utf8").trim().split("\n");
+        assert.ok(calls.every((c) => c.startsWith("info ")), `must not start a Docker container when routed natively: ${calls.join("; ")}`);
+      } finally {
+        exs.close();
+      }
+    } finally {
+      if (prevPath !== undefined) process.env.PATH = prevPath;
+      else delete process.env.PATH;
+      removeTree(dir);
+      removeTree(fakeBinDir);
+    }
+  });
+
+  test("B3: runServiceChecks attributes blocked (nested_runtime_unavailable) whenever Testcontainers fails inside a container without Docker", async () => {
+    const dir = makeTree({ "package.json": JSON.stringify({ name: "tc-svc" }) });
+    try {
+      const rubric = loadRubric("2027-01");
+      const audit = makeAudit({ rubric: "2027-01", components: [{ id: "api", share: 1, archetype: "service" }] });
+      const testCmd = audit.contract.find((c) => c.kind === "test")!;
+      const containerEx: Executor = {
+        where: "container",
+        strength: "clean_replay",
+        image: "node:22-bookworm",
+        imageSource: "audit",
+        root: dir,
+        exec: async () => ({ exitCode: 1, timedOut: false, durationMs: 5, output: "Error: Could not find a valid Docker environment" }),
+        offline: () => true,
+        networkOff: true,
+        close: () => {},
+      };
+      const exs: Executors = {
+        groups: [{ ex: containerEx, components: ["api"], repoWide: true }],
+        forComponent: () => containerEx,
+        repo: containerEx,
+        close: () => {},
+      };
+      const results: PhaseResult[] = [
+        {
+          cmd: testCmd,
+          status: "fail",
+          outcome: { exitCode: 1, timedOut: false, durationMs: 10, output: "java.lang.IllegalStateException: Could not find a valid Docker environment" },
+          diagnosis: null,
+          note: "",
+          executor: containerEx,
+        },
+      ];
+      const prepared = new Map<string, PreparedServiceComponent>([
+        [
+          "api",
+          {
+            comp: audit.profile!.components[0],
+            classification: serviceClass({ component: "api" }),
+            policy: componentPolicy(null, "api"),
+            plan: { source: "none", sourceFile: null, services: [], errors: [] },
+            tcPolicy: { mode: "native_disposable_vm", mountDockerSocket: false, reason: "simulated policy mismatch" },
+            cluster: null,
+            loopbackServices: [],
+            containerOnlyBlocked: false,
+            sidecarError: null,
+          },
+        ],
+      ]);
+
+      await runServiceChecks(audit, dir, dir, audit.profile!, rubric, exs, results, prepared, newBudget(5, 10), ["package.json"], () => {});
+      const emu = audit.serviceChecks?.api?.find((r) => r.checkId === "service.emulated_deps");
+      assert.ok(emu, "expected service.emulated_deps record");
+      assert.equal(emu.outcome, "blocked", `expected blocked, got ${JSON.stringify(emu)}`);
+      assert.equal(emu.blockedReason, NESTED_RUNTIME_UNAVAILABLE);
+    } finally {
+      removeTree(dir);
+    }
+  });
+
+  test("B6: SidecarCluster detaches attached test containers before docker network rm, preventing active-endpoint leaks", () => {
+    const binDir = mkdtempSync(join(tmpdir(), "readiness-b6-docker-"));
+    const logFile = join(binDir, "calls.log");
+    const stateFile = join(binDir, "attached.txt");
+    const fakeBin = join(binDir, "docker");
+    writeFileSync(
+      fakeBin,
+      [
+        "#!/usr/bin/env bash",
+        `echo "$*" >> ${JSON.stringify(logFile)}`,
+        'case "$1" in',
+        '  ps) echo "" ;;',
+        '  image) exit 0 ;;',
+        '  exec) echo "ok" ;;',
+        '  inspect) echo "bridge readiness-net-aud-b6-1" ;;',
+        '  network)',
+        '    if [ "$2" = "connect" ]; then echo "$4" > ' + JSON.stringify(stateFile) + '; exit 0; fi',
+        '    if [ "$2" = "disconnect" ]; then if [ "$3" = "readiness-net-aud-b6-1" ]; then rm -f ' + JSON.stringify(stateFile) + '; fi; exit 0; fi',
+        '    if [ "$2" = "rm" ]; then',
+        '      if [ -f ' + JSON.stringify(stateFile) + ' ]; then echo "Error response from daemon: network has active endpoints" >&2; exit 1; fi',
+        '      exit 0',
+        '    fi',
+        '    if [ "$2" = "ls" ]; then',
+        '      if [ -f ' + JSON.stringify(stateFile) + ' ]; then echo "readiness-net-aud-b6-1"; fi',
+        '      exit 0',
+        '    fi',
+        '    ;;',
+        '  *) echo "ok" ;;',
+        "esac",
+      ].join("\n") + "\n",
+    );
+    chmodSync(fakeBin, 0o755);
+
+    try {
+      const runtime = { bin: fakeBin };
+      const cluster = new SidecarCluster(runtime, "aud-b6-1", [
+        {
+          name: "postgres",
+          image: "postgres:16-alpine",
+          serviceKey: "postgres",
+          env: {},
+          tmpfs: ["/var/lib/postgresql/data"],
+          memoryMb: 512,
+          cpus: 1,
+          pids: 256,
+          ports: [5432],
+          readyCmd: "pg_isready",
+          readOnlyMounts: [],
+        },
+      ]);
+      const started = cluster.start({ readyTimeoutSec: 5 });
+      assert.equal(started.ok, true);
+
+      const session = new ContainerSession(runtime, "readiness-test-container", "node:22-bookworm", binDir, [], null);
+      assert.equal(session.attachInternalNetwork(cluster.network), true);
+      cluster.registerAttached(() => {
+        session.detachInternalNetwork(cluster.network);
+      });
+
+      const report = cluster.stopAndVerifyZeroOrphans();
+      assert.equal(report.clean, true, `expected zero orphans, got ${JSON.stringify(report.orphans)}`);
+      assert.deepEqual(report.orphans, []);
+
+      const calls = readFileSync(logFile, "utf8").trim().split("\n");
+      const disconnectIdx = calls.findIndex((c) => c === `network disconnect ${cluster.network} readiness-test-container`);
+      const removeNetIdx = calls.findIndex((c) => c === `network rm ${cluster.network}`);
+      assert.ok(disconnectIdx >= 0, `expected network disconnect in ${calls.join("\n")}`);
+      assert.ok(removeNetIdx >= 0, `expected network rm in ${calls.join("\n")}`);
+      assert.ok(disconnectIdx < removeNetIdx, `network disconnect (${disconnectIdx}) must happen BEFORE network rm (${removeNetIdx})`);
+    } finally {
+      removeTree(binDir);
+    }
   });
 });
 

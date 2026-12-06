@@ -809,6 +809,14 @@ export class ContainerSession {
     return res.ok;
   }
 
+  // Detaches an audit-owned Docker --internal sidecar network from this container before the
+  // network is removed, preventing Docker active-endpoint errors and leaked --internal networks.
+  detachInternalNetwork(networkName: string): boolean {
+    const res = disconnectNetworkByName(this.runtime, networkName, this.name);
+    this.internalNetworks = this.internalNetworks.filter((n) => n !== networkName);
+    return res.ok;
+  }
+
   // Podman attaches to "podman" rather than "bridge", and rootless networking lists no network at
   // all, so every attached public network is cut. When no --internal sidecar network is attached,
   // every interface but loopback must be down. When --internal sidecar networks are attached, only

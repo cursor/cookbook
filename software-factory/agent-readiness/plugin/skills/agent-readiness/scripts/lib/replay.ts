@@ -66,8 +66,8 @@ import type { HeldOutInput } from "./heldout.ts";
 import { loadSealedAudit, readHistory } from "./history.ts";
 import { cleanTempPrefix, paths, plantSeed, refreshTree } from "./workspace.ts";
 import type { ResumeState } from "./workspace.ts";
-import { GIT_IDENTITY_CONFIG, canCutNetwork, canaryFailure, detectDisposableVm, normalizedEnv, offlineCommand, provesIn, runCanary, thisMachine, unclearMachineNote } from "./proofenv.ts";
-import type { Canary, ProofEnv, VmDetection } from "./proofenv.ts";
+import { GIT_IDENTITY_CONFIG, canCutNetwork, canaryFailure, detectDisposableVm, normalizedEnv, offlineCommand, provesIn, restoreHomeCaches, runCanary, runMetadataEgressCheck, snapshotHomeCaches, thisMachine, unclearMachineNote, wipeOnlineCaches } from "./proofenv.ts";
+import type { Canary, MetadataEgressCheck, ProofEnv, VmDetection } from "./proofenv.ts";
 import { loadRubric } from "./rubric.ts";
 import { lease } from "./session.ts";
 
@@ -88,6 +88,8 @@ export interface Executor {
   // Attaches an audit-owned Docker --internal sidecar network so offline tests/smoke probes can
   // reach local sidecars by DNS alias after public egress networks are detached.
   attachInternalNetwork?(network: string, aliases?: string[]): boolean;
+  // Detaches an audit-owned Docker --internal sidecar network before network removal.
+  detachInternalNetwork?(network: string): boolean;
   // Adds a tool the image the audit picked lacks, with the network on; false when it can't.
   addTool?(tool: string): boolean;
   // Whether the last offline() call cut the network; null before it runs and on the host.
@@ -100,6 +102,12 @@ export interface Executor {
   execFresh?: Executor["exec"];
   // The uid the repo's commands should run as, for the canary; null when it's the image's own user.
   runUser?: string | null;
+  // Throwaway HOME directory for host / disposable VM executors.
+  homeDir?: string;
+  // Result of probing cloud metadata IPs during online phases on disposable VMs.
+  metadataEgress?: MetadataEgressCheck | null;
+  blockedBy?: string | null;
+  checkMetadataEgress?(): Promise<MetadataEgressCheck>;
 }
 
 export const RAN_OUT_BEFORE = "not run again: this command line timed out earlier in this audit";
@@ -207,25 +215,103 @@ export function hostExecutor(root: string, registryEnv: string[], inheritEnv: bo
       }
     },
     runUser: process.getuid ? String(process.getuid()) : null,
+    homeDir: setupEnv.HOME,
   };
+}
+
+export interface VmExecutorOptions {
+  canCutNetwork?: () => boolean;
+  checkMetadataEgress?: (ex: Executor) => Promise<MetadataEgressCheck>;
+  snapshotHome?: (homeDir: string, snapshotDir: string) => boolean;
+  restoreHome?: (homeDir: string, snapshotDir: string) => boolean;
+  wipeCaches?: (homeDir: string, sinceMs: number) => number;
 }
 
 // Host mode on a disposable cloud VM: the same scrubbed copy, which proves Level 1 when the rubric
 // says a disposable VM does. The test phase runs with the network cut where the VM allows it.
-export function vmExecutor(root: string, registryEnv: string[], inheritEnv: boolean, proves: boolean): Executor {
+// Online phases verify cloud metadata IPs (169.254.169.254, fd00:ec2::254) are unreachable, and
+// offline confirmation after an online retry restores pre-online HOME caches cleanly.
+export function vmExecutor(root: string, registryEnv: string[], inheritEnv: boolean, proves: boolean, vmOpts: VmExecutorOptions = {}): Executor {
   const ex = hostExecutor(root, registryEnv, inheritEnv, "disposable_vm", true);
   const raw = ex.exec;
+  const rawClose = ex.close;
+  const homeDir = ex.homeDir!;
+  const canCut = vmOpts.canCutNetwork ?? canCutNetwork;
+  const checkMeta = vmOpts.checkMetadataEgress ?? ((target: Executor) => runMetadataEgressCheck(target));
+  const snapHome = vmOpts.snapshotHome ?? snapshotHomeCaches;
+  const restHome = vmOpts.restoreHome ?? restoreHomeCaches;
+  const wipeHome = vmOpts.wipeCaches ?? wipeOnlineCaches;
   let cut = false;
+  let metadataChecked = false;
+  let probingMetadata = false;
+  let blockedBy: string | null = null;
+  let reconnectedOnline = false;
+  let onlineStartedMs: number | null = null;
+  let snapshotTemp: TempDir | null = null;
+  let snapshotDir: string | null = null;
+  let snapshotReady = false;
+
   ex.strength = proves ? "clean_replay" : "executed";
-  ex.exec = (command, cwd, timeoutSec, opts) => raw(cut && !SUDO.test(command) ? offlineCommand(command) : command, cwd, timeoutSec, opts);
+  ex.metadataEgress = null;
+  ex.blockedBy = null;
+  ex.checkMetadataEgress = async () => {
+    probingMetadata = true;
+    try {
+      const meta = await checkMeta(ex);
+      metadataChecked = true;
+      ex.metadataEgress = meta;
+      blockedBy = meta.reachableIps.length > 0 ? (meta.blocked_by ?? meta.detail) : null;
+      ex.blockedBy = blockedBy;
+      return meta;
+    } finally {
+      probingMetadata = false;
+    }
+  };
+  ex.exec = async (command, cwd, timeoutSec, opts) => {
+    if (!cut && !probingMetadata && !command.includes("readiness-canary")) {
+      if (!metadataChecked) await ex.checkMetadataEgress!();
+      if (blockedBy) {
+        return {
+          exitCode: null,
+          timedOut: false,
+          durationMs: 0,
+          output: `readiness: blocked (${blockedBy}): ${ex.metadataEgress?.detail ?? "cloud metadata endpoint reachable during online phase"}\n`,
+        };
+      }
+    }
+    return raw(cut && !SUDO.test(command) ? offlineCommand(command) : command, cwd, timeoutSec, opts);
+  };
   ex.offline = () => {
-    cut = canCutNetwork();
+    if (reconnectedOnline) {
+      reconnectedOnline = false;
+      const restored = snapshotReady && snapshotDir ? restHome(homeDir, snapshotDir) : false;
+      if (!restored && onlineStartedMs !== null) wipeHome(homeDir, onlineStartedMs);
+    }
+    cut = canCut();
     ex.networkOff = cut;
     return cut;
   };
   ex.online = () => {
+    if (cut) {
+      if (!snapshotTemp) {
+        snapshotTemp = tempDir("readiness-home-snap-");
+        snapshotDir = join(snapshotTemp.path, "snap");
+      }
+      onlineStartedMs = Date.now();
+      snapshotReady = snapHome(homeDir, snapshotDir!);
+      reconnectedOnline = true;
+    }
     cut = false;
     return true;
+  };
+  ex.close = () => {
+    try {
+      rawClose();
+    } finally {
+      snapshotTemp?.dispose();
+      snapshotTemp = null;
+      snapshotDir = null;
+    }
   };
   return ex;
 }
@@ -259,6 +345,7 @@ export function containerExecutor(session: ContainerSession, root: string, image
     offline: () => (ex.networkOff = session.disconnectNetwork()),
     online: () => session.reconnectNetwork(),
     attachInternalNetwork: (network, aliases) => session.attachInternalNetwork(network, aliases),
+    detachInternalNetwork: (network) => session.detachInternalNetwork(network),
     addTool: (tool) => {
       const back = session.offline && session.reconnectNetwork();
       try {
@@ -1897,6 +1984,21 @@ export async function checkExecutors(audit: Audit, exs: Executors, profile: Prof
     if (mountHint) for (const k of c.checks) if (k.id === "mount_visible" && !k.ok) k.detail = mountHint;
     checks.push(...c.checks.filter((k) => !checks.some((x) => x.id === k.id && x.ok === k.ok)));
     if (c.ok) {
+      if (g.ex.where === "disposable_vm" && !g.ex.unavailable) {
+        const meta = await (g.ex.checkMetadataEgress ? g.ex.checkMetadataEgress() : runMetadataEgressCheck(g.ex));
+        if (!meta.ok && meta.reachableIps.length > 0) {
+          const reason = meta.blocked_by ?? meta.detail;
+          failed ??= reason;
+          log(`The disposable VM failed its metadata egress check: ${meta.detail}.`);
+          try {
+            g.ex.close();
+          } catch {
+            // Keep replacing failed executors even if one fails to close.
+          }
+          groups.push({ ...g, ex: unavailableExecutor(g.ex.root, reason) });
+          continue;
+        }
+      }
       groups.push(g);
       continue;
     }
@@ -1979,9 +2081,63 @@ export function isolatedExecutionGroups(profile: Profile, plan: ImageGroup[], re
   return out;
 }
 
+// Identifies assessed components that use Testcontainers and should run natively against host
+// Docker on a trusted disposable cloud VM / CI runner (D7: zero DinD, zero docker.sock mounts).
+export function nativeTestcontainersComponents(
+  copyDir: string,
+  profile: Profile,
+  assessed: Component[],
+  vm: VmDetection | null,
+  dockerAvailable: boolean,
+): Set<string> {
+  const out = new Set<string>();
+  if (!dockerAvailable || !vm || vm.kind === "declared" || assessed.length === 0) return out;
+  const treeFiles = listFiles(copyDir, { includeHidden: true });
+  const scopePaths = profile.scope?.scopePaths ?? (profile.scope?.scopePath ? [profile.scope.scopePath] : null);
+  const loadedPolicy = loadScopedPolicy(copyDir, scopePaths, profile);
+  for (const comp of assessed) {
+    const tcDetect = detectTestcontainers(copyDir, comp, treeFiles);
+    if (!tcDetect.detected) continue;
+    const policy = componentPolicy(loadedPolicy, comp.id);
+    const emuPlan = discoverEmulationPlan(copyDir, policy);
+    const hasComposeFallback =
+      (emuPlan.source === "policy_services_file" || emuPlan.source === "compose_test_file" || emuPlan.source === "environment_json") &&
+      emuPlan.services.length > 0 &&
+      emuPlan.errors.length === 0;
+    const tcPolicy = resolveTestcontainersPolicy({
+      detected: tcDetect.detected,
+      hasComposeFallback,
+      vm,
+      dockerAvailable,
+    });
+    if (tcPolicy.mode === "native_disposable_vm") out.add(comp.id);
+  }
+  return out;
+}
+
 function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: (s: string) => void, imageOverride: string | undefined, allowHost: boolean | undefined, repoWide: boolean, vm: VmDetection | null, lifetimeSec: number, onlyComponents?: Set<string>): Executors {
   const profile = audit.profile!;
   const runtime = detectRuntime(runtimePref);
+  const assessed = profile.components.filter((c) => c.assessed && (!onlyComponents || onlyComponents.has(c.id)));
+  const allIds = assessed.map((c) => c.id);
+  const trustedVm = isTrustedDisposableVm(vm, loadRubric(audit.rubric));
+  const nativeVmCompIds = runtime && trustedVm ? nativeTestcontainersComponents(copyDir, profile, assessed, vm, true) : new Set<string>();
+
+  if (nativeVmCompIds.size > 0 && allIds.every((id) => nativeVmCompIds.has(id))) {
+    delete audit.environment.userEntryMissing;
+    delete audit.environment.toolchains;
+    delete audit.environment.limits;
+    delete audit.environment.imageDigest;
+    delete audit.environment.images;
+    delete audit.environment.notRun;
+    delete audit.environment.machineNote;
+    audit.environment.containerRuntime = null;
+    audit.environment.image = null;
+    const ex = trustedVmExecutor(audit, copyDir);
+    log(`Testcontainers detected for ${[...nativeVmCompIds].join(", ")} on ${vm!.label} with Docker available: running natively on the VM against host Docker (no DinD or docker.sock mount).`);
+    return executorSet([{ ex, components: [...nativeVmCompIds], repoWide: true }], profile);
+  }
+
   let single = imageOverride;
   let imageSource: Executor["imageSource"] = imageOverride ? "override" : "audit";
   const declared = profile.environmentJson?.build;
@@ -2009,16 +2165,18 @@ function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: 
   delete audit.environment.userEntryMissing;
   delete audit.environment.toolchains;
   const plan = imagePlan(profile, copyDir, single);
-  const assessed = profile.components.filter((c) => c.assessed && (!onlyComponents || onlyComponents.has(c.id)));
   const wantedRaw = isolatedExecutionGroups(profile, plan, repoWide);
-  const wanted = onlyComponents
+  const wantedFiltered = onlyComponents
     ? wantedRaw
         .map((g) => ({ ...g, components: g.components.filter((id) => onlyComponents.has(id)) }))
         .filter((g) => g.components.length > 0 || (g.repoWide && repoWide))
     : wantedRaw;
-  const allIds = assessed.map((c) => c.id);
+  const wanted = nativeVmCompIds.size > 0
+    ? wantedFiltered
+        .map((g) => ({ ...g, components: g.components.filter((id) => !nativeVmCompIds.has(id)) }))
+        .filter((g) => g.components.length > 0 || (g.repoWide && repoWide))
+    : wantedFiltered;
   let notStarted: string | null = null;
-  const trustedVm = isTrustedDisposableVm(vm, loadRubric(audit.rubric));
   if (runtime && wanted.length) {
     const limits = probeLimits(runtime);
     const started: (ExecutorGroup | { why: string; components: string[]; repoWide: boolean; dir: string })[] = [];
@@ -2055,6 +2213,13 @@ function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: 
         if (hostAllowed(allowHost)) return { ex: hostModeExecutor(audit, g.dir, vm), components: g.components, repoWide: g.repoWide };
         return { ex: unavailableExecutor(g.dir, `${g.why}, and ${HOST_NOT_ALLOWED}`), components: g.components, repoWide: g.repoWide };
       });
+      if (nativeVmCompIds.size > 0) {
+        const tcDir = join(dirname(copyDir), "work-tc");
+        copyWorkTree(copyDir, tcDir);
+        extraDirs.push(tcDir);
+        groups.push({ ex: trustedVmExecutor(audit, tcDir), components: [...nativeVmCompIds], repoWide: !groups.some((g) => g.repoWide) });
+        log(`Testcontainers detected for ${[...nativeVmCompIds].join(", ")} on ${vm!.label} with Docker available: routing those components to the native VM executor against host Docker (no DinD or docker.sock mount).`);
+      }
       audit.environment.containerRuntime = runtime.bin;
       audit.environment.image = wanted[0].image;
       audit.environment.limits = limits;
@@ -2182,9 +2347,10 @@ export async function replay(audit: Audit, repo: string, tree: string, rubric: R
   const { exs, scratch, copyDir } = await openWithMountRetry(audit, tree, opts.log, (dir, hint) =>
     checkExecutors(audit, makeExecutors(audit, dir, opts.runtime, opts.log, opts.image ?? audit.environment.imageOverride, opts.allowHost, repoWideNeeded, opts.vm, opts.budgetTotalMinutes, isSubset && components.size > 0 ? components : undefined), profile, opts.log, hint),
   );
+  const clusters: { compId: string; cluster: SidecarCluster }[] = [];
   try {
     recordHostConsent(audit, repo);
-    await replayIn(audit, repo, tree, rubric, opts, exs, copyDir, before, components, activeContract, isSubset);
+    await replayIn(audit, repo, tree, rubric, opts, exs, copyDir, before, components, activeContract, isSubset, clusters);
     // Recorded after the install rows the replay wrote as blocked, so it is the install's result.
     // When replaying a strict subset (`--component` or `--resume`), scope declared build failures
     // to the targeted components so un-replayed siblings never receive a false Level 0.
@@ -2210,10 +2376,29 @@ export async function replay(audit: Audit, repo: string, tree: string, rubric: R
       }
     }
   } finally {
+    // Detach test containers from --internal sidecar networks and close test containers BEFORE
+    // stopping sidecar clusters so `docker network rm` never fails with active endpoints.
+    for (const { compId, cluster } of clusters) {
+      try {
+        exs.forComponent(compId).detachInternalNetwork?.(cluster.network);
+      } catch {
+        // Best-effort detach before closing containers.
+      }
+    }
     try {
       exs.close();
     } catch {
       // Teardown errors must not abort sealing or skip scratch disposal.
+    }
+    for (const { compId, cluster } of clusters) {
+      try {
+        const orphanReport = cluster.stopAndVerifyZeroOrphans();
+        if (!orphanReport.clean) {
+          opts.log(`  sidecars for ${compId}: teardown left orphans (${orphanReport.orphans.join(", ")})`);
+        }
+      } catch {
+        // Best-effort sidecar cleanup must not mask replay errors or skip scratch disposal.
+      }
     }
     scratch.dispose();
   }
@@ -2441,7 +2626,7 @@ const LOOPBACK_PROBES: Record<SidecarServiceKey, string> = {
   prism: "command -v prism >/dev/null 2>&1",
 };
 
-interface PreparedServiceComponent {
+export interface PreparedServiceComponent {
   comp: Component;
   classification: ArchetypeClassification;
   policy: ResolvedComponentPolicy;
@@ -2544,7 +2729,7 @@ async function prepareServiceEmulation(
     let containerOnlyBlocked = false;
     let sidecarError: string | null = null;
 
-    if (hasExplicitEmulation && !cex.unavailable) {
+    if (hasExplicitEmulation && !cex.unavailable && tcPolicy.mode !== "native_disposable_vm") {
       if (cex.where === "container" && runtime) {
         const candidate = new SidecarCluster(runtime, `${audit.id}-${compId}`, plan.services);
         const prepull = candidate.prepullOnlineSafe();
@@ -2561,6 +2746,9 @@ async function prepareServiceEmulation(
             sidecarError = `failed to attach container to --internal sidecar network ${candidate.network}`;
             opts.log(`  sidecars for ${compId}: ${sidecarError}`);
           } else {
+            candidate.registerAttached(() => {
+              cex.detachInternalNetwork?.(candidate.network);
+            });
             cluster = candidate;
             opts.log(`  sidecars for ${compId}: started ${plan.services.map((s) => s.name).join(", ")} on --internal network ${candidate.network}`);
           }
@@ -2603,7 +2791,7 @@ async function prepareServiceEmulation(
   return prepared;
 }
 
-async function runServiceChecks(
+export async function runServiceChecks(
   audit: Audit,
   repo: string,
   tree: string,
@@ -2690,14 +2878,14 @@ async function runServiceChecks(
         summary: `no test command found for ${compId} to verify emulated dependencies`,
         details: {},
       });
-    } else if (!offlineTestPassed && isTestcontainersOutputFailure(offlineTestOutput) && tcPolicy.mode !== "native_disposable_vm") {
+    } else if (!offlineTestPassed && isTestcontainersOutputFailure(offlineTestOutput) && (cex.where === "container" || tcPolicy.mode !== "native_disposable_vm")) {
       records.push({
         checkId: "service.emulated_deps",
         component: compId,
         outcome: "blocked",
         blockedReason: NESTED_RUNTIME_UNAVAILABLE,
         summary: "Testcontainers failed because no nested Docker runtime is available in this environment",
-        details: { mode: tcPolicy.mode },
+        details: { mode: tcPolicy.mode, where: cex.where },
       });
     } else {
       const hasEmulatedDeps = Boolean(cluster || loopbackServices.length > 0);
@@ -2849,6 +3037,7 @@ async function replayIn(
   components: Set<string>,
   activeContract: ContractCommand[],
   isSubset: boolean,
+  clusters?: { compId: string; cluster: SidecarCluster }[],
 ): Promise<void> {
   const profile = audit.profile!;
   const ex = exs.repo;
@@ -2860,6 +3049,11 @@ async function replayIn(
   const firstRow = audit.evidence.length;
   const treeFiles = rubric.serviceGates ? listFiles(tree, { includeHidden: true }) : [];
   const preparedServices = await prepareServiceEmulation(audit, tree, profile, rubric, opts, exs, components, treeFiles);
+  if (clusters) {
+    for (const [compId, prep] of preparedServices) {
+      if (prep.cluster) clusters.push({ compId, cluster: prep.cluster });
+    }
+  }
   const preBuildLintCanary = new Map<string, { logs: string[]; entries: Omit<Evidence, "id" | "at">[] }>();
   try {
     const results = components.size > 0
@@ -3131,15 +3325,25 @@ async function replayIn(
     const cut = [...new Set(audit.evidence.slice(firstRow).filter((e) => e.blocked === BUDGET_OUT).map((e) => e.component ?? "*"))];
     for (const line of budgetSummary(budget, opts.budgetComponentMinutes, { components: totalOut ? [] : cut, total: totalOut })) opts.log(line);
   } finally {
-    for (const [compId, prep] of preparedServices) {
-      if (!prep.cluster) continue;
-      try {
-        const orphanReport = prep.cluster.stopAndVerifyZeroOrphans();
-        if (!orphanReport.clean) {
-          opts.log(`  sidecars for ${compId}: teardown left orphans (${orphanReport.orphans.join(", ")})`);
+    // When `clusters` was handed to `replay()`, `replay()` detaches and closes `exs` BEFORE
+    // calling `stopAndVerifyZeroOrphans()`. If `replayIn()` was invoked directly, detach each
+    // container from its --internal network first so `docker network rm` sees zero active endpoints.
+    if (!clusters) {
+      for (const [compId, prep] of preparedServices) {
+        if (!prep.cluster) continue;
+        try {
+          exs.forComponent(compId).detachInternalNetwork?.(prep.cluster.network);
+        } catch {
+          // Best-effort detach before stopping sidecars and removing the --internal network.
         }
-      } catch {
-        // Best-effort sidecar cleanup must not mask replay errors or skip container teardown.
+        try {
+          const orphanReport = prep.cluster.stopAndVerifyZeroOrphans();
+          if (!orphanReport.clean) {
+            opts.log(`  sidecars for ${compId}: teardown left orphans (${orphanReport.orphans.join(", ")})`);
+          }
+        } catch {
+          // Best-effort sidecar cleanup must not mask replay errors or skip container teardown.
+        }
       }
     }
   }

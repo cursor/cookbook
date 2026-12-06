@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { generateKeyPairSync, sign as cryptoSign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -1201,6 +1202,8 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
   });
 
   test("Seams B, D, E, J: OIDC seal.method schema compliance, diff policy sandboxSkipTags allowlist, validate --kind policy, and scoreDriveApp library exemption", () => {
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
     const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
     const payload = Buffer.from(
       JSON.stringify({
@@ -1209,7 +1212,8 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
         exp: Math.floor(Date.now() / 1000) + 3600,
       }),
     ).toString("base64url");
-    const fakeOidcJwt = `${header}.${payload}.sig`;
+    const sig = cryptoSign("sha256", Buffer.from(`${header}.${payload}`, "ascii"), privateKey).toString("base64url");
+    const signedOidcJwt = `${header}.${payload}.${sig}`;
 
     const repo = makeGitRepo("seams-bdej", {
       ".nvmrc": "22\n",
@@ -1258,8 +1262,8 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
       const valBad = readiness(repo, ["validate", invalidPolicy, "--kind", "policy"]);
       assert.notEqual(valBad.code, 0, "invalid policy must fail readiness validate --kind policy");
 
-      // Seam B & J: OIDC seal writes canonical `method: "oidc"` + OIDC fields, validates against schema, and scoreDriveApp exempts pure library with dev script.
-      const oidcEnv = e2eRuntimeEnv({ SA_READINESS_OIDC_TOKEN: fakeOidcJwt });
+      // Seam B & J: OIDC seal writes canonical `method: "oidc"` + OIDC fields after cryptographic JWS verification, validates against schema, and scoreDriveApp exempts pure library with dev script.
+      const oidcEnv = e2eRuntimeEnv({ SA_READINESS_OIDC_TOKEN: signedOidcJwt, SA_READINESS_OIDC_PUBLIC_KEY: publicKeyPem });
       const a1 = readiness(repo, ["audit", "--tier", "local-exec", ...e2eRuntimeArgs(), "--no-mutants"], oidcEnv);
       assert.equal(a1.code, 0, a1.out);
       const sealed1 = loadLatestSealed(repo);
@@ -1267,7 +1271,7 @@ describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () 
       assert.equal(sealed1.audit.sealed?.method, "oidc");
       assert.equal(sealed1.audit.sealed?.oidcIssuer, "https://token.actions.githubusercontent.com");
       assert.equal(sealed1.audit.sealed?.oidcSubject, "repo:acme/seam-lib:ref:refs/heads/main");
-      assert.equal(sealed1.audit.sealed?.oidcTokenDigest, sha256(fakeOidcJwt));
+      assert.equal(sealed1.audit.sealed?.oidcTokenDigest, sha256(signedOidcJwt));
       assert.deepEqual(validateAgainst("audit", sealed1.audit), []);
       const v1 = readiness(repo, ["verify-seal", "--allow-eval"], oidcEnv);
       assert.equal(v1.code, 0, v1.out);

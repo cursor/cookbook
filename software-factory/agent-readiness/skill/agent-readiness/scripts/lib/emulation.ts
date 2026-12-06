@@ -426,6 +426,7 @@ export class SidecarCluster {
   readonly specs: EmulatedServiceSpec[];
   private runtime: Runtime;
   private containers: { service: string; containerName: string }[] = [];
+  private attachedDetachers: (() => void)[] = [];
   private networkCreated = false;
   private dropTeardown: (() => void) | null = null;
 
@@ -516,10 +517,19 @@ export class SidecarCluster {
     return { ok: true, network: this.network, containers: started };
   }
 
+  // Registers a callback to detach an attached test container from this --internal network before
+  // `docker network rm` runs during teardown.
+  registerAttached(detach: () => void): void {
+    this.attachedDetachers.push(detach);
+  }
+
   // Attaches a test container session to the --internal network, then detaches public networks so
   // offline test/smoke phases can reach ONLY loopback + internal sidecars.
   attachAndDetachPublic(session: ContainerSession): boolean {
     if (!session.attachInternalNetwork(this.network)) return false;
+    this.registerAttached(() => {
+      session.detachInternalNetwork(this.network);
+    });
     return session.disconnectNetwork();
   }
 
@@ -536,6 +546,14 @@ export class SidecarCluster {
   stop(): void {
     this.dropTeardown?.();
     this.dropTeardown = null;
+    for (const detach of [...this.attachedDetachers].reverse()) {
+      try {
+        detach();
+      } catch {
+        // Best-effort detach before removing the --internal network.
+      }
+    }
+    this.attachedDetachers = [];
     for (const c of [...this.containers].reverse()) {
       stopSidecarContainer(this.runtime, c.containerName);
     }

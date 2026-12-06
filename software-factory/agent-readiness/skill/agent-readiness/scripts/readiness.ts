@@ -320,7 +320,7 @@ function cmdScan(a: Args): void {
   }
   const workingWaivers = join(repo, WAIVER_FILE);
   audit.waivers = loadWaivers(local.tree, rubric, today(), existsSync(workingWaivers) ? readFileSync(workingWaivers, "utf8") : null) ?? undefined;
-  applyWaivers(audit);
+  applyWaivers(audit, { tree: local.tree, today: today() });
   if (audit.waivers?.ignored) log(`Waivers: ${audit.waivers.ignored}.`);
   for (const r of audit.waivers?.rejected ?? []) log(`Waiver ${r.id} refused: ${r.reason}.`);
   const blocking = audit.safety.filter((s) => s.blocking);
@@ -1877,8 +1877,22 @@ function renderCommandHelp(cmd: string): string {
 // shell that moved it to the background ran other commands.
 const STARTED_AT = nowIso();
 
-function logInvocation(argv: string[], code: number): void {
-  if (argv[0] === "check") return;
+function subcommandOf(argv: string[]): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "-h") continue;
+    if (a.startsWith("--")) {
+      const [key, inline] = a.slice(2).split(/=(.*)/s, 2);
+      if (inline === undefined && !BOOLEAN.has(key)) i++;
+      continue;
+    }
+    return a;
+  }
+  return undefined;
+}
+
+function logInvocation(argv: string[], code: number, cmd?: string): void {
+  if ((cmd ?? subcommandOf(argv)) === "check") return;
   try {
     const repo = resolveRepo(process.cwd());
     const p = paths(repo);
@@ -1900,11 +1914,14 @@ process.stdout.on("error", (e: NodeJS.ErrnoException) => {
   throw e;
 });
 
+let resolvedSubcommand: string | undefined;
+
 async function main(): Promise<void> {
   assertNodeVersion();
   assertPlatformSupported();
   const a = parse(process.argv.slice(2));
   const cmd = a.positional[0];
+  resolvedSubcommand = cmd;
   if (!cmd || cmd === "help") {
     const topic = cmd === "help" ? a.positional[1] : undefined;
     if (topic) {
@@ -1975,4 +1992,4 @@ main()
     process.stderr.write(`readiness: ${e.message}\n`);
     process.exitCode = e.exitCode ?? 1;
   })
-  .finally(() => logInvocation(process.argv.slice(2), Number(process.exitCode ?? 0)));
+  .finally(() => logInvocation(process.argv.slice(2), Number(process.exitCode ?? 0), resolvedSubcommand));

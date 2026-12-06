@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, createPublicKey, verify as cryptoVerify } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { refreshAssetStatus } from "./assets.ts";
 import { isAbsolute, join, relative, sep } from "node:path";
@@ -79,24 +79,108 @@ export function sealKey(env: Record<string, string | undefined> = process.env): 
   return env.SA_READINESS_SEAL_KEY || null;
 }
 
-// Parses a CI OIDC JWT passed via SA_READINESS_OIDC_TOKEN without persisting the raw token.
-// Requires a syntactically valid 3-segment JWT with non-empty `iss` and `sub` claims and an
-// unexpired `exp` (if present).
+export const TRUSTED_OIDC_ISSUERS = [
+  "https://token.actions.githubusercontent.com",
+  "https://gitlab.com",
+  "https://oidc.circleci.com",
+] as const;
+
+const OIDC_ALGS: Record<string, { hash: string | null; keyTypes: readonly string[]; dsaEncoding?: "ieee-p1363" }> = {
+  RS256: { hash: "sha256", keyTypes: ["rsa", "rsa-pss"] },
+  RS384: { hash: "sha384", keyTypes: ["rsa", "rsa-pss"] },
+  RS512: { hash: "sha512", keyTypes: ["rsa", "rsa-pss"] },
+  ES256: { hash: "sha256", keyTypes: ["ec"], dsaEncoding: "ieee-p1363" },
+  ES384: { hash: "sha384", keyTypes: ["ec"], dsaEncoding: "ieee-p1363" },
+  ES512: { hash: "sha512", keyTypes: ["ec"], dsaEncoding: "ieee-p1363" },
+  EdDSA: { hash: null, keyTypes: ["ed25519", "ed448"] },
+};
+
+function normalizeIssuer(issuer: string): string {
+  return issuer.trim().replace(/\/+$/, "");
+}
+
+export function trustedOidcIssuers(env: Record<string, string | undefined> = process.env): Set<string> {
+  const allowed = new Set<string>(TRUSTED_OIDC_ISSUERS.map(normalizeIssuer));
+  const extra = env.SA_READINESS_OIDC_ISSUERS?.trim();
+  if (extra) {
+    for (const entry of extra.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)) {
+      if (/^https:\/\/[^\s]+$/i.test(entry)) allowed.add(normalizeIssuer(entry));
+    }
+  }
+  return allowed;
+}
+
+export function isTrustedOidcIssuer(issuer: string | undefined, env: Record<string, string | undefined> = process.env): boolean {
+  if (!issuer || !issuer.trim()) return false;
+  return trustedOidcIssuers(env).has(normalizeIssuer(issuer));
+}
+
+function normalizePem(raw: string | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  return !trimmed.includes("\n") && trimmed.includes("\\n") ? trimmed.replace(/\\n/g, "\n") : trimmed;
+}
+
+// Parses and cryptographically verifies a CI OIDC JWT passed via SA_READINESS_OIDC_TOKEN without
+// persisting the raw token. Requires SA_READINESS_OIDC_PUBLIC_KEY (PEM) for asymmetric JWS
+// verification, a trusted CI OIDC issuer allowlist match, non-empty `sub`, and non-expired `exp`.
 export function oidcAttestation(env: Record<string, string | undefined> = process.env, nowSec = Math.floor(Date.now() / 1000)): OidcAttestation | null {
   const token = env.SA_READINESS_OIDC_TOKEN?.trim();
   if (!token) return null;
+  const pem = normalizePem(env.SA_READINESS_OIDC_PUBLIC_KEY);
+  if (!pem) return null;
   const parts = token.split(".");
   if (parts.length !== 3 || parts.some((p) => !/^[A-Za-z0-9_-]+$/.test(p))) return null;
   try {
+    const header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8")) as Record<string, unknown>;
+    const alg = typeof header.alg === "string" ? header.alg : "";
+    const spec = Object.prototype.hasOwnProperty.call(OIDC_ALGS, alg) ? OIDC_ALGS[alg] : null;
+    if (!spec) return null;
+    const publicKey = createPublicKey(pem);
+    if (!publicKey.asymmetricKeyType || !spec.keyTypes.includes(publicKey.asymmetricKeyType)) return null;
+    const signingInput = Buffer.from(`${parts[0]}.${parts[1]}`, "ascii");
+    const signature = Buffer.from(parts[2], "base64url");
+    const verified = spec.dsaEncoding
+      ? cryptoVerify(spec.hash, signingInput, { key: publicKey, dsaEncoding: spec.dsaEncoding }, signature)
+      : cryptoVerify(spec.hash, signingInput, publicKey, signature);
+    if (!verified) return null;
+
     const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as Record<string, unknown>;
-    const issuer = typeof payload.iss === "string" ? payload.iss.trim() : "";
+    const issuer = typeof payload.iss === "string" ? normalizeIssuer(payload.iss) : "";
     const subject = typeof payload.sub === "string" ? payload.sub.trim() : "";
-    if (!issuer || !subject) return null;
-    if (typeof payload.exp === "number" && payload.exp < nowSec) return null;
+    if (!issuer || !subject || !isTrustedOidcIssuer(issuer, env)) return null;
+    if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp) || payload.exp <= nowSec) return null;
+    if (payload.nbf !== undefined && (typeof payload.nbf !== "number" || !Number.isFinite(payload.nbf) || payload.nbf > nowSec)) return null;
     return { issuer, subject, tokenDigest: sha256(token) };
   } catch {
     return null;
   }
+}
+
+function verifyOidcSealRecord(
+  audit: Audit,
+  s: AttestedSeal,
+  env: Record<string, string | undefined> = process.env,
+): { ok: boolean; reason?: string } {
+  if (!s.oidcIssuer || !s.oidcSubject || !s.oidcTokenDigest || !/^[0-9a-f]{64}$/.test(s.oidcTokenDigest)) {
+    return { ok: false, reason: "has incomplete OIDC attestation metadata" };
+  }
+  if (!isTrustedOidcIssuer(s.oidcIssuer, env)) {
+    return { ok: false, reason: `has untrusted OIDC issuer (${s.oidcIssuer})` };
+  }
+  if (auditDigest(audit, null) !== s.digest) {
+    return { ok: false, reason: "was edited after sealing (digest mismatch)" };
+  }
+  if (env.SA_READINESS_OIDC_TOKEN?.trim()) {
+    const verified = oidcAttestation(env);
+    if (!verified) {
+      return { ok: false, reason: "SA_READINESS_OIDC_TOKEN failed cryptographic OIDC verification" };
+    }
+    if (verified.issuer !== normalizeIssuer(s.oidcIssuer) || verified.subject !== s.oidcSubject.trim()) {
+      return { ok: false, reason: "OIDC attestation claims do not match SA_READINESS_OIDC_TOKEN" };
+    }
+  }
+  return { ok: true };
 }
 
 export function sealInfo(env: Record<string, string | undefined> = process.env): SealInfo {
@@ -428,11 +512,12 @@ export function trustedHistory(p: Paths, history: HistoryLine[], log: (s: string
     try {
       const { audit } = loadSealedAudit(p, h.id);
       const s = audit.sealed as AttestedSeal | undefined;
-      // The same rule as verify-seal: with a key, only keyed seals that verify with it (or OIDC
-      // ci-attested seals whose digest matches). Without a key, an unkeyed local seal must match
-      // unless requireCiAttested is set.
-      const oidcOk = Boolean(s && s.attestation === "ci-attested" && sealMethodOf(s) === "oidc" && Boolean(s.oidcIssuer) && Boolean(s.oidcSubject) && auditDigest(audit, null) === s.digest);
-      const hmacOk = Boolean(s && s.keyed === true && (key ? auditDigest(audit, key) === s.digest : true));
+      // The same rule as verify-seal: with a key configured, only keyed HMAC seals that verify
+      // with it count (an audit file can never downgrade a keyed verifier by claiming OIDC).
+      // Without a key, keyed HMAC seals cannot be verified and are never trusted; verified OIDC
+      // seals from trusted CI issuers count, and unkeyed local seals count unless requireCiAttested.
+      const hmacOk = Boolean(s && s.keyed === true && key && auditDigest(audit, key) === s.digest);
+      const oidcOk = Boolean(!key && s && !s.keyed && s.attestation === "ci-attested" && sealMethodOf(s) === "oidc" && verifyOidcSealRecord(audit, s).ok);
       const localOk = Boolean(s && !s.keyed && s.attestation !== "ci-attested" && !key && !opts.requireCiAttested && auditDigest(audit, null) === s.digest);
       const sealOk = hmacOk || oidcOk || localOk;
       const stampsOk = evidenceStampErrors(audit, { requireStamp: false }).length === 0;
@@ -583,18 +668,18 @@ export function verifySeal(p: Paths, ref: string, opts: { releaseRepo?: string; 
   const ciAttested = attestation === "ci-attested";
   const isOidc = attestation === "ci-attested" && sealMethodOf(s) === "oidc" && !s.keyed;
   const key = sealKey();
-  // The audit file never chooses how it is checked: with a key configured, only a keyed seal counts
-  // (or an OIDC ci-attested seal when explicitly attested via OIDC).
-  if (isOidc) {
-    if (!s.oidcIssuer || !s.oidcSubject || auditDigest(audit, null) !== s.digest) {
+  // The audit file never chooses how it is checked: with a key configured, only a keyed seal counts.
+  if (key && !s.keyed && !opts.allowUnkeyed) {
+    ok = false;
+    lines.push(`FAIL: SA_READINESS_SEAL_KEY is set, so ${audit.id}'s unkeyed seal isn't accepted. Seal audits where the key is set, such as CI, or pass --allow-unkeyed while audits are still sealed elsewhere.`);
+  } else if (isOidc) {
+    const oidcCheck = verifyOidcSealRecord(audit, s);
+    if (!oidcCheck.ok) {
       ok = false;
-      lines.push(`FAIL: ${audit.id} was edited after sealing or has incomplete OIDC attestation (digest mismatch).`);
+      lines.push(`FAIL: ${audit.id} ${oidcCheck.reason}.`);
     } else {
       lines.push(`OK: ${audit.id} ci-attested OIDC seal matches (${s.oidcIssuer}, ${s.oidcSubject}).`);
     }
-  } else if (key && !s.keyed && !opts.allowUnkeyed) {
-    ok = false;
-    lines.push(`FAIL: SA_READINESS_SEAL_KEY is set, so ${audit.id}'s unkeyed seal isn't accepted. Seal audits where the key is set, such as CI, or pass --allow-unkeyed while audits are still sealed elsewhere.`);
   } else if (key && !s.keyed) {
     if (auditDigest(audit, null) !== s.digest) {
       ok = false;
@@ -697,7 +782,7 @@ export function verifySeal(p: Paths, ref: string, opts: { releaseRepo?: string; 
   // Anyone can write a PR file, so outcomes read from one never stand as a production level.
   if (audit.outcomes?.source === "file") lines.push("NOTE: this audit's outcomes came from a recorded PR file, not GitHub, so it isn't a production result.");
   const production = !audit.seed.pinned && !audit.clockPinned && audit.outcomes?.source !== "file";
-  return { ok, production, attestation, ciAttested, lines };
+  return { ok, production, attestation, ciAttested: ok && ciAttested, lines };
 }
 
 export const MASKED_COMMAND = "not rerun: the seal masked a secret-shaped value in this command, so it can't run as written";

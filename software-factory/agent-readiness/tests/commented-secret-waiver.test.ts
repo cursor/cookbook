@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
+import { validateAgainst } from "../skill/agent-readiness/scripts/lib/schema.ts";
 import { repoStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import { secretValueDigest } from "../skill/agent-readiness/scripts/lib/secrets.ts";
 import { safetyScan } from "../skill/agent-readiness/scripts/lib/static.ts";
-import { applyWaivers, loadWaivers } from "../skill/agent-readiness/scripts/lib/waivers.ts";
+import { MAX_WAIVERS, applyWaivers, loadWaivers } from "../skill/agent-readiness/scripts/lib/waivers.ts";
+import { commitAll, readiness } from "../support/tools/fixture.ts";
 import { makeAudit } from "./helpers.ts";
 
 const rubric = loadRubric("2026-12-beta");
@@ -117,5 +120,70 @@ describe("blocking secret waivers require a salted value digest and 180-day max 
     assert.match(record.rejected[0].reason, /180-day maximum/);
     assert.match(record.rejected[1].reason, /require "expires" within 180 days/);
     assert.match(record.rejected[2].reason, /"salt" must be at least 8 characters/);
+  });
+
+  test("B8: readiness scan --strict accepts a valid salted valueDigest blocking secret waiver", () => {
+    const dir = mkdtempSync(join(tmpdir(), "readiness-b8-scan-strict-"));
+    try {
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+      const fakeGhToken = ["ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
+      const salt = "strict-scan-salt-99";
+      const digest = secretValueDigest(fakeGhToken, salt);
+      const waivers = {
+        schema: "agent-readiness/waivers@1",
+        waivers: [
+          {
+            id: "w1",
+            check: "safety.execution_boundary",
+            match: "index.js:1",
+            valueDigest: digest,
+            salt,
+            expires: "2027-04-01",
+            reason: "synthetic token fixture in test file, verified non-live",
+            by: "Contributor A",
+          },
+        ],
+      };
+      mkdirSync(join(dir, ".agent-readiness"), { recursive: true });
+      writeFileSync(join(dir, ".nvmrc"), "22\n");
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "b8-app", scripts: { test: "node -e 'process.exit(0)'" } }, null, 2));
+      writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ name: "b8-app", lockfileVersion: 3, packages: {} }, null, 2));
+      writeFileSync(join(dir, "index.js"), `export const tok = "${fakeGhToken}";\n`);
+      writeFileSync(join(dir, ".agent-readiness/waivers.json"), JSON.stringify(waivers, null, 2) + "\n");
+      commitAll(dir, "initial commit with salted valueDigest waiver");
+
+      const env = { SA_READINESS_NOW: "2026-12-06T00:00:00Z" };
+      const initRes = readiness(dir, ["init", "--tier", "read-only"], env);
+      assert.equal(initRes.code, 0, initRes.out);
+      const scanRes = readiness(dir, ["scan", "--strict"], env);
+      assert.equal(scanRes.code, 0, `scan --strict must accept valid salted valueDigest waiver: ${scanRes.out}`);
+      assert.doesNotMatch(scanRes.out, /Waiver w1 refused/);
+      assert.match(scanRes.out, /Safety: 0 blocking/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("B8: audit.schema.json accepts 51..200 waiver entries (matching MAX_WAIVERS = 200) and rejects 201", () => {
+    const makeEntries = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        id: `w-${i + 1}`,
+        check: "context.instructions_verified",
+        match: `README.md:${i + 1}`,
+        reason: "reviewed example command that targets a CI-only script",
+        by: "Contributor A",
+      }));
+
+    const audit51 = makeAudit({ components: [{ id: "app", share: 1 }] });
+    audit51.waivers = { file: ".agent-readiness/waivers.json", digest: "a".repeat(64), entries: makeEntries(51), rejected: [], ignored: null };
+    assert.deepEqual(validateAgainst("audit", audit51), [], "51 waivers must pass audit schema validation");
+
+    const audit200 = makeAudit({ components: [{ id: "app", share: 1 }] });
+    audit200.waivers = { file: ".agent-readiness/waivers.json", digest: "a".repeat(64), entries: makeEntries(MAX_WAIVERS), rejected: [], ignored: null };
+    assert.deepEqual(validateAgainst("audit", audit200), [], "200 waivers (MAX_WAIVERS) must pass audit schema validation");
+
+    const audit201 = makeAudit({ components: [{ id: "app", share: 1 }] });
+    audit201.waivers = { file: ".agent-readiness/waivers.json", digest: "a".repeat(64), entries: makeEntries(MAX_WAIVERS + 1), rejected: [], ignored: null };
+    assert.ok(validateAgainst("audit", audit201).some((e) => /more than 200 items/.test(e)), "201 waivers must fail audit schema validation");
   });
 });

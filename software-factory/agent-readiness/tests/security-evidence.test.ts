@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { generateKeyPairSync, sign as cryptoSign } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,7 @@ import type { StampedEvidence } from "../skill/agent-readiness/scripts/lib/evide
 import { appendHistory, storeAudit } from "../skill/agent-readiness/scripts/lib/history.ts";
 import { checkHostMetadataEgress, isMetadataAddress, metadataProbeScript, parseMetadataProbe, stripMetadataFromNoProxy } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
-import { auditDigest, ciAttestedHistory, compute, consistencyErrors, isCiAttested, oidcAttestation, sealAttestationOf, sealInfo, sealStatusFor, verifySeal } from "../skill/agent-readiness/scripts/lib/seal.ts";
+import { auditDigest, ciAttestedHistory, compute, consistencyErrors, isCiAttested, oidcAttestation, sealAttestationOf, sealInfo, sealStatusFor, trustedHistory, verifySeal } from "../skill/agent-readiness/scripts/lib/seal.ts";
 import type { AttestedHistoryLine, AttestedSeal } from "../skill/agent-readiness/scripts/lib/seal.ts";
 import type { Audit, ReportJson } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { sha256, stableStringify } from "../skill/agent-readiness/scripts/lib/util.ts";
@@ -41,8 +42,24 @@ function gitRepo(files: Record<string, string>, author = "Contributor A <a@examp
   return { dir, commit, head };
 }
 
-function makeJwt(payload: Record<string, unknown>): string {
-  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+const rsaKeyPair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const rsaPublicPem = rsaKeyPair.publicKey.export({ type: "spki", format: "pem" }).toString();
+const ecKeyPair = generateKeyPairSync("ec", { namedCurve: "P-256" });
+const ecPublicPem = ecKeyPair.publicKey.export({ type: "spki", format: "pem" }).toString();
+
+function makeSignedJwt(payload: Record<string, unknown>, alg: "RS256" | "ES256" = "RS256"): string {
+  const header = Buffer.from(JSON.stringify({ alg, typ: "JWT" })).toString("base64url");
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signingInput = Buffer.from(`${header}.${body}`, "ascii");
+  const sig =
+    alg === "ES256"
+      ? cryptoSign("sha256", signingInput, { key: ecKeyPair.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")
+      : cryptoSign("sha256", signingInput, rsaKeyPair.privateKey).toString("base64url");
+  return `${header}.${body}.${sig}`;
+}
+
+function makeUnsignedJwt(payload: Record<string, unknown>, alg = "RS256"): string {
+  const header = Buffer.from(JSON.stringify({ alg, typ: "JWT" })).toString("base64url");
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
   return `${header}.${body}.signature_placeholder`;
 }
@@ -240,7 +257,7 @@ describe("evidence row stamping checked at seal time", () => {
 });
 
 describe("ci-attested vs local unkeyed seal distinction", () => {
-  test("sealInfo and oidcAttestation distinguish local, keyed HMAC, and CI OIDC seals", () => {
+  test("sealInfo and oidcAttestation enforce cryptographic JWS verification, trusted issuer allowlist, and non-expired exp", () => {
     const local = sealInfo({});
     assert.deepEqual(local, { attestation: "local", method: "unkeyed", keyed: false });
 
@@ -248,8 +265,8 @@ describe("ci-attested vs local unkeyed seal distinction", () => {
     assert.deepEqual(hmac, { attestation: "ci-attested", method: "hmac", keyed: true });
 
     const futureExp = Math.floor(Date.now() / 1000) + 3600;
-    const validJwt = makeJwt({ iss: "https://token.actions.githubusercontent.com", sub: "repo:acme/app:ref:refs/heads/main", exp: futureExp });
-    const oidc = sealInfo({ SA_READINESS_OIDC_TOKEN: validJwt });
+    const validRsaJwt = makeSignedJwt({ iss: "https://token.actions.githubusercontent.com", sub: "repo:acme/app:ref:refs/heads/main", exp: futureExp }, "RS256");
+    const oidc = sealInfo({ SA_READINESS_OIDC_TOKEN: validRsaJwt, SA_READINESS_OIDC_PUBLIC_KEY: rsaPublicPem });
     assert.equal(oidc.attestation, "ci-attested");
     assert.equal(oidc.method, "oidc");
     assert.equal(oidc.keyed, false);
@@ -257,10 +274,33 @@ describe("ci-attested vs local unkeyed seal distinction", () => {
     assert.equal(oidc.oidc?.subject, "repo:acme/app:ref:refs/heads/main");
     assert.match(oidc.oidc?.tokenDigest ?? "", /^[0-9a-f]{64}$/);
 
-    // Expired or malformed OIDC tokens are ignored (fall back to local).
-    const expiredJwt = makeJwt({ iss: "https://token.actions.githubusercontent.com", sub: "repo:acme/app", exp: 1000 });
-    assert.equal(oidcAttestation({ SA_READINESS_OIDC_TOKEN: expiredJwt }), null);
-    assert.equal(oidcAttestation({ SA_READINESS_OIDC_TOKEN: "not-a-jwt" }), null);
+    // ES256 signature verification also succeeds with its matching EC public key.
+    const validEcJwt = makeSignedJwt({ iss: "https://gitlab.com", sub: "project_path:acme/app:ref_type:branch:ref:main", exp: futureExp }, "ES256");
+    const oidcEc = sealInfo({ SA_READINESS_OIDC_TOKEN: validEcJwt, SA_READINESS_OIDC_PUBLIC_KEY: ecPublicPem });
+    assert.equal(oidcEc.attestation, "ci-attested");
+    assert.equal(oidcEc.method, "oidc");
+    assert.equal(oidcEc.oidc?.issuer, "https://gitlab.com");
+
+    // Unsigned, unverified, wrong-key, alg:none, missing-exp, expired, or untrusted-issuer tokens are rejected (fall back to local).
+    const unsignedJwt = makeUnsignedJwt({ iss: "https://token.actions.githubusercontent.com", sub: "repo:acme/app:ref:refs/heads/main", exp: futureExp });
+    assert.equal(oidcAttestation({ SA_READINESS_OIDC_TOKEN: unsignedJwt }), null, "unsigned JWT without public key must be rejected");
+    assert.equal(oidcAttestation({ SA_READINESS_OIDC_TOKEN: unsignedJwt, SA_READINESS_OIDC_PUBLIC_KEY: rsaPublicPem }), null, "forged signature must be rejected");
+    assert.equal(oidcAttestation({ SA_READINESS_OIDC_TOKEN: validRsaJwt }), null, "missing SA_READINESS_OIDC_PUBLIC_KEY must not accept token as ci-attested");
+    assert.equal(oidcAttestation({ SA_READINESS_OIDC_TOKEN: validRsaJwt, SA_READINESS_OIDC_PUBLIC_KEY: ecPublicPem }), null, "wrong key type must be rejected");
+    assert.equal(oidcAttestation({ SA_READINESS_OIDC_TOKEN: makeUnsignedJwt({ iss: "https://token.actions.githubusercontent.com", sub: "repo:acme/app", exp: futureExp }, "none"), SA_READINESS_OIDC_PUBLIC_KEY: rsaPublicPem }), null);
+    assert.equal(oidcAttestation({ SA_READINESS_OIDC_TOKEN: makeSignedJwt({ iss: "https://attacker.invalid", sub: "forged", exp: futureExp }), SA_READINESS_OIDC_PUBLIC_KEY: rsaPublicPem }), null, "untrusted issuer must be rejected");
+    assert.equal(oidcAttestation({ SA_READINESS_OIDC_TOKEN: makeSignedJwt({ iss: "https://token.actions.githubusercontent.com", sub: "repo:acme/app" }), SA_READINESS_OIDC_PUBLIC_KEY: rsaPublicPem }), null, "missing exp must be rejected");
+    const expiredJwt = makeSignedJwt({ iss: "https://token.actions.githubusercontent.com", sub: "repo:acme/app", exp: 1000 });
+    assert.equal(oidcAttestation({ SA_READINESS_OIDC_TOKEN: expiredJwt, SA_READINESS_OIDC_PUBLIC_KEY: rsaPublicPem }), null);
+    assert.equal(oidcAttestation({ SA_READINESS_OIDC_TOKEN: "not-a-jwt", SA_READINESS_OIDC_PUBLIC_KEY: rsaPublicPem }), null);
+
+    // Optional SA_READINESS_OIDC_ISSUERS extends the trusted HTTPS issuer allowlist.
+    const customIssuerJwt = makeSignedJwt({ iss: "https://oidc.internal.example", sub: "job:42", exp: futureExp });
+    assert.equal(oidcAttestation({ SA_READINESS_OIDC_TOKEN: customIssuerJwt, SA_READINESS_OIDC_PUBLIC_KEY: rsaPublicPem }), null);
+    assert.equal(
+      oidcAttestation({ SA_READINESS_OIDC_TOKEN: customIssuerJwt, SA_READINESS_OIDC_PUBLIC_KEY: rsaPublicPem, SA_READINESS_OIDC_ISSUERS: "https://oidc.internal.example" })?.issuer,
+      "https://oidc.internal.example",
+    );
 
     // Status lines distinguish unkeyed local from keyed HMAC and OIDC ci-attested.
     assert.match(sealStatusFor("0".repeat(64), false, "local"), /unkeyed digest \(local, not ci-attested\)/);
@@ -388,6 +428,124 @@ describe("ci-attested vs local unkeyed seal distinction", () => {
     } finally {
       if (prevKey !== undefined) process.env.SA_READINESS_SEAL_KEY = prevKey;
       if (prevOidc !== undefined) process.env.SA_READINESS_OIDC_TOKEN = prevOidc;
+      rmSync(r.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("B1 Repro 1 & 1b: SA_READINESS_SEAL_KEY cannot be bypassed by forged OIDC fields, and keyed: true with bogus digest is rejected when key is unset", () => {
+    const r = gitRepo({ "package.json": JSON.stringify({ name: "app" }) });
+    const prevKey = process.env.SA_READINESS_SEAL_KEY;
+    const prevOidc = process.env.SA_READINESS_OIDC_TOKEN;
+    const prevPub = process.env.SA_READINESS_OIDC_PUBLIC_KEY;
+    delete process.env.SA_READINESS_SEAL_KEY;
+    delete process.env.SA_READINESS_OIDC_TOKEN;
+    delete process.env.SA_READINESS_OIDC_PUBLIC_KEY;
+    try {
+      const p = paths(r.dir);
+      const writeAudit = (id: string, mutateSeal: (audit: Audit, line: AttestedHistoryLine) => void): AttestedHistoryLine => {
+        const audit = makeAudit({ components: [{ id: "app", share: 1 }] });
+        audit.id = id;
+        audit.repo.commit = r.head;
+        audit.skill.scriptsDigest = skillDigest();
+        audit.evidence = [];
+        addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "clean.test", component: "app", strength: "clean_replay", where: "container", result: "pass", summary: "ok" });
+        const rep = {} as ReportJson;
+        const repText = JSON.stringify(rep, null, 2) + "\n";
+        const line: AttestedHistoryLine = {
+          id,
+          kind: "audit",
+          date: "2026-12-06",
+          commit: r.head,
+          rubric: audit.rubric,
+          scriptsDigest: audit.skill.scriptsDigest,
+          result: "sealed",
+          levels: { app: 2 },
+          repoLevel: 2,
+          scenarioLevels: {},
+          shares: { app: 1 },
+          active: ["app"],
+          seedPinned: false,
+          attestation: "ci-attested",
+        };
+        audit.state = "sealed";
+        audit.sealed = {
+          at: audit.createdAt,
+          digest: "",
+          reportJsonDigest: sha256(repText),
+          reportMdDigest: sha256(""),
+          reportHtmlDigest: sha256(""),
+          historyLineDigest: sha256(stableStringify(line)),
+          keyed: false,
+          attestation: "ci-attested",
+          method: "oidc",
+        };
+        mutateSeal(audit, line);
+        storeAudit(p, audit, rep, "", "");
+        appendHistory(p, line);
+        return line;
+      };
+
+      // Repro 1: attacker rewrites an audit as unkeyed OIDC with an untrusted (or even trusted) issuer
+      // and recomputes unkeyed SHA-256 digest while SA_READINESS_SEAL_KEY is configured.
+      const forgedUntrusted = writeAudit("aud-forged-oidc-1", (audit) => {
+        const s = audit.sealed as AttestedSeal;
+        s.keyed = false;
+        s.attestation = "ci-attested";
+        s.method = "oidc";
+        s.oidcIssuer = "https://attacker.invalid";
+        s.oidcSubject = "forged";
+        s.oidcTokenDigest = sha256("forged");
+        s.digest = auditDigest(audit, null);
+      });
+      const forgedTrustedIssuer = writeAudit("aud-forged-oidc-2", (audit) => {
+        const s = audit.sealed as AttestedSeal;
+        s.keyed = false;
+        s.attestation = "ci-attested";
+        s.method = "oidc";
+        s.oidcIssuer = "https://token.actions.githubusercontent.com";
+        s.oidcSubject = "repo:acme/app:ref:refs/heads/main";
+        s.oidcTokenDigest = sha256("forged-2");
+        s.digest = auditDigest(audit, null);
+      });
+
+      // With SA_READINESS_SEAL_KEY set, BOTH forged OIDC audits MUST fail verifySeal and trustedHistory.
+      process.env.SA_READINESS_SEAL_KEY = "super-secret-ci-hmac-key";
+      for (const line of [forgedUntrusted, forgedTrustedIssuer]) {
+        const v = verifySeal(p, line.id, { tierExternal: false });
+        assert.equal(v.ok, false, `${line.id} must fail verifySeal when SA_READINESS_SEAL_KEY is set`);
+        assert.equal(v.ciAttested, false, `${line.id} must not report ciAttested when verifySeal fails`);
+        assert.ok(v.lines.some((l) => /SA_READINESS_SEAL_KEY is set/.test(l)), v.lines.join("\n"));
+      }
+      assert.deepEqual(trustedHistory(p, [forgedUntrusted, forgedTrustedIssuer]), []);
+      assert.deepEqual(ciAttestedHistory(p, [forgedUntrusted, forgedTrustedIssuer]), []);
+
+      // Without SA_READINESS_SEAL_KEY, untrusted issuer is still rejected by both verifySeal and trustedHistory.
+      delete process.env.SA_READINESS_SEAL_KEY;
+      const vUntrusted = verifySeal(p, forgedUntrusted.id, { tierExternal: false });
+      assert.equal(vUntrusted.ok, false);
+      assert.ok(vUntrusted.lines.some((l) => /untrusted OIDC issuer/.test(l)), vUntrusted.lines.join("\n"));
+      assert.deepEqual(trustedHistory(p, [forgedUntrusted]), []);
+
+      // Repro 1b: tampered keyed: true audit with bogus digest "0000..." must NEVER pass trustedHistory when key is unset.
+      const tamperedKeyed = writeAudit("aud-tampered-keyed-1", (audit) => {
+        const s = audit.sealed as AttestedSeal;
+        s.keyed = true;
+        s.attestation = "ci-attested";
+        s.method = "hmac";
+        s.digest = "0".repeat(64);
+      });
+      assert.deepEqual(trustedHistory(p, [tamperedKeyed], () => {}, { requireCiAttested: true }), []);
+      assert.deepEqual(trustedHistory(p, [tamperedKeyed]), []);
+      const vKeyedUnset = verifySeal(p, tamperedKeyed.id, { tierExternal: false });
+      assert.equal(vKeyedUnset.ok, false);
+      assert.equal(vKeyedUnset.ciAttested, false);
+    } finally {
+      if (prevKey !== undefined) process.env.SA_READINESS_SEAL_KEY = prevKey;
+      else delete process.env.SA_READINESS_SEAL_KEY;
+      if (prevOidc !== undefined) process.env.SA_READINESS_OIDC_TOKEN = prevOidc;
+      else delete process.env.SA_READINESS_OIDC_TOKEN;
+      if (prevPub !== undefined) process.env.SA_READINESS_OIDC_PUBLIC_KEY = prevPub;
+      else delete process.env.SA_READINESS_OIDC_PUBLIC_KEY;
       rmSync(r.dir, { recursive: true, force: true });
     }
   });

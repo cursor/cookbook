@@ -183,7 +183,7 @@
     "waivers": {
       "type": "object",
       "required": ["file", "digest", "entries", "rejected", "ignored"],
-      "properties": { "entries": { "type": "array", "maxItems": 50 }, "rejected": { "type": "array" } }
+      "properties": { "entries": { "type": "array", "maxItems": 200 }, "rejected": { "type": "array" } }
     },
     "sealed": {
       "type": "object",

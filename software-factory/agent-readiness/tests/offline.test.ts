@@ -7,8 +7,8 @@ import { CAPS_ADDED, ContainerSession, freshOfflineStartArgs, freshOnlineStartAr
 import { diagnose, registryFetch } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
 import { componentLevel, statesOf } from "../skill/agent-readiness/scripts/lib/levels.ts";
 import { restoreHomeCaches, snapshotHomeCaches, wipeOnlineCaches } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
-import { OFFLINE_CONFIRMED, confirmationEvidence, evidenceFromPhase, newBudget, runContract } from "../skill/agent-readiness/scripts/lib/replay.ts";
-import type { Executor } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import { OFFLINE_CONFIRMED, checkExecutors, confirmationEvidence, evidenceFromPhase, newBudget, runContract, vmExecutor } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import type { Executor, Executors } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import type { Audit, Evidence } from "../skill/agent-readiness/scripts/lib/types.ts";
@@ -311,6 +311,133 @@ describe("fresh-container and cache-wiped offline confirmation after an online r
       assert.ok(!calls.some((c) => c.startsWith("network connect")), "must not attempt docker network connect on a --network none container");
     } finally {
       rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("B7: vmExecutor checks cloud metadata IP egress before online commands and blocks when a metadata IP is reachable", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "readiness-b7-meta-"));
+    writeFileSync(join(dir, "package.json"), "{}");
+    try {
+      // 1. Default vmExecutor runs runMetadataEgressCheck() on first online command and populates metadataEgress.
+      const defaultEx = vmExecutor(dir, [], false, true);
+      try {
+        const res = await defaultEx.exec("echo ok", ".", 10);
+        assert.ok(defaultEx.metadataEgress !== null, "vmExecutor must run metadata egress check before online commands");
+        assert.equal(defaultEx.metadataEgress!.blockedIps.length + defaultEx.metadataEgress!.reachableIps.length, 2);
+        if (defaultEx.metadataEgress!.ok) {
+          assert.equal(res.exitCode, 0);
+          assert.equal(res.output.trim(), "ok");
+        }
+      } finally {
+        defaultEx.close();
+      }
+
+      // 2. When 169.254.169.254 is reachable, vmExecutor refuses online execution and checkExecutors blocks the executor.
+      let probeCalls = 0;
+      const exposedEx = vmExecutor(dir, [], false, true, {
+        checkMetadataEgress: async () => {
+          probeCalls++;
+          return {
+            ok: false,
+            blockedIps: ["fd00:ec2::254"],
+            reachableIps: ["169.254.169.254"],
+            blocked_by: "cloud metadata IP reachable during online phase (169.254.169.254)",
+            detail: "cloud metadata endpoint (169.254.169.254) is reachable from the online setup environment",
+          };
+        },
+      });
+      try {
+        const blockedOut = await exposedEx.exec("echo should-not-run", ".", 10);
+        assert.equal(probeCalls, 1);
+        assert.equal(blockedOut.exitCode, null);
+        assert.match(blockedOut.output, /blocked \(cloud metadata IP reachable during online phase \(169\.254\.169\.254\)\)/);
+        assert.doesNotMatch(blockedOut.output, /should-not-run/);
+      } finally {
+        exposedEx.close();
+      }
+
+      // 3. checkExecutors() also enforces metadata egress on disposable_vm executors and replaces exposed VMs with unavailableExecutor.
+      const exposedForCheck = vmExecutor(dir, [], false, true, {
+        checkMetadataEgress: async () => ({
+          ok: false,
+          blockedIps: ["fd00:ec2::254"],
+          reachableIps: ["169.254.169.254"],
+          blocked_by: "cloud metadata IP reachable during online phase (169.254.169.254)",
+          detail: "cloud metadata endpoint (169.254.169.254) is reachable",
+        }),
+      });
+      const audit = makeAudit({ components: [{ id: "app", share: 1 }] });
+      audit.environment.proofEnv = { kind: "disposable_vm", id: "cursor_cloud_agent", imageSource: null, network: null, canary: { ok: true, checks: [] }, proves: true };
+      const initialExs: Executors = {
+        groups: [{ ex: exposedForCheck, components: ["app"], repoWide: true }],
+        forComponent: () => exposedForCheck,
+        repo: exposedForCheck,
+        close: () => exposedForCheck.close(),
+      };
+      const logs: string[] = [];
+      const checked = await checkExecutors(audit, initialExs, audit.profile!, (l) => logs.push(l));
+      try {
+        assert.match(checked.repo.unavailable ?? "", /cloud metadata IP reachable during online phase \(169\.254\.169\.254\)/);
+        assert.equal(audit.environment.proofEnv.proves, false);
+        assert.ok(logs.some((l) => /failed its metadata egress check/.test(l)), logs.join("\n"));
+      } finally {
+        checked.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("B7: vmExecutor snapshots HOME caches before online retry and restores pre-online caches before offline confirmation", () => {
+    const dir = mkdtempSync(join(tmpdir(), "readiness-b7-cache-"));
+    try {
+      const ex = vmExecutor(dir, [], false, true, { canCutNetwork: () => true });
+      try {
+        assert.ok(ex.homeDir, "vmExecutor must expose throwaway homeDir");
+        const installedFile = join(ex.homeDir!, "cache", "installed.tgz");
+        const onlineFile = join(ex.homeDir!, "cache", "warmed-online.bin");
+        writeFileSync(installedFile, "post-install");
+
+        // 1. Enter offline phase (first offline test run fails).
+        assert.equal(ex.offline(), true);
+        // 2. Re-enable network for online retry -> snapshots pre-online HOME caches.
+        assert.equal(ex.online!(), true);
+        // 3. Online retry warms a new cache entry inside HOME.
+        writeFileSync(onlineFile, "downloaded-during-online-retry");
+        assert.equal(existsSync(onlineFile), true);
+        // 4. Cut network again for offline confirmation -> restores pre-online HOME snapshot.
+        assert.equal(ex.offline(), true);
+        assert.equal(existsSync(onlineFile), false, "online-warmed cache must be removed before offline confirmation");
+        assert.equal(readFileSync(installedFile, "utf8"), "post-install", "post-install cache must be preserved");
+      } finally {
+        ex.close();
+      }
+
+      // Fallback path: if snapshotHome returns false, wipeOnlineCaches clears online-created files.
+      let wipeCalled = false;
+      const exFallback = vmExecutor(dir, [], false, true, {
+        canCutNetwork: () => true,
+        snapshotHome: () => false,
+        wipeCaches: (homeDir, sinceMs) => {
+          wipeCalled = true;
+          return wipeOnlineCaches(homeDir, sinceMs);
+        },
+      });
+      try {
+        assert.equal(exFallback.offline(), true);
+        assert.equal(exFallback.online!(), true);
+        const lateFile = join(exFallback.homeDir!, "cache", "late-online.bin");
+        writeFileSync(lateFile, "late");
+        const future = new Date(Date.now() + 5000);
+        utimesSync(lateFile, future, future);
+        assert.equal(exFallback.offline(), true);
+        assert.equal(wipeCalled, true, "wipeOnlineCaches fallback must run when snapshotHome fails");
+        assert.equal(existsSync(lateFile), false);
+      } finally {
+        exFallback.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

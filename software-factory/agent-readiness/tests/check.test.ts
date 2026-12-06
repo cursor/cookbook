@@ -60,6 +60,20 @@ describe("readiness check (unsealed fast mode, D6=A)", { concurrency: 2 }, () =>
       assert.match(textRun.out, /no readiness level awarded/);
       assert.deepEqual(readdirSync(join(repo, ".agent-readiness")), ["sentinel.txt"], "must not write cli.log, work/, latest/, or roadmap.json");
       assert.equal(readFileSync(sentinel, "utf8"), "unchanged\n");
+
+      // B9: flags placed before `check` (e.g. `--repo <dir> check`, `--json check`) must also never write cli.log.
+      const cliLog = join(repo, ".agent-readiness", "cli.log");
+      writeFileSync(cliLog, '{"existing":1}\n{"existing":2}\n');
+      for (const argv of [
+        ["--repo", repo, "check"],
+        [`--repo=${repo}`, "check"],
+        ["--json", "check"],
+        ["--repo", repo, "--json", "check", "--layer", "0"],
+      ]) {
+        const res = readiness(repo, argv);
+        assert.equal(res.code, 0, `${argv.join(" ")}: ${res.out}`);
+      }
+      assert.equal(readFileSync(cliLog, "utf8"), '{"existing":1}\n{"existing":2}\n', "check with leading flags must never append to .agent-readiness/cli.log");
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
