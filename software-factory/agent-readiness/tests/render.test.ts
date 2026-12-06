@@ -313,7 +313,7 @@ describe("part 1 rules", () => {
     assert.match(md, /\| `buyer-web` \| `buyer-web` \|[^\n]*\| Unproven on this machine \(could be 1\) \|/);
     assert.match(md, /Repo level: Unproven on this machine \(could be 1\)\./);
     assert.doesNotMatch(md, /\| 0 Not bootable/);
-    assert.deepEqual(r.roadmap.items.map((i) => i.id), ["owner", "targets"], "the owner step stays, so the ask to name one has a step behind it");
+    assert.deepEqual(r.roadmap.items.map((i) => i.id), ["owner"], "the owner step stays, so the ask to name one has a step behind it");
     assert.match(ex.ask, /Also name an owner for agent readiness\.$/);
     assert.doesNotMatch(md, /blocked: blocked:/);
     assert.deepEqual(validatePart1(r, rubric), []);

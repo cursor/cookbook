@@ -50,12 +50,23 @@ export interface CommandReadinessProbe {
 
 export type ReadinessProbe = HttpReadinessProbe | TcpReadinessProbe | CommandReadinessProbe;
 
+export interface PolicyTeamTargets {
+  mergeRate: number;
+  firstPass: number;
+  maxChangesRequested: number;
+  minAgentPrs?: number;
+  by?: string;
+  setAt?: string;
+  sealDigest?: string;
+}
+
 export interface PolicyOutcomes {
   windowDays?: number;
   minAgentPrs?: number;
   lookbackDays?: number;
   revertDays?: number;
   maxRevertRate?: number;
+  teamTargets?: PolicyTeamTargets;
 }
 
 export interface PolicyCommandInput {

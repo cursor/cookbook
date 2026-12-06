@@ -1,6 +1,6 @@
 import { citeOf } from "./cite.ts";
 import { levelResult, stateWord } from "./format.ts";
-import { level3Run, previousAtLevel3 } from "./levels.ts";
+import { baselineWindowDaysOf, level3Run, previousAtLevel3 } from "./levels.ts";
 import type { ModelInput } from "./model.ts";
 import { windowLabel } from "./outcomes.ts";
 import { INSTRUCTION_RULES, SAFETY_RULES } from "./static.ts";
@@ -238,7 +238,53 @@ function conditions(input: ModelInput): Explanation[] {
     const compRes = input.levels.get(comp.id);
     const o = audit.outcomes;
     const targets = input.roadmap.targets;
-    if (compRes && compRes.level >= 3 && o && targets) {
+    if (compRes && compRes.level >= 3 && rubric.level3.rule === "scored-0.3") {
+      const a = o ? (o.byComponent[comp.id] ?? o.agent) : null;
+      const w = o ? windowLabel(o) : null;
+      const sourceWhere = o ? (o.source === "gh" ? "read from GitHub pull requests through gh" : "read from a recorded PR file") : "audit evidence";
+      const ownerNote = input.roadmap.owner ? `, owner recorded (${input.roadmap.owner})` : "";
+      const l3Summary = a
+        ? `merged ${a.opened ? Math.round((a.merged / a.opened) * 100) : 0}% (${a.merged} of ${a.opened}), first-time CI pass ${a.firstTimeCiKnown ? Math.round((a.firstTimeCiPass / a.firstTimeCiKnown) * 100) : 0}% (${a.firstTimeCiPass} of ${a.firstTimeCiKnown}), 14-day revert rate within ceiling${ownerNote}, with held-out Q6, API contracts, blast-radius controls, CI-at-HEAD parity, and a ci-attested seal met`
+        : `held-out Q6, API contracts, blast-radius controls, CI-at-HEAD parity, 14-day revert rate within ceiling, and a ci-attested seal met${ownerNote}`;
+      out.push({
+        kind: "condition",
+        subject: `${comp.id}: meets scored Level 3 criteria`,
+        result: stateWord("met"),
+        ran: a && o && w ? `${a.opened} agent PRs and ${o.control.opened} other PRs in ${w}, plus scored Level 3 checks` : "scored Level 3 checks (Q6, API contracts, blast-radius, CI-at-HEAD, revert rate, ci-attested seal)",
+        where: o ? `${sourceWhere} and audit evidence` : "audit evidence",
+        happened: l3Summary,
+        rule: `Level 3 needs it: scored held-out Q6, Path A external-API fidelity, API breaking-change checks, blast-radius controls, CI-at-HEAD agreement, a ci-attested seal, a recorded owner, and 14-day revert rate within ceiling. ${STATE_RULE.met}`,
+        cite: citeOf("outcomes"),
+      });
+      if (compRes.level >= 4) {
+        const l4 = audit.level4Outcomes?.[comp.id] ?? audit.level4Outcomes?.["*"] ?? null;
+        const ledger = audit.ledger?.byComponent?.[comp.id] ?? audit.ledger?.byComponent?.["*"] ?? null;
+        const runOpts = o ? { production: !audit.seed.pinned && !audit.clockPinned && o.source !== "file", from: o.window.from, minOpened: rubric.level3.absoluteMinAgentPRs } : {};
+        const run = level3Run(input.history, comp.id, runOpts);
+        const base = run[0] ?? previousAtLevel3(input.history, comp.id);
+        const baselineDays = baselineWindowDaysOf(input.history, comp.id, runOpts) ?? rubric.level4.windowDays ?? rubric.outcomes.windowDays;
+        const currentDays = o?.window.days ?? l4?.lookback?.effectiveDays ?? baselineDays;
+        const currentOpened = a?.opened ?? l4?.agent.opened ?? 0;
+        const windows = ledger?.windows.length ?? run.length + 1;
+        const neededVolume = base ? rubric.level4.volumeMultiplier * base.opened : null;
+        const sealedNote = audit.sealedTeamTargets ? `, and optional sealed Level 4 team targets (set by ${audit.sealedTeamTargets.setBy}) met` : "";
+        const windowDesc = w ?? `${currentDays}-day lookback`;
+        out.push({
+          kind: "condition",
+          subject: `${comp.id}: agent PR volume grows with statistical control-group parity`,
+          result: stateWord("met"),
+          ran: base
+            ? `${currentOpened} agent PRs in ${windowDesc} compared with ${base.opened} in the baseline ${baselineDays}-day Level 3 window (${windows} contiguous ci-attested windows)`
+            : `${currentOpened} agent PRs in ${windowDesc} across ${windows} contiguous ci-attested windows`,
+          where: `${sourceWhere}, Newcombe-Wilson cohort parity, and agent-readiness/history ledger`,
+          happened: base
+            ? `agent PR volume reached ${currentOpened} against at least ${neededVolume} (${rubric.level4.volumeMultiplier}x the baseline ${base.opened} per ${baselineDays}-day window) across ${windows} contiguous ci-attested windows (target ${rubric.level4.consecutiveWindows}), with Newcombe-Wilson control-group parity, review-capacity, and 14-day revert guards met${sealedNote}`
+            : `agent PR volume grew across ${windows} contiguous ci-attested windows with Newcombe-Wilson control-group parity, review-capacity, and 14-day revert guards met${sealedNote}`,
+          rule: `Level 4 needs it: at least ${rubric.level4.consecutiveWindows} contiguous ${baselineDays}-day ci-attested ledger windows with weekly rechecks, at least ${rubric.level4.volumeMultiplier}x normalized agent PR volume growth, Newcombe-Wilson control-group parity, review-capacity and revert guards, worktree/port isolation, and any optional sealed team targets met. ${STATE_RULE.met}`,
+          cite: citeOf("outcomes"),
+        });
+      }
+    } else if (compRes && compRes.level >= 3 && o && targets) {
       const a = o.byComponent[comp.id] ?? o.agent;
       const w = windowLabel(o);
       const mergePct = a.opened ? Math.round((a.merged / a.opened) * 100) : 0;

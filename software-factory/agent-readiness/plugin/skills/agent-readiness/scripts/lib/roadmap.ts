@@ -25,6 +25,8 @@ export interface RoadmapContext {
   decisionsOnly?: boolean;
   // Owner declared in committed .agent-readiness/policy.json (fallback when roadmap.owner is unset).
   policyOwner?: string | null;
+  // Computed standard + outcome levels (0..4) per component, when available.
+  computedLevels?: Map<string, Level>;
 }
 
 interface Candidate {
@@ -71,15 +73,20 @@ function ownSafetyFixed(item: RoadmapItem, audit: Audit, real: Map<string, State
   return measured && !audit.safety.some((s) => s.blocking && kinds.includes(s.kind));
 }
 
-function standardLevels(rubric: Rubric, maps: Map<string, StateMap>): Map<string, Level> {
+function standardLevels(rubric: Rubric, maps: Map<string, StateMap>, audit?: Audit, components?: Component[]): Map<string, Level> {
   const out = new Map<string, Level>();
-  for (const [id, m] of maps) out.set(id, componentLevel(rubric, m).level);
+  for (const [id, m] of maps) {
+    const archetype = audit?.archetypes?.[id]?.archetype ?? components?.find((c) => c.id === id)?.archetype;
+    out.set(id, componentLevel(rubric, m, undefined, { archetype }).level);
+  }
   return out;
 }
 
 function neededConds(rubric: Rubric, level: Level): CondId[] {
   if (level === 0) return rubric.level1;
   if (level === 1) return rubric.level2;
+  if (level === 2) return rubric.level3Conditions ?? [];
+  if (level === 3) return rubric.level4Conditions ?? [];
   return [];
 }
 
@@ -168,6 +175,11 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
         out.push({ id: `${sc}:${c.id}`, template: sc, kind: "fix", component: c.id, fixes: [{ condition: sc, component: c.id }], vars: { component: c.id, diagnosis: s[sc].reason }, evidence: s[sc].evidence });
       }
     }
+    for (const l3c of ["held_out", "api.external_fidelity", "api.breaking_diff"] as const) {
+      if (rubric.templates[l3c] && rubric.level3Conditions?.includes(l3c) && s[l3c]?.state === "not_met") {
+        out.push({ id: `${l3c}:${c.id}`, template: l3c, kind: "fix", component: c.id, fixes: [{ condition: l3c, component: c.id }], vars: { component: c.id, diagnosis: s[l3c].reason }, evidence: s[l3c].evidence });
+      }
+    }
     if (goalNeedsFaults && s.faults.state === "not_met") {
       const mine = audit.mutants.filter((m) => m.component === c.id && (m.result === "caught" || m.result === "survived"));
       const est = latestEvidence(audit, (e) => e.condition === "faults" && e.component === c.id)?.estimate as CalibratedFaultEstimate | undefined;
@@ -223,6 +235,14 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
       }
     }
   }
+  for (const rc of ["safety.blast_radius", "ci_at_head", "revert_rate"] as const) {
+    if (rubric.templates[rc] && rubric.level3Conditions?.includes(rc) && anyRepo?.[rc]?.state === "not_met") {
+      out.push({ id: `${rc}:repo`, template: rc, kind: "fix", component: "*", fixes: [{ condition: rc, component: "*" }], vars: { diagnosis: anyRepo[rc].reason }, evidence: anyRepo[rc].evidence });
+    }
+  }
+  if (rubric.templates.isolation && rubric.level4Conditions?.includes("isolation") && anyRepo?.isolation?.state === "not_met") {
+    out.push({ id: "isolation:repo", template: "isolation", kind: "fix", component: "*", fixes: [{ condition: "isolation", component: "*" }], vars: { diagnosis: anyRepo.isolation.reason }, evidence: anyRepo.isolation.evidence });
+  }
   return out;
 }
 
@@ -261,6 +281,13 @@ function expectedFor(c: Candidate, ctx: RoadmapContext): RoadmapItem["expected"]
     return { outcome: "Agents stop following stale steps.", watch: watchFor("changes_requested", "repo", outcomes, rubric) };
   }
   if (c.template.startsWith("service.")) return { outcome: `Agents can boot, emulate, and verify ${scope} locally offline without hitting external infrastructure.`, watch: watchFor("first_time_ci_pass", scope, outcomes, rubric) };
+  if (c.template === "held_out") return { outcome: `Existing tests in ${scope} catch real-change regressions even when a PR's own new tests are held back.`, watch: watchFor("reverted", scope, outcomes, rubric) };
+  if (c.template === "api.external_fidelity") return { outcome: `Local stubs for external APIs in ${scope} stay aligned with pinned upstream contracts so schema drift is caught before merge.`, watch: watchFor("first_time_ci_pass", scope, outcomes, rubric) };
+  if (c.template === "api.breaking_diff") return { outcome: `Exposed APIs in ${scope} evolve without breaking downstream consumers.`, watch: watchFor("changes_requested", scope, outcomes, rubric) };
+  if (c.template === "safety.blast_radius") return { outcome: "Branch protection, CODEOWNERS, and minimal CI permissions bound the blast radius of delegated agent PRs.", watch: watchFor("reverted", "repo", outcomes, rubric) };
+  if (c.template === "ci_at_head") return { outcome: "Local checks agree with GitHub CI at HEAD, so agents can trust local verification before opening PRs.", watch: watchFor("first_time_ci_pass", "repo", outcomes, rubric) };
+  if (c.template === "revert_rate") return { outcome: "Merged agent PRs stay within the 5% 14-day revert-rate ceiling.", watch: watchFor("reverted", "repo", outcomes, rubric) };
+  if (c.template === "isolation") return { outcome: "Concurrent agent worktrees run without colliding on fixed ports or shared paths.", watch: watchFor("first_time_ci_pass", "repo", outcomes, rubric) };
   if (c.template.startsWith("safety")) return { outcome: "Agents can do normal work without production access.", watch: watchFor("first_time_ci_pass", "repo", outcomes, rubric) };
   if (c.template === "toolchain" || c.template === "lockfile") return { outcome: "Agents, CI and laptops build with the same versions, preventing environment-only CI failures.", watch: watchFor("first_time_ci_pass", "repo", outcomes, rubric) };
   if (c.template === "delegate") return { outcome: `The next report has real agent PR numbers for ${scope}, which Level 3 is measured on.`, watch: watchFor("merged", scope, outcomes, rubric) };
@@ -344,21 +371,34 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
     ? { ...prev, owner: effectiveOwner, items: prev.items.map((i) => ({ ...i })), updatedBy: audit.id, updatedAt: nowIso() }
     : { schema: "agent-readiness/roadmap@1", owner: effectiveOwner, targets: null, items: [], updatedBy: audit.id, updatedAt: nowIso() };
   const real = stateMaps(ctx);
-  const provenLevels = standardLevels(rubric, real);
+  const provenLevels = standardLevels(rubric, real, audit, ctx.components);
   const { maps, unproven } = planningMaps(rubric, real);
-  const levels = standardLevels(rubric, maps);
+  const levels = standardLevels(rubric, maps, audit, ctx.components);
+  // Real proven + outcome levels (0..4): unproven components stay at their proven level (0) so
+  // Level 3/4 fixes never preempt Level 1/2 blockers or jump ahead of start-now Level 2 gaps.
+  const effectiveLevels = new Map<string, Level>(provenLevels);
+  if (ctx.computedLevels) {
+    for (const [id, l] of ctx.computedLevels) {
+      if (l > (effectiveLevels.get(id) ?? 0)) effectiveLevels.set(id, l);
+    }
+  }
+  const targetsDecideL3 = rubric.level3.teamTargetsDecide !== false;
   const cands = ctx.decisionsOnly ? [] : candidates(ctx);
   const decisions: Candidate[] = [];
   decisions.push({ id: "owner", template: "owner", kind: "decision", component: "*", fixes: [], vars: {}, evidence: [] });
   const drive = rubric.templates.drive ? audit.signals?.find((s) => s.id === "drive_app") : undefined;
   if (!ctx.decisionsOnly) {
     for (const c of ctx.components.filter((x) => ctx.active.has(x.id) && provenLevels.get(x.id) === 2)) {
-      decisions.push({ id: `delegate:${c.id}`, template: "delegate", kind: "rollout", component: c.id, fixes: [], vars: { component: c.id }, evidence: [] });
+      if ((effectiveLevels.get(c.id) ?? 2) === 2) {
+        decisions.push({ id: `delegate:${c.id}`, template: "delegate", kind: "rollout", component: c.id, fixes: [], vars: { component: c.id }, evidence: [] });
+      }
       const undriven = drive?.undriven?.find((u) => u.id === c.id);
       if (undriven) decisions.push({ id: `drive:${c.id}`, template: "drive", kind: "rollout", component: c.id, fixes: [], vars: { component: c.id, surface: undriven.surface }, evidence: [] });
     }
   }
-  decisions.push({ id: "targets", template: "targets", kind: "decision", component: "*", fixes: [], vars: {}, evidence: [] });
+  if (targetsDecideL3) {
+    decisions.push({ id: "targets", template: "targets", kind: "decision", component: "*", fixes: [], vars: {}, evidence: [] });
+  }
   const byId = new Map(roadmap.items.map((i) => [i.id, i]));
   let order = roadmap.items.reduce((m, i) => Math.max(m, i.order), 0);
   const currentIds = new Set<string>();
@@ -420,7 +460,14 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
       }
       item.evidence = [...fresh];
     }
-    if (item.template === "delegate" && item.status !== "done") item.status = "later";
+    if (item.template === "delegate" && item.status !== "done") {
+      const comp = item.id.split(":").pop()!;
+      if ((effectiveLevels.get(comp) ?? 0) >= 3) {
+        item.status = "done";
+        item.closedAt = date;
+        item.closedBy = audit.id;
+      } else item.status = "later";
+    }
     // Done once the signal finds a way to drive the component; a component that dropped below
     // Level 2 or out of the audit keeps the step open.
     if (item.template === "drive" && item.status !== "done") {
@@ -434,30 +481,68 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
     }
   }
   const owner = byId.get("owner")!;
-  const targets = byId.get("targets")!;
+  const targets = byId.get("targets");
   if (roadmap.owner) owner.status = "done";
-  if (roadmap.targets) targets.status = "done";
   if (roadmap.owner && !owner.closedAt) {
     owner.closedAt = date;
     owner.closedBy = audit.id;
   }
-  if (roadmap.targets && !targets.closedAt) {
-    targets.closedAt = date;
-    targets.closedBy = audit.id;
+  if (targets) {
+    const hasTargets = Boolean(roadmap.targets || roadmap.sealedTeamTargets);
+    if (hasTargets) targets.status = "done";
+    if (hasTargets && !targets.closedAt) {
+      targets.closedAt = date;
+      targets.closedBy = audit.id;
+    }
   }
   const open = roadmap.items.filter((i) => i.kind === "fix" && i.status !== "done");
   const shares = sharesOf(ctx);
+  const l12Conds = new Set<CondId>([...rubric.level1, ...rubric.level2]);
+  const l3Conds = new Set<CondId>(rubric.level3Conditions ?? []);
+  const l4Conds = new Set<CondId>(rubric.level4Conditions ?? []);
   for (const item of open) {
-    const after = standardLevels(rubric, flipFor(item, open, maps));
+    const isL34Only = item.fixes.length > 0 && item.fixes.every((f) => !l12Conds.has(f.condition) && (l3Conds.has(f.condition) || l4Conds.has(f.condition)));
+    if (isL34Only) {
+      const targetLevel: 3 | 4 = item.fixes.some((f) => l3Conds.has(f.condition)) ? 3 : 4;
+      const targetsComps = item.fixes.some((f) => f.component === "*") ? [...maps.keys()] : [...new Set(item.fixes.map((f) => f.component))];
+      const prerequisites = new Set<string>();
+      const coRequired = new Set<string>();
+      for (const compId of targetsComps) {
+        const curLevel = effectiveLevels.get(compId) ?? 0;
+        if (curLevel < targetLevel - 1) {
+          for (const cond of neededConds(rubric, curLevel)) {
+            for (const other of open) {
+              if (other.id !== item.id && other.fixes.some((x) => x.condition === cond && (x.component === compId || x.component === "*"))) prerequisites.add(other.id);
+            }
+          }
+        } else if (curLevel === targetLevel - 1) {
+          for (const cond of neededConds(rubric, curLevel)) {
+            if (item.fixes.some((f) => f.condition === cond && (f.component === compId || f.component === "*"))) continue;
+            for (const other of open) {
+              if (other.id !== item.id && other.fixes.some((x) => x.condition === cond && (x.component === compId || x.component === "*"))) coRequired.add(other.id);
+            }
+          }
+        }
+      }
+      const readyActive = targetsComps.filter((id) => ctx.active.has(id) && (effectiveLevels.get(id) ?? 0) === targetLevel - 1);
+      item.impact = readyActive.length > 0 ? Math.min(1, Math.round(readyActive.reduce((s, id) => s + (shares.get(id) ?? 0), 0) * 1000) / 1000) : 0;
+      item.dependsOn = readyActive.length > 0 || coRequired.size > 0 ? [] : [...prerequisites];
+      const readyLabel = readyActive.map((id) => `${id} to Level ${targetLevel}`).join(", ");
+      if (readyLabel && coRequired.size === 0) item.unlocks = readyLabel;
+      else if (readyLabel && coRequired.size > 0) item.unlocks = `${readyLabel} together with ${[...coRequired].map((d) => byId.get(d)?.title ?? d).join(" and ")}`;
+      else if (item.dependsOn.length) item.unlocks = `nothing on its own; first needs ${item.dependsOn.map((d) => byId.get(d)?.title ?? d).join(" and ")}`;
+      else item.unlocks = `Level ${targetLevel} once Level ${targetLevel - 1} is reached`;
+      continue;
+    }
+    const after = standardLevels(rubric, flipFor(item, open, maps), audit, ctx.components);
     const rose = [...after.entries()].filter(([id, l]) => l > (levels.get(id) ?? 0) && ctx.active.has(id));
     item.impact = Math.min(1, Math.round(rose.reduce((s, [id]) => s + (shares.get(id) ?? 0), 0) * 1000) / 1000);
     const text = unlocksText(levels, after, unproven, provingPlace(rubric));
     const prerequisites = new Set<string>();
     const coRequired = new Set<string>();
-    const goalConds = new Set<CondId>([...rubric.level1, ...rubric.level2]);
     const flippedAll = flipFor(item, open, maps);
     for (const f of item.fixes) {
-      if (!goalConds.has(f.condition)) continue;
+      if (!l12Conds.has(f.condition)) continue;
       const targetsComps = f.component === "*" ? [...maps.keys()] : [f.component];
       for (const compId of targetsComps) {
         const needed = neededConds(rubric, levels.get(compId) ?? 0);
@@ -478,13 +563,13 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
       const together = [item, ...[...coRequired].map((d) => byId.get(d)!)];
       let joint = maps;
       for (const t of together) joint = flipFor(t, open.filter((o) => !together.includes(o) || o === t), joint);
-      const jointText = unlocksText(levels, standardLevels(rubric, joint), unproven, provingPlace(rubric));
+      const jointText = unlocksText(levels, standardLevels(rubric, joint, audit, ctx.components), unproven, provingPlace(rubric));
       item.unlocks = `${jointText || "the next level"} together with ${[...coRequired].map((d) => byId.get(d)?.title ?? d).join(" and ")}`;
     } else item.unlocks = "no level change yet";
   }
   for (const item of roadmap.items.filter((i) => i.kind !== "fix")) {
     if (item.template === "owner") item.unlocks = "a named owner for approvals, targets and the weekly recheck";
-    else if (item.template === "targets") item.unlocks = "a definition of Level 3 for this repo";
+    else if (item.template === "targets") item.unlocks = targetsDecideL3 ? "a definition of Level 3 for this repo" : "optional Level 4 team targets";
     else if (item.template === "delegate") item.unlocks = `measured agent work in ${item.id.split(":").pop()}`;
     else if (item.template === "drive") item.unlocks = `a way for agents to show a change working in the running ${item.id.split(":").pop()}; it changes no level`;
   }
@@ -499,17 +584,29 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
   }
   const isDone = (id: string) => byId.get(id)?.status === "done";
   for (const item of open) item.status = item.dependsOn.some((d) => !isDone(d)) ? "waiting" : "later";
-  const neededFor = (compId: string) => neededConds(rubric, levels.get(compId) ?? 0);
+  const neededFor = (compId: string) => {
+    // Unproven components plan Level 2 work via `levels`, never Level 3/4 work.
+    if (unproven.has(compId)) {
+      const planned = levels.get(compId) ?? 0;
+      return planned < 2 ? neededConds(rubric, planned) : [];
+    }
+    return neededConds(rubric, effectiveLevels.get(compId) ?? 0);
+  };
+  const fixTier = (item: RoadmapItem) => (item.fixes.some((f) => l12Conds.has(f.condition)) ? 0 : item.fixes.some((f) => l3Conds.has(f.condition)) ? 1 : 2);
   const blocking = open.filter((item) => item.status !== "waiting" && item.fixes.some((f) => (f.component === "*" ? [...ctx.active] : [f.component]).some((cid) => ctx.active.has(cid) && neededFor(cid).includes(f.condition))));
-  blocking.sort((a, b) => b.impact - a.impact || EFFORT_ORDER[a.effort] - EFFORT_ORDER[b.effort] || a.order - b.order);
+  blocking.sort((a, b) => fixTier(a) - fixTier(b) || b.impact - a.impact || EFFORT_ORDER[a.effort] - EFFORT_ORDER[b.effort] || a.order - b.order);
   const top = blocking.slice(0, rubric.part1.maxGaps);
   for (const t of top) t.status = t.fixes.some((f) => unproven.has(f.component)) ? "start_now" : "next";
-  const activeLevels = [...ctx.active].map((id) => provenLevels.get(id) ?? 0);
+  const activeLevels = [...ctx.active].map((id) => ctx.computedLevels?.get(id) ?? provenLevels.get(id) ?? 0);
   const repoAt2 = activeLevels.length > 0 && Math.min(...activeLevels) === 2;
-  if (top.length === 0 && repoAt2 && targets.status !== "done") {
-    targets.status = "next";
-    top.push(targets);
-  } else if (targets.status !== "done") targets.status = "later";
+  if (targets) {
+    if (targetsDecideL3 && top.length === 0 && repoAt2 && targets.status !== "done") {
+      targets.status = "next";
+      top.push(targets);
+    } else if (targets.status !== "done") {
+      targets.status = "later";
+    }
+  }
   if (owner.status !== "done") owner.status = top.length > 0 ? "next" : "later";
   let startNow: RoadmapItem | null = null;
   const delegates = roadmap.items.filter((i) => i.template === "delegate" && currentIds.has(i.id));
@@ -613,6 +710,14 @@ export function riskOf(item: RoadmapItem, ctx?: Pick<RoadmapContext, "components
       ? { level: "high", rationale: `Weak fault detection${shareNote} lets regressions pass green CI without catching them.` }
       : { level: "medium", rationale: `Planted faults survive${shareNote}, leaving logic branches unverified by the test suite.` };
   }
+
+  if (t === "safety.blast_radius") return { level: "high", rationale: "Missing branch protection, CODEOWNERS coverage, or minimal CI permissions expands the blast radius of delegated agent PRs." };
+  if (t === "api.breaking_diff") return { level: "high", rationale: `Backward-incompatible API spec changes${shareNote} break downstream consumers.` };
+  if (t === "revert_rate") return { level: "high", rationale: "Merged agent PRs exceed the 14-day revert-rate ceiling, signaling post-merge regressions." };
+  if (t === "held_out") return { level: "medium", rationale: `Tests miss regressions on real historical changes${shareNote}, blocking Level 3 delegation.` };
+  if (t === "api.external_fidelity") return { level: "medium", rationale: `Unpinned or drifted external API stubs${shareNote} let contract mismatches slip past local tests.` };
+  if (t === "ci_at_head") return { level: "medium", rationale: "Local checks disagree with GitHub CI at HEAD, undermining agent verification confidence." };
+  if (t === "isolation") return { level: "medium", rationale: "Fixed ports or shared paths cause concurrent agent worktrees to collide, blocking Level 4." };
 
   if (t === "commands") return { level: "medium", rationale: `Failing build, lint, or type-check commands at HEAD${shareNote} disrupt the verification loop agents rely on.` };
   if (t === "instructions") return { level: "medium", rationale: "Stale agent instructions mislead agents into failing commands or nonexistent paths on every task." };

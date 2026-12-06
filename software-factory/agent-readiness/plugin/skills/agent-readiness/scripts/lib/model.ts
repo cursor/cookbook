@@ -153,13 +153,16 @@ function action(item: RoadmapItem, rank: number, rubric: Rubric, roadmap: Roadma
 // The level of the scale a roadmap step is part of reaching: the lowest level whose conditions it
 // fixes. Steps such as naming an owner serve every level.
 function itemLevel(rubric: Rubric, item: RoadmapItem): Level | null {
-  // Targets define Level 3, and giving agents work is what produces the PRs it is measured on. A
-  // way to drive the app isn't scored, so it is part of no level.
+  // Targets define Level 3 on legacy rubrics (and optional Level 4 bars under 2027-01), and giving
+  // agents work produces the PRs it is measured on. A way to drive the app isn't scored.
   if (item.template === "drive") return null;
-  if (item.template === "targets" || item.kind === "rollout") return 3;
+  if (item.template === "targets") return rubric.level3.teamTargetsDecide === false ? 4 : 3;
+  if (item.kind === "rollout") return 3;
   const conds = item.fixes.map((f) => f.condition);
   if (conds.some((c) => rubric.level1.includes(c))) return 1;
   if (conds.some((c) => rubric.level2.includes(c))) return 2;
+  if (conds.some((c) => rubric.level3Conditions?.includes(c))) return 3;
+  if (conds.some((c) => rubric.level4Conditions?.includes(c))) return 4;
   return null;
 }
 
@@ -393,7 +396,7 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
     const shortWhy = why.replace(/, and host mode wasn't allowed \(--allow-host\), so no repo command ran outside a container/g, "");
     return fit(`Level ${rollup.level + 1} couldn't be proved for ${where} because ${why}.${tail}`, `Level ${rollup.level + 1} couldn't be proved for ${where} because ${shortWhy}.${tail}`, `Level ${rollup.level + 1} couldn't be proved for ${where} on this machine.${tail}`);
   }
-  if (rollup.level >= 2 && (top.length === 0 || top.every((t) => t.kind !== "fix"))) {
+  if (rollup.level >= 2 && (top.length === 0 || top.every((t) => t.kind !== "fix" || (itemLevel(rubric, t) ?? 0) >= 3))) {
     if (rollup.level >= 3) {
       const setBy = leadFirst(input, rollup.setBy.length ? rollup.setBy : active);
       const where = setBy.length <= 3 ? list(setBy) : `all ${setBy.length} active components`;
@@ -1069,7 +1072,7 @@ export function buildReport(raw: ModelInput): ReportJson {
   const none = notAssessed(input);
   const outcome = outcomeOf(input);
   const caps = capReasons(input);
-  const noBlocker = !none && !unproven(input) && !anyFailed(input) && top.every((t) => t.kind !== "fix");
+  const noBlocker = !none && !unproven(input) && !anyFailed(input) && top.every((t) => t.kind !== "fix" || (itemLevel(rubric, t) ?? 0) >= 3);
   const failedCap = L < 2 ? caps.find((c) => c.state === "not_met") : undefined;
   const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
   const gaps = top.map((t, i) => ({ rank: i + 1, text: gapText(t).trim().replace(/\.+$/, ""), blocks: t.status === "start_now" ? `Can start now; ${lower(blocksText(rubric, t))}` : blocksText(rubric, t), itemId: t.id }));
@@ -1262,7 +1265,7 @@ export function buildReport(raw: ModelInput): ReportJson {
         level1: `Level 1 needs: ${list(rubric.level1.map((c) => condLabel(rubric, c)))}`,
         level2: `Level 2 needs: ${list(rubric.level2.map((c) => condLabel(rubric, c)))}`,
         scenarios: rubric.scenarios.filter((s) => (audit.scenarios ?? []).some((x) => x.id === s.id)).map((s) => ({ id: s.id, label: s.label, bar: `Level 2 needs: ${list(s.level2.map((c) => condLabel(rubric, c)))}` })),
-        levels3and4: outcomeYardstick(input.roadmap.targets, o ? describeFilter(o.filter) : null, rubric),
+        levels3and4: outcomeYardstick(input.audit.sealedTeamTargets?.targets ?? input.roadmap.targets, o ? describeFilter(o.filter) : null, rubric),
       },
       outcomes: o
         ? {

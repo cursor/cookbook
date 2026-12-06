@@ -606,6 +606,7 @@ export interface AuditCiAtHeadRecord {
 export interface AuditLevel4OutcomeRecord {
   verdict: "met" | "not_met" | "not_measured";
   teamTargetsApplyToLevel: 4;
+  lookback?: { requestedDays: number; effectiveDays: number; from: string; to: string; widened: boolean; reason: string | null };
   agent: { opened: number; merged: number };
   control: { opened: number; merged: number };
   revertGate?: { met: boolean; measured: boolean; reasons: string[]; unavailable?: string };
@@ -729,6 +730,8 @@ export interface Roadmap {
   schema: "agent-readiness/roadmap@1";
   owner: string | null;
   targets: Targets | null;
+  // Optional sealed Level 4 team targets produced by `readiness roadmap targets` under rubric 2027-01.
+  sealedTeamTargets?: { level: 4; targets: Targets; setBy: string; setAt: string; sealDigest: string } | null;
   items: RoadmapItem[];
   updatedBy: string;
   updatedAt: string;

@@ -15,7 +15,7 @@ import { HOOKS_FILE, guardInstalled, installGuard, probeGuard, uninstallGuard } 
 import { auditIds, loadSealedAudit, pushHistory, readHistory, readRoadmap, writeRoadmap } from "./lib/history.ts";
 import { foreignLockfiles } from "./lib/languages/index.ts";
 import { rubricL4Thresholds } from "./lib/levels.ts";
-import { MAX_PRS, componentsTouched, computeOutcomes, evaluateLevel4Outcomes, fetchPrs, isAgentPr, loadPrsFile } from "./lib/outcomes.ts";
+import { MAX_PRS, componentsTouched, computeOutcomes, evaluateLevel4Outcomes, fetchPrs, isAgentPr, loadPrsFile, resolveSealedTeamTargets, sealTeamTargets } from "./lib/outcomes.ts";
 import type { Level4Thresholds } from "./lib/outcomes.ts";
 import { PREVIEW } from "./lib/preview.ts";
 import { buildProfile, classifyProfileArchetypes } from "./lib/profile.ts";
@@ -770,6 +770,18 @@ async function cmdOutcomes(a: Args): Promise<void> {
   }
 
   if (isStatisticalL4) {
+    const existingRoadmap = readRoadmap(p);
+    const resolvedTargets = resolveSealedTeamTargets({
+      rubric,
+      existing: audit.sealedTeamTargets ?? null,
+      policyOwner: loadedPolicy?.policy?.owner ?? null,
+      policyMinAgentPrs: policyOutcomes?.minAgentPrs,
+      policyTargets: policyOutcomes?.teamTargets ?? null,
+      roadmapSealed: existingRoadmap?.sealedTeamTargets ?? null,
+      roadmapOwner: existingRoadmap?.owner ?? null,
+      fallbackSetAt: audit.createdAt,
+    });
+    if (resolvedTargets) audit.sealedTeamTargets = resolvedTargets;
     const l4Thresholds: Partial<Level4Thresholds> = {
       ...rubricL4Thresholds(rubric),
       ...(policyOutcomes?.minAgentPrs !== undefined
@@ -1011,10 +1023,29 @@ function cmdRoadmap(a: Args): void {
   }
   if (sub === "targets") {
     const rubric = loadRubric(auditRubric(p));
-    const minPrs = Number(str(a, "min-prs", String(rubric.level3.minAgentPRs)));
-    if (minPrs < rubric.level3.absoluteMinAgentPRs) fail(`--min-prs can't go below ${rubric.level3.absoluteMinAgentPRs}.`);
+    const minDefault = rubric.level4.optionalSealedTeamTargets ? (rubric.level4.minAgentPRs ?? rubric.level3.minAgentPRs) : rubric.level3.minAgentPRs;
+    const minFloor = rubric.level4.optionalSealedTeamTargets ? (rubric.level4.absoluteMinAgentPRs ?? rubric.level3.absoluteMinAgentPRs) : rubric.level3.absoluteMinAgentPRs;
+    const minPrs = Number(str(a, "min-prs", String(minDefault)));
+    if (minPrs < minFloor) fail(`--min-prs can't go below ${minFloor}.`);
     rm.targets = { mergeRate: Number(str(a, "merge-rate")), firstPass: Number(str(a, "first-pass")), maxChangesRequested: Number(str(a, "max-changes-requested")), minAgentPrs: minPrs };
     for (const [k, v] of Object.entries(rm.targets)) if (Number.isNaN(v) || (k !== "minAgentPrs" && (v < 0 || v > 1))) fail(`Target ${k} must be a number between 0 and 1.`);
+    if (rubric.level4.optionalSealedTeamTargets) {
+      const explicitBy = opt(a, "by");
+      const policyOwner = loadPolicyFromHead(p.repo)?.policy?.owner;
+      const gitAuthor = git(["config", "user.name"], p.repo).stdout.trim();
+      const setBy = explicitBy !== undefined ? explicitBy : (rm.owner ?? policyOwner ?? (gitAuthor || "repo-maintainer"));
+      const sealed = sealTeamTargets(rm.targets, setBy);
+      rm.sealedTeamTargets = sealed;
+      writeRoadmap(p, rm);
+      const draftId = currentDraftId(p);
+      if (draftId) {
+        const { audit } = loadDraft(p.repo, draftId);
+        audit.sealedTeamTargets = sealed;
+        saveDraft(p, audit);
+      }
+      log(`Optional Level 4 team targets sealed by ${sealed.setBy} (${sealed.sealDigest.slice(0, 12)}): ${JSON.stringify(rm.targets)}.`);
+      return;
+    }
     writeRoadmap(p, rm);
     log(`Level 3 targets recorded: ${JSON.stringify(rm.targets)}.`);
     return;
@@ -1662,21 +1693,22 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
   },
   roadmap: {
     group: "After an audit",
-    summary: "Show the roadmap, inspect per-gap risk ratings, set its owner, or record Level 3 outcome targets.",
-    usage: "readiness roadmap [show [--json] | risk [--all] [--json] | owner \"<team>\" | targets --merge-rate <R> --first-pass <R> --max-changes-requested <R> [--min-prs <N>]]",
+    summary: "Show the roadmap, inspect per-gap risk ratings, set its owner, or seal optional Level 4 team targets.",
+    usage: "readiness roadmap [show [--json] | risk [--all] [--json] | owner \"<team>\" | targets --merge-rate <R> --first-pass <R> --max-changes-requested <R> [--min-prs <N>] [--by \"<owner>\"]]",
     options: [
       "--all                            Include completed items (with risk)",
       "--merge-rate <0..1>              Target agent PR merge rate (required for targets)",
       "--first-pass <0..1>              Target first-time CI pass rate (required for targets)",
       "--max-changes-requested <0..1>   Maximum changes-requested rate (required for targets)",
       "--min-prs <N>                    Minimum agent PRs in window (default: 20, min: 10)",
+      "--by \"<owner>\"                   Author/team provenance recorded in the Level 4 target seal (defaults to roadmap/policy owner)",
       "--json                           Emit machine-readable JSON (with show or risk)",
       "--repo <path>                    Target repository path (default: current directory)",
     ],
     examples: [
       "readiness roadmap risk",
       "readiness roadmap owner \"Platform team\"",
-      "readiness roadmap targets --merge-rate 0.8 --first-pass 0.7 --max-changes-requested 0.2 --min-prs 20",
+      "readiness roadmap targets --merge-rate 0.8 --first-pass 0.7 --max-changes-requested 0.2 --min-prs 20 --by \"Platform team\"",
     ],
   },
   "draft-skill": {

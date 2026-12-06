@@ -8,8 +8,8 @@ import { ghJson } from "./gh.ts";
 import { HISTORY_BRANCH, appendHistory, loadSealedAudit, maskSecrets, readHistory, readRoadmap, readSealedFile, storeAudit, storeRecheck, writeLatest, writeRoadmap } from "./history.ts";
 import type { NamedValue } from "./history.ts";
 import type { LevelResult, OutcomeReason } from "./levels.ts";
-import { activeComponents, capAt, componentLevel, level3Run, outcomeLevel, partialCoverage, previousAtLevel3, recheckStates, repoLevel, scenariosFor, statesOf } from "./levels.ts";
-import { emptyStats } from "./outcomes.ts";
+import { activeComponents, baselineWindowDaysOf, capAt, componentLevel, level3Run, outcomeLevel, partialCoverage, previousAtLevel3, recheckStates, repoLevel, scenariosFor, statesOf } from "./levels.ts";
+import { emptyStats, resolveSealedTeamTargets } from "./outcomes.ts";
 import { loadPolicy, loadPolicyFromHead } from "./policy.ts";
 import { budgetFloors, checkExecutors, groundContext, makeExecutors, newBudget, phaseRow, reapOrphans, registryValuesOf, revealMutants, runContracts, workspacePackages } from "./replay.ts";
 import type { Executors, PhaseResult } from "./replay.ts";
@@ -273,6 +273,7 @@ export function compute(audit: Audit, rubric: Rubric, history: HistoryLine[], ta
       outcomes: o ? { agent: o.byComponent[c.id] ?? emptyStats(), control: o.control, truncated: o.truncated, windowDays: o.window.days } : null,
       previousAtLevel3: previousAtLevel3(ledgerHistory, c.id),
       level3Run: level3Run(ledgerHistory, c.id, run),
+      baselineWindowDays: baselineWindowDaysOf(ledgerHistory, c.id, run),
       owner,
       states: s,
       sealAttestation: currentSealAttestation,
@@ -388,12 +389,27 @@ export function populateAuditLedger(
 export function buildSealedReport(audit: Audit, rubric: Rubric, history: HistoryLine[], prevRoadmap: Roadmap | null, repo: string, storedAt: string, previousReport: ReportJson | null = null, policyOwner: string | null = null): SealedReport {
   if (!audit.profile) fail("Run `readiness scan` before sealing.");
   refreshAssetStatus(audit.assets, audit.instructions);
-  const resolvedPolicyOwner = policyOwner ?? loadPolicyFromHead(repo, audit.profile, audit.repo.commit)?.policy?.owner ?? null;
+  const loadedHeadPolicy = loadPolicyFromHead(repo, audit.profile, audit.repo.commit)?.policy ?? null;
+  const resolvedPolicyOwner = policyOwner ?? loadedHeadPolicy?.owner ?? null;
   const effectiveOwner = prevRoadmap?.owner ?? resolvedPolicyOwner;
+  if (rubric.level4.optionalSealedTeamTargets && audit.sealedTeamTargets === undefined) {
+    const resolvedTargets = resolveSealedTeamTargets({
+      rubric,
+      existing: null,
+      policyOwner: resolvedPolicyOwner,
+      policyMinAgentPrs: loadedHeadPolicy?.outcomes?.minAgentPrs,
+      policyTargets: loadedHeadPolicy?.outcomes?.teamTargets ?? null,
+      roadmapSealed: prevRoadmap?.sealedTeamTargets ?? null,
+      roadmapOwner: prevRoadmap?.owner ?? null,
+      fallbackSetAt: audit.createdAt,
+    });
+    if (resolvedTargets) audit.sealedTeamTargets = resolvedTargets;
+  }
   const c = compute(audit, rubric, history, prevRoadmap?.targets ?? null, effectiveOwner);
   const noResults = noRealResults(audit, c.states);
+  const computedLevels = new Map<string, Level>([...c.levels.entries()].map(([id, l]) => [id, l.level]));
   // With no real results there is nothing to plan fixes from; only the decisions stay open.
-  const rm = updateRoadmap(prevRoadmap, { audit, rubric, components: audit.profile.components, states: c.states, active: c.active, outcomes: audit.outcomes, decisionsOnly: Boolean(noResults), policyOwner: resolvedPolicyOwner });
+  const rm = updateRoadmap(prevRoadmap, { audit, rubric, components: audit.profile.components, states: c.states, active: c.active, outcomes: audit.outcomes, decisionsOnly: Boolean(noResults), policyOwner: resolvedPolicyOwner, computedLevels });
   const prevAuditLine = [...history].reverse().find((h) => h.kind === "audit");
   let weak: string | null = null;
   let previousOutcomes: { window: string; agent: OutcomeStats } | null = null;
@@ -579,7 +595,22 @@ export function seal(audit: Audit, local: LocalInfo, p: Paths, log: (s: string) 
     const hasLedgerData = Object.values(ledger.byComponent ?? {}).some((a) => a.windows.length > 0) || ledger.weeklyRecheck?.lastAuditId !== null;
     if (!audit.ledger || hasLedgerData) audit.ledger = ledger;
   }
-  const policyOwner = loadPolicy(local.tree, audit.profile)?.policy?.owner ?? null;
+  const loadedTreePolicy = loadPolicy(local.tree, audit.profile)?.policy ?? null;
+  const policyOwner = loadedTreePolicy?.owner ?? null;
+  const prevRoadmap = readRoadmap(p);
+  if (rubric.level4.optionalSealedTeamTargets && audit.sealedTeamTargets === undefined) {
+    const resolvedTargets = resolveSealedTeamTargets({
+      rubric,
+      existing: null,
+      policyOwner,
+      policyMinAgentPrs: loadedTreePolicy?.outcomes?.minAgentPrs,
+      policyTargets: loadedTreePolicy?.outcomes?.teamTargets ?? null,
+      roadmapSealed: prevRoadmap?.sealedTeamTargets ?? null,
+      roadmapOwner: prevRoadmap?.owner ?? null,
+      fallbackSetAt: audit.createdAt,
+    });
+    if (resolvedTargets) audit.sealedTeamTargets = resolvedTargets;
+  }
   const named = namedValues(audit);
   // The repo's own text, such as a token in an example command, is masked rather than refused, so
   // the report, the seal and the stored audit all read the masked copy.

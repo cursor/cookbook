@@ -15,7 +15,21 @@
         "minAgentPrs": { "type": "integer", "minimum": 10 },
         "lookbackDays": { "type": "integer", "minimum": 30, "maximum": 180 },
         "revertDays": { "type": "integer", "minimum": 1, "maximum": 90 },
-        "maxRevertRate": { "type": "number", "minimum": 0, "maximum": 1 }
+        "maxRevertRate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "teamTargets": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mergeRate", "firstPass", "maxChangesRequested"],
+          "properties": {
+            "mergeRate": { "type": "number", "minimum": 0, "maximum": 1 },
+            "firstPass": { "type": "number", "minimum": 0, "maximum": 1 },
+            "maxChangesRequested": { "type": "number", "minimum": 0, "maximum": 1 },
+            "minAgentPrs": { "type": "integer", "minimum": 10 },
+            "by": { "type": "string", "minLength": 1 },
+            "setAt": { "type": "string", "minLength": 1 },
+            "sealDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        }
       }
     },
     "sandboxSkipTags": {

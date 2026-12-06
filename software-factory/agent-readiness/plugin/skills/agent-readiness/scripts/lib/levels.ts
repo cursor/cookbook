@@ -188,6 +188,8 @@ export interface OutcomeLevelInput {
   previousAtLevel3: OutcomeStats | null;
   // The unbroken run of earlier audits at Level 3 or above, oldest first, for the streak rule.
   level3Run?: OutcomeStats[];
+  // Length in days of the baseline Level 3 window (defaults to rubric.level4.windowDays ?? rubric.outcomes.windowDays).
+  baselineWindowDays?: number;
   // The roadmap's owner, which Level 3 needs under level3.owner "required".
   owner?: string | null;
   // Additive 2027-01 (0.3.0) evidence inputs (ignored by 2026-12-beta and earlier rubrics):
@@ -435,23 +437,60 @@ function evaluateStatisticalLevel4(rubric: Rubric, input: OutcomeLevelInput): Ou
     }
   }
 
-  // 3. >= 2x agent PR volume growth over baseline Level 3 window
-  const nowOpened = l4Eval?.agent.opened ?? input.outcomes?.agent.opened;
+  // 3. >= 2x agent PR volume growth over baseline Level 3 window (rate-normalized to equal windows)
+  const baselineDays = input.baselineWindowDays && input.baselineWindowDays > 0 ? input.baselineWindowDays : windowDays;
   const baselineWindow = input.level3Run?.[0] ?? input.previousAtLevel3;
   const minFloor = rubric.level4.absoluteMinAgentPRs ?? rubric.level3.absoluteMinAgentPRs;
   const defaultMin = rubric.level4.minAgentPRs ?? rubric.level3.minAgentPRs;
   const volumeFloor = Math.max(minFloor, defaultMin);
-  if (nowOpened === undefined) {
+  const fmtNormalized = (n: number) => (Math.abs(n - Math.round(n)) < 1e-6 ? String(Math.round(n)) : n.toFixed(1));
+
+  let currentOpened: number | undefined;
+  let currentDays: number | undefined;
+  if (input.outcomes) {
+    currentOpened = input.outcomes.agent.opened;
+    currentDays = input.outcomes.windowDays && input.outcomes.windowDays > 0 ? input.outcomes.windowDays : rubric.outcomes.windowDays;
+    if (l4Eval) {
+      const l4Days = l4Eval.lookback?.effectiveDays ?? rubric.level4.adaptiveLookbackDays?.[0] ?? 90;
+      if (l4Days >= currentDays && l4Eval.agent.opened < currentOpened) {
+        currentOpened = l4Eval.agent.opened;
+      }
+    }
+  } else if (l4Eval) {
+    currentOpened = l4Eval.agent.opened;
+    currentDays = l4Eval.lookback?.effectiveDays ?? rubric.level4.adaptiveLookbackDays?.[0] ?? 90;
+  }
+
+  const normalizedOpened =
+    currentOpened !== undefined && currentDays !== undefined
+      ? currentDays === baselineDays
+        ? currentOpened
+        : (currentOpened * baselineDays) / currentDays
+      : undefined;
+
+  if (normalizedOpened === undefined || currentOpened === undefined || currentDays === undefined) {
     reasons.push(unmeasured(rubric, "agent PR volume in the current window wasn't measured"));
-  } else if (nowOpened < volumeFloor) {
-    reasons.push(missed(`only ${nowOpened} agent PRs in the window; Level 4 needs at least ${volumeFloor}`));
+  } else if (normalizedOpened + 1e-9 < volumeFloor) {
+    reasons.push(
+      missed(
+        currentDays === baselineDays
+          ? `only ${currentOpened} agent PRs in the ${currentDays}-day window; Level 4 needs at least ${volumeFloor}`
+          : `only ${currentOpened} agent PRs over ${currentDays} days (${fmtNormalized(normalizedOpened)} per ${baselineDays}-day window); Level 4 needs at least ${volumeFloor} per ${baselineDays}-day window`,
+      ),
+    );
   }
   if (!baselineWindow) {
     reasons.push(unmeasured(rubric, "Level 4 needs a prior baseline Level 3 window to verify 2x agent PR volume growth"));
-  } else if (nowOpened !== undefined) {
+  } else if (normalizedOpened !== undefined && currentOpened !== undefined && currentDays !== undefined) {
     const needed = rubric.level4.volumeMultiplier * baselineWindow.opened;
-    if (nowOpened < needed) {
-      reasons.push(missed(`Level 4 needs at least ${needed} agent PRs in a window (${rubric.level4.volumeMultiplier}x the baseline ${baselineWindow.opened}); this window has ${nowOpened}`));
+    if (normalizedOpened + 1e-9 < needed) {
+      reasons.push(
+        missed(
+          currentDays === baselineDays
+            ? `Level 4 needs at least ${needed} agent PRs in a ${baselineDays}-day window (${rubric.level4.volumeMultiplier}x the baseline ${baselineWindow.opened}); this window has ${currentOpened}`
+            : `Level 4 needs at least ${needed} agent PRs per ${baselineDays}-day window (${rubric.level4.volumeMultiplier}x the baseline ${baselineWindow.opened} over ${baselineDays}d); this ${currentDays}-day window has ${currentOpened} (${fmtNormalized(normalizedOpened)} per ${baselineDays}d)`,
+        ),
+      );
     }
   }
 
@@ -552,6 +591,42 @@ export function level3Run(history: HistoryLine[], componentId: string, opts: Run
 export function previousAtLevel3(history: HistoryLine[], componentId: string): OutcomeStats | null {
   const prev = [...history].reverse().find((h) => h.kind === "audit" && h.outcomes?.byComponent?.[componentId] && (h.levels[componentId] ?? 0) >= 3);
   return prev?.outcomes?.byComponent[componentId] ?? null;
+}
+
+function windowSpanDays(windowStr: string | undefined): number | undefined {
+  if (!windowStr) return undefined;
+  const [from, to] = windowStr.split(" to ");
+  if (!from || !to) return undefined;
+  const fromMs = Date.parse(from);
+  const toMs = Date.parse(to);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) return undefined;
+  const days = Math.round((toMs - fromMs) / 86_400_000);
+  return days > 0 ? days : undefined;
+}
+
+// Length in days of the baseline Level 3 window (the first window in the unbroken Level 3 run, or
+// the previous audit at Level 3), so rate-normalized Level 4 volume comparisons use equal units.
+export function baselineWindowDaysOf(history: HistoryLine[], componentId: string, opts: RunOptions = {}): number | undefined {
+  const windows: string[] = [];
+  let nextFrom = opts.from;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const h = history[i];
+    if (h.kind === "recheck") {
+      if (h.result === "failed" && !h.noLevel && (h.levels[componentId] ?? 0) < 3) break;
+      continue;
+    }
+    const s = h.outcomes?.byComponent?.[componentId];
+    if (h.noLevel || !s || (h.levels[componentId] ?? 0) < 3) break;
+    if (opts.production && (h.seedPinned || h.clockPinned || h.outcomes?.source === "file")) break;
+    if ((opts.minOpened ?? 0) > s.opened) break;
+    const [from, to] = (h.outcomes?.window ?? "").split(" to ");
+    if (nextFrom && to && to > nextFrom) continue;
+    nextFrom = from;
+    if (h.outcomes?.window) windows.unshift(h.outcomes.window);
+  }
+  if (windows.length > 0) return windowSpanDays(windows[0]);
+  const prev = [...history].reverse().find((h) => h.kind === "audit" && h.outcomes?.byComponent?.[componentId] && (h.levels[componentId] ?? 0) >= 3);
+  return windowSpanDays(prev?.outcomes?.window);
 }
 
 export function recheckStates(base: StateMap, failedKinds: Set<string>): StateMap {

@@ -836,6 +836,52 @@ export function verifySealedTeamTargets(sealed: SealedTeamTargets): { valid: boo
   return { valid: true, reason: null };
 }
 
+export interface PolicyTeamTargetsInput {
+  mergeRate: number;
+  firstPass: number;
+  maxChangesRequested: number;
+  minAgentPrs?: number;
+  by?: string;
+  setAt?: string;
+  sealDigest?: string;
+}
+
+// Resolves optional Level 4 sealed team targets from committed policy (`outcomes.teamTargets`) or
+// roadmap (`readiness roadmap targets`). Pre-sealed objects keep their existing digest so tampering
+// is caught by `verifySealedTeamTargets`; policy targets without a digest are sealed with provenance.
+export function resolveSealedTeamTargets(opts: {
+  rubric: Rubric;
+  existing?: SealedTeamTargets | null;
+  policyOwner?: string | null;
+  policyMinAgentPrs?: number;
+  policyTargets?: PolicyTeamTargetsInput | null;
+  roadmapSealed?: SealedTeamTargets | null;
+  roadmapOwner?: string | null;
+  fallbackSetAt?: string;
+}): SealedTeamTargets | null {
+  if (!opts.rubric.level4.optionalSealedTeamTargets) return null;
+  if (opts.existing) return opts.existing;
+  if (opts.policyTargets) {
+    const tt = opts.policyTargets;
+    const minFloor = opts.rubric.level4.absoluteMinAgentPRs ?? opts.rubric.level3.absoluteMinAgentPRs;
+    const defaultMin = opts.policyMinAgentPrs ?? opts.rubric.level4.minAgentPRs ?? opts.rubric.level3.minAgentPRs;
+    const targets: Targets = {
+      mergeRate: tt.mergeRate,
+      firstPass: tt.firstPass,
+      maxChangesRequested: tt.maxChangesRequested,
+      minAgentPrs: Math.max(minFloor, tt.minAgentPrs ?? defaultMin),
+    };
+    const setBy = tt.by?.trim() || opts.policyOwner?.trim() || opts.roadmapOwner?.trim() || "policy.json";
+    const setAt = tt.setAt?.trim() || opts.fallbackSetAt || nowIso();
+    if (tt.sealDigest) {
+      return { level: 4, targets, setBy, setAt, sealDigest: tt.sealDigest };
+    }
+    return sealTeamTargets(targets, setBy, setAt);
+  }
+  if (opts.roadmapSealed) return opts.roadmapSealed;
+  return null;
+}
+
 function evaluateSealedTeamTargets(sealed: SealedTeamTargets, agent: CohortSummary): TeamTargetsEvaluation {
   const verified = verifySealedTeamTargets(sealed);
   if (!verified.valid) {
