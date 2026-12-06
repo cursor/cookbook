@@ -110,7 +110,7 @@ mkdir -p .agents/skills && cp -R /tmp/cookbook/software-factory/agent-readiness/
 
 Any skills folder your agent reads works. The skill carries its own `package.json`, so it runs whatever module type the repo's `package.json` sets. Copy the whole folder: the seal checks a digest of the scripts, rubric and `package.json`. Commit the copy with the commit hash `rev-parse` printed in the message, and use that same hash as `SA_ACCELERATOR_REF` in the [example CI workflows](support/examples/github-workflows/), so CI runs and verifies the release you copied. The clone takes the release tag that `skill/agent-readiness/RELEASE.json` names; pin the commit it points to rather than a branch or the tag, since a commit can't move.
 
-**License.** The cursor/cookbook repository doesn't carry a license file yet, so it grants no license to copy the skill. Check with its maintainers, or your own legal team, before you copy it into another repository.
+**License.** The standalone [agent-readiness plugin](plugin/) is licensed under the [MIT License](plugin/LICENSE) (`MIT`, aligned with [cursor/plugins](https://github.com/cursor/plugins)); the parent cursor/cookbook repository root doesn't carry a repository-wide license file yet.
 
 Then ask the agent in that repo: "Run an agent readiness audit." To see one kind of work broken out, ask for it, for example "and break out bug fixes for web".
 

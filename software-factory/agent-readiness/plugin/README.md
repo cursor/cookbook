@@ -35,4 +35,4 @@ See [CHANGELOG.md](CHANGELOG.md) for plugin release history and [skills/agent-re
 
 ## Licensing
 
-**Release blocker:** No license has been chosen yet for this plugin or the parent [`cursor/cookbook`](https://github.com/cursor/cookbook) repository. [LICENSE](LICENSE) is an explicit `TODO — Release Blocker: License not yet chosen` placeholder with no license grant, and `"license"` is intentionally omitted from all three plugin manifests until repository license sign-off. Check with the `cursor/cookbook` maintainers before redistributing or copying into external repositories.
+Licensed under the [MIT License](LICENSE) (`MIT`), matching the license used by [`cursor/plugins`](https://github.com/cursor/plugins) (`Copyright (c) 2026 Cursor`).

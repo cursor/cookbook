@@ -8,6 +8,7 @@
   },
   "homepage": "https://github.com/cursor/cookbook/tree/main/software-factory/agent-readiness",
   "repository": "https://github.com/cursor/cookbook",
+  "license": "MIT",
   "logo": "assets/avatar.png",
   "category": "developer-tools",
   "keywords": [

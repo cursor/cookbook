@@ -151,7 +151,8 @@ describe("standalone plugin root and triple manifests", () => {
       assert.equal(data.homepage, cursor.homepage, `${rel}: homepage disagrees`);
       assert.equal(data.repository, cursor.repository, `${rel}: repository disagrees`);
       assert.equal(data.skills, cursor.skills, `${rel}: skills path disagrees`);
-      assert.equal(data.license, undefined, `${rel}: must not invent an unapproved license before repo sign-off`);
+      assert.equal(data.license, "MIT", `${rel}: license must be SPDX "MIT"`);
+      assert.equal(data.license, cursor.license, `${rel}: license disagrees`);
     }
 
     assert.match(cursor.name ?? "", /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/);
@@ -175,22 +176,25 @@ describe("standalone plugin root and triple manifests", () => {
     }
   });
 
-  test("licensing keeps plugin/LICENSE as an explicit TODO placeholder with no license grant while parent repository has no LICENSE file", () => {
-    const repoRoot = resolve(ACCELERATOR, "..", "..");
-    if (!existsSync(join(repoRoot, "LICENSE"))) {
-      const licensePath = join(PLUGIN_ROOT, "LICENSE");
-      assert.equal(existsSync(licensePath), true, "plugin/LICENSE must exist as an explicit TODO release-blocker placeholder");
-      const text = readFileSync(licensePath, "utf8");
-      assert.match(text, /TODO/i, "plugin/LICENSE must clearly mark itself as a TODO placeholder");
-      assert.match(text, /release blocker/i, "plugin/LICENSE must clearly state it is a release blocker");
-      assert.match(text, /not yet chosen|no license/i, "plugin/LICENSE must state no license has been chosen");
-      assert.doesNotMatch(text, /\b(?:MIT|Apache-2\.0|Apache License|BSD-[23]-Clause|GPL|LGPL|MPL|ISC|CC0|Unlicense)\b/i, "plugin/LICENSE must not name or grant any SPDX license");
-      assert.doesNotMatch(text, /permission is hereby granted|redistribution and use|licensed under the/i, "plugin/LICENSE must contain zero license grant text");
-      const readme = readFileSync(join(PLUGIN_ROOT, "README.md"), "utf8");
-      assert.match(readme, /cursor\/cookbook/i);
-      assert.match(readme, /license/i);
-      assert.match(readme, /\[LICENSE\]\(LICENSE\)/);
+  test("plugin/LICENSE carries the MIT License aligned with cursor/plugins and matches all three manifests", () => {
+    const licensePath = join(PLUGIN_ROOT, "LICENSE");
+    assert.equal(existsSync(licensePath), true, "plugin/LICENSE must exist");
+    const text = readFileSync(licensePath, "utf8");
+    assert.doesNotMatch(text, /\bTODO\b|release blocker|not yet chosen|no license/i, "plugin/LICENSE must not contain placeholder TODO text");
+    assert.match(text, /^MIT License\n\nCopyright \(c\) 2026 Cursor\n/, "plugin/LICENSE must begin with MIT License and Cursor copyright header");
+    assert.match(text, /Permission is hereby granted, free of charge, to any person obtaining a copy/, "plugin/LICENSE must include MIT permission grant");
+    assert.match(text, /The above copyright notice and this permission notice shall be included in all/, "plugin/LICENSE must include MIT notice condition");
+    assert.match(text, /THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND/, "plugin/LICENSE must include MIT warranty disclaimer");
+
+    for (const rel of PLUGIN_MANIFESTS) {
+      const manifest = readManifest(rel);
+      assert.equal(manifest.license, "MIT", `${rel}: license SPDX field must match plugin/LICENSE ("MIT")`);
     }
+
+    const readme = readFileSync(join(PLUGIN_ROOT, "README.md"), "utf8");
+    assert.match(readme, /\bMIT\b/);
+    assert.match(readme, /\[MIT License\]\(LICENSE\)|\[LICENSE\]\(LICENSE\)/);
+    assert.doesNotMatch(readme, /release blocker|TODO|not yet chosen/i, "plugin/README.md must not retain stale license placeholder wording");
   });
 
   test("plugin/assets/avatar.png is a valid 256x256 PNG", () => {
