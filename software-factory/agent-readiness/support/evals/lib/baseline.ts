@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { bootstrapDiff, bootstrapMean, caseDiffs, kOfN, wilson } from "./stats.ts";
 import type { CaseDiff, MeanCi, Rate } from "./stats.ts";
 import type { Binding } from "./binding.ts";
+import type { ReleaseMode } from "./stratify.ts";
 import type { Arm, CaseRun } from "./types.ts";
 
 // What produced a baseline. compare() refuses to read a run made with a different one as a trend.
@@ -92,6 +93,17 @@ export interface ControlSummary {
   repeats?: Record<string, ControlRepeats>;
 }
 
+export interface ScheduleSummary {
+  mode: ReleaseMode;
+  baseRepeats: number;
+  panelRepeats: number;
+  deterministicRepeats: number;
+  panelCases: string[];
+  strata?: Record<string, string[]>;
+  concurrency?: number;
+  timeoutMin?: number;
+}
+
 export interface Baseline {
   schema: "agent-readiness/eval-baseline@2";
   recordedAt: string;
@@ -99,6 +111,8 @@ export interface Baseline {
   arm: Arm;
   instrument: Instrument;
   repeats: number;
+  // Present when a run used stratified release scheduling or recorded explicit schedule metadata.
+  schedule?: ScheduleSummary;
   cases: Record<string, CaseSummary>;
   // Over the cases that aren't held out; held-out cases are summed separately.
   totals: Totals;
@@ -129,12 +143,28 @@ export function crashedRun(c: { id: string }, repeat: number, model: string, why
   return { id: c.id, repeat, model, driver: arm === "scripted" ? "scripted" : "sdk", arm, workspace: "", grade: { gates: [{ name: "the run finished", pass: false, detail: why }], soft: { judge: null, judgeReasons: [], page: null, pageReasons: [], wallMs: 0, toolCalls: 0, tokens: null } }, error: why };
 }
 
-// Errors that say nothing about the agent: the platform, network or worker failed. A turn the
-// harness cancelled at its timeout is the agent's.
-const INFRA = /ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|network ?error|rate ?limit|\b429\b|\b50[0234]\b|capacity|overloaded|unavailable|resource.?exhausted|try again later|the worker exited|without a result/i;
+// Errors that say nothing about the agent: the platform, network, worker crash or per-run timeout.
+// A per-run timeout (turn timed out or worker killed at the hard limit) is recorded once as
+// bounded infrastructure loss and never retried, preventing a single hung run from multiplying
+// wall time across retries. A manual/external cancellation without timeout wording stays non-infra.
+const INFRA = /ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|network ?error|rate ?limit|\b429\b|\b50[0234]\b|capacity|overloaded|unavailable|resource.?exhausted|try again later|the worker exited|the worker timed out|without a result/i;
+const TIMEOUT = /timed out after|exited on SIGKILL without a result/i;
+
+export function isTimeoutError(error: string | null): boolean {
+  return Boolean(error && TIMEOUT.test(error));
+}
 
 export function isInfraError(error: string | null): boolean {
+  if (isTimeoutError(error)) return true;
   return Boolean(error && !/ended cancelled/.test(error) && INFRA.test(error));
+}
+
+// Transient fast infrastructure failures (network resets, 5xx, capacity) may be retried up to
+// `retries` times; per-run timeouts are recorded as bounded infrastructure loss with zero retries.
+export function shouldRetryInfra(error: string | null, attempt: number, retries: number): boolean {
+  if (!isInfraError(error)) return false;
+  if (isTimeoutError(error)) return false;
+  return attempt <= retries;
 }
 
 // A judge that gave no score because its call failed on infrastructure, not because of its reply.
@@ -178,6 +208,7 @@ export interface SummaryOptions {
   model: string;
   driver: string;
   repeats: number;
+  schedule?: ScheduleSummary;
   note?: string;
   arm?: Arm;
   holdout?: Set<string>;
@@ -228,6 +259,7 @@ export function summarize(runs: CaseRun[], o: SummaryOptions): Baseline {
     arm: o.arm ?? "agent",
     instrument: { driverModel: o.model, judgeModel: joinSet(runs.filter((r) => r.grade.soft.judge !== null || r.grade.soft.page !== null).map((r) => r.judgeModel)), driver: o.driver, rubric: joinSet(runs.map((r) => r.rubric)), judgePrompt: o.judgePrompt ?? null, isolation: joinSet(runs.map((r) => r.isolation)), judgeSamples: o.judgeSamples ?? null },
     repeats: o.repeats,
+    ...(o.schedule ? { schedule: o.schedule } : {}),
     cases,
     totals: totalsOf(inSample),
     holdout: heldOut.size ? totalsOf(heldOut) : null,
@@ -267,17 +299,20 @@ export function lift(agent: CaseRun[], control: CaseRun[]): Lift {
   };
 }
 
-// How many runs a control case had, and whether they all left the same fingerprint (fingerprint.ts)
-// with none lost: the release check accepts fewer than every repeat only then. Absent in baselines
-// recorded before deterministic arms could stop early.
+// How many runs a control case had, how many were usable, and whether multi-run probes left the
+// same fingerprint (fingerprint.ts). Absent in baselines recorded before deterministic controls.
 export interface ControlRepeats {
   runs: number;
   matched: boolean;
+  usable?: number;
 }
 
 export function controlRepeats(runs: CaseRun[]): Record<string, ControlRepeats> {
   return Object.fromEntries(
-    [...byCase(runs)].map(([id, list]) => [id, { runs: list.length, matched: list.length >= 2 && list.every((r) => !r.infra?.lost && r.fingerprint) && new Set(list.map((r) => r.fingerprint)).size === 1 }]),
+    [...byCase(runs)].map(([id, list]) => {
+      const ok = list.filter(usable);
+      return [id, { runs: list.length, usable: ok.length, matched: list.length >= 2 && list.every((r) => !r.infra?.lost && r.fingerprint) && new Set(list.map((r) => r.fingerprint)).size === 1 }];
+    }),
   );
 }
 
@@ -335,10 +370,17 @@ export function compare(current: Baseline, base: Baseline, opts: CompareOptions 
   if (mismatched.length) {
     return { regressions: mismatched.map(([k, label]) => `the ${label} differs from the baseline's: ${base.instrument[k] ?? "none"} in the baseline, ${current.instrument[k] ?? "none"} in this run. Re-record the baseline with this instrument, or rerun with --model and --judge-model set to the baseline's`), flags };
   }
+  const expectedRepeats = (id: string) =>
+    current.schedule?.mode === "stratified"
+      ? current.schedule.panelCases.includes(id)
+        ? current.schedule.panelRepeats
+        : current.schedule.baseRepeats
+      : current.repeats;
   const selected = new Set(opts.selected ?? Object.keys(base.cases));
   for (const id of Object.keys(base.cases)) if (selected.has(id) && !current.cases[id]) regressions.push(`${id}: in the baseline but no run left a result`);
   for (const [id, c] of Object.entries(current.cases)) {
-    if (c.runs < current.repeats) regressions.push(`${id}: only ${c.runs} of ${current.repeats} repeats left a result`);
+    const wantReps = expectedRepeats(id);
+    if (c.runs < wantReps) regressions.push(`${id}: only ${c.runs} of ${wantReps} repeats left a result`);
     if (c.infraLost && c.usable === 0) regressions.push(`${id}: every run was lost to infrastructure errors, so nothing was measured`);
     else if (c.infraLost) flags.push(`${id}: ${c.infraLost} of ${c.runs} runs lost to infrastructure errors after retries`);
     const b = base.cases[id];

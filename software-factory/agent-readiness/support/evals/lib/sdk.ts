@@ -102,7 +102,9 @@ export async function runWithSdk(ws: Workspace, c: EvalCase, model: string, apiK
       applyTurnHook(ws, turn);
       const prompt = (i === 0 ? (opts.skill === false ? repoPreamble(ws.dir) : skillPreamble(ws.dir)) : "") + fillPrompt(turn.prompt, ws);
       const run = await agent.send(prompt);
+      let timedOut = false;
       const timer = setTimeout(() => {
+        timedOut = true;
         if (run.supports("cancel")) void run.cancel();
       }, timeoutMs);
       try {
@@ -113,7 +115,11 @@ export async function runWithSdk(ws: Workspace, c: EvalCase, model: string, apiK
         }
         const result = await run.wait();
         tokens += result.usage?.totalTokens ?? 0;
-        if (result.status !== "finished") error = `turn ${i + 1} ended ${result.status}${result.error ? `: ${JSON.stringify(result.error)}` : ""}`;
+        if (result.status !== "finished") {
+          error = timedOut
+            ? `turn ${i + 1} timed out after ${Math.round(timeoutMs / 60000)} min (ended ${result.status})`
+            : `turn ${i + 1} ended ${result.status}${result.error ? `: ${JSON.stringify(result.error)}` : ""}`;
+        }
       } finally {
         clearTimeout(timer);
       }

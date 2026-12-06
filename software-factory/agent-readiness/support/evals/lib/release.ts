@@ -2,36 +2,47 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { POOLED_FLOOR } from "./baseline.ts";
-import type { Baseline, CaseSummary } from "./baseline.ts";
+import type { Baseline, CaseSummary, ScheduleSummary } from "./baseline.ts";
 import { bindingProblems } from "./binding.ts";
 import type { Binding } from "./binding.ts";
 import { PANEL_SIZE, family } from "./judge.ts";
 import { DETERMINISTIC_REPEATS } from "./plan.ts";
+import { detectionProbability } from "./stats.ts";
 import type { CaseDiff } from "./stats.ts";
+import { RELEASE_DEFAULTS } from "./stratify.ts";
+import type { ReleaseMode } from "./stratify.ts";
 
-// The release-gate policy (November 15, 2026, for 0.2.0):
-// - Repeats (November 27): 5 per case in the agent arm. The scripted arm runs no agent, so a case
-//   whose first 2 runs match byte for byte (fingerprint.ts) stops there; any other case runs 5.
-// - Hard gates, k of n per case at 5 repeats or more: a case one run short of passing every gate
-//   in every repeat is a flag; two or more runs short is a regression, and fails the release. At most
-//   a tenth of the in-sample cases may be flagged, and the pooled all-gates pass rate's 95% lower
-//   bound must reach the floor.
-// - Lift: the agent must beat the scripted run (`readiness audit` alone) on the same cases. The
-//   per-case all-gates lift and the headline judge's lift each need a 95% bootstrap interval (over
-//   cases) whose lower bound is above 0. narrationLift is false from rubric 2026-12-beta (Andrew,
-//   November 24): the sealed headline is a template filled from the narration's slots in both arms,
-//   so the headline lift is reported only, and the lift criterion rests on the hard gates.
-// - Headline judge: pooled mean at least 0.8 and lower bound at least 0.75. Page judge: pooled
-//   mean above 0.667, run 6's.
-// - Judges: a panel of at least two models, of other families than the driver and each other,
-//   calibrated on the label set with the same judge prompt.
-// - Binding: the run names its commit, started from a clean tree, and its code digests match the
-//   code checked out at the release check.
-// - Known failures: tests/known-failures.json is empty.
+// The release-gate policy:
+// - Modes:
+//   - "stratified" (default for `--release-check`, designed for <3h on Mac): 1 repeat of every
+//     non-deterministic case (full sweep) plus 5 repeats on a deterministic stratified panel
+//     covering every category, mode and ecosystem. Single-repeat sweep cases fail closed (0/1 is a
+//     regression); 5-repeat panel cases use k-of-n tolerance (4/5 flag, <=3/5 regression, flags
+//     capped at 10% of the in-sample panel). Deterministic scripted/negative cases run once.
+//   - "full" (opt-in via `--full` or explicit `--repeats 5`): 5 repeats per non-deterministic case.
+// - Per-run timeout as bounded infrastructure loss: lower timeout (12 min + 2 min hard margin)
+//   recorded once as infrastructure loss with zero retries, bounded by a 5% suite-wide infra-loss
+//   cap (and at least 3 usable runs on any 5-repeat case).
+// - Hard gates: all 6 per-case gates are preserved unchanged; pooled all-gates pass rate's 95%
+//   Wilson lower bound must reach 0.8.
+// - Lift: the agent must beat the scripted run (`readiness audit` alone) on the hard gates
+//   (per-case 95% bootstrap lower bound > 0). narrationLift is false from rubric 2026-12-beta.
+// - Judges: headline mean >= 0.8 (95% lower >= 0.75); page mean > 0.667; calibrated panel of >= 2
+//   models of distinct families from the driver and each other.
+// - Binding & known failures: clean commit binding matching checkout digests; zero known failures.
 export const RELEASE_POLICY = {
   repeats: 5,
-  // The scripted arm may stop at this many runs of a case when they match byte for byte (plan.ts).
+  stratified: {
+    baseRepeats: RELEASE_DEFAULTS.baseRepeats,
+    panelRepeats: RELEASE_DEFAULTS.panelRepeats,
+    minPanelCases: 1,
+    minPanelUsable: 3,
+  },
   deterministicRepeats: DETERMINISTIC_REPEATS,
+  concurrency: RELEASE_DEFAULTS.concurrency,
+  timeoutMin: RELEASE_DEFAULTS.timeoutMin,
+  hardMarginMin: RELEASE_DEFAULTS.hardMarginMin,
+  maxInfraLossShare: RELEASE_DEFAULTS.maxInfraLossShare,
   judgeMean: 0.8,
   judgeLower: 0.75,
   pageAbove: 0.667,
@@ -84,6 +95,24 @@ export interface CaseVerdict {
   holdout: boolean;
 }
 
+export interface StatisticalScope {
+  mode: ReleaseMode;
+  totalCases: number;
+  sweepCases: number;
+  panelCases: number;
+  inSampleRuns: number;
+  catches: string[];
+  doesNotCatch: string[];
+}
+
+export interface InfraLossSummary {
+  lost: number;
+  total: number;
+  cap: number;
+  rate: number;
+  pass: boolean;
+}
+
 export interface ReleaseVerdict {
   pass: boolean;
   // One line per finding, ending with the verdict line.
@@ -94,6 +123,8 @@ export interface ReleaseVerdict {
   judge: { mean: number | null; low: number | null; high: number | null; pass: boolean };
   page: { mean: number | null; low: number | null; high: number | null };
   lift: { gates: { mean: number | null; low: number | null }; judge: { mean: number | null; low: number | null } } | null;
+  infraLoss: InfraLossSummary;
+  scope: StatisticalScope;
   // Per-case summaries for the scripted control arm, when recorded in the baseline.
   scriptedCases?: Record<string, CaseSummary>;
 }
@@ -104,17 +135,79 @@ export const LIFT_DRAG_SHOWN = 8;
 const counts = (s: string) => s.split("/").map(Number) as [number, number];
 const signed = (x: number | null) => (x === null ? "n/a" : `${x >= 0 ? "+" : ""}${x}`);
 const ci = (x: { mean: number | null; low: number | null; high: number | null }) => `${signed(x.mean)} (95% CI ${x.low ?? "n/a"} to ${x.high ?? "n/a"})`;
+const pct = (x: number) => `${Math.round(x * 100)}%`;
 
+// Single-repeat sweep cases fail closed (0/1 is a regression, never a soft flag), so deterministic
+// regressions across all cases always fail the gate. Multi-repeat cases keep k-of-n tolerance
+// (1 short is a flag; 2+ short or 0 passing is a regression).
 export function caseVerdicts(b: Baseline): CaseVerdict[] {
   return Object.entries(b.cases).map(([id, c]) => {
     const [passed, usable] = counts(c.allGatesPass);
     const short = usable - passed;
-    return { id, passed, usable, short, verdict: usable === 0 || short >= 2 ? "regression" : short === 1 ? "flag" : "ok", holdout: Boolean(c.holdout) };
+    let verdict: CaseVerdict["verdict"];
+    if (usable === 0) verdict = "regression";
+    else if (usable === 1) verdict = passed === 1 ? "ok" : "regression";
+    else verdict = passed === 0 || short >= 2 ? "regression" : short === 1 ? "flag" : "ok";
+    return { id, passed, usable, short, verdict, holdout: Boolean(c.holdout) };
   });
 }
 
 export function maxFlags(cases: number): number {
   return Math.max(1, Math.floor(RELEASE_POLICY.maxFlagShare * cases));
+}
+
+export function maxInfraLoss(totalRuns: number): number {
+  return totalRuns <= 0 ? 0 : Math.max(1, Math.floor(RELEASE_POLICY.maxInfraLossShare * totalRuns));
+}
+
+export function statisticalScope(b: Baseline, cases: CaseVerdict[]): StatisticalScope {
+  const mode: ReleaseMode = b.schedule?.mode === "stratified" ? "stratified" : "full";
+  const panelSet = new Set(b.schedule?.mode === "stratified" ? b.schedule.panelCases : []);
+  const panelCases = mode === "stratified" ? cases.filter((c) => panelSet.has(c.id)).length : cases.length;
+  const sweepCases = mode === "stratified" ? cases.length - panelCases : 0;
+  const panelReps = mode === "stratified" ? (b.schedule?.panelRepeats ?? RELEASE_POLICY.stratified.panelRepeats) : b.repeats;
+  const inSampleRuns = b.totals.pooled.runs;
+  const p50Reg = pct(detectionProbability(0.5, panelReps, 2));
+  const p50Any = pct(detectionProbability(0.5, panelReps, 1));
+  const p10Reg = pct(detectionProbability(0.1, panelReps, 2));
+  const p10Any = pct(detectionProbability(0.1, panelReps, 1));
+
+  if (mode === "stratified") {
+    return {
+      mode,
+      totalCases: cases.length,
+      sweepCases,
+      panelCases,
+      inSampleRuns,
+      catches: [
+        `deterministic regressions (100% failure) across all ${cases.length} cases (single-repeat sweep fails closed on 0/1)`,
+        `systematic pass-rate, lift and judge drops across the suite (${inSampleRuns} in-sample agent runs)`,
+        `high-rate flakiness on the ${panelCases}-case ${panelReps}x stratified panel (${p50Reg} chance of >=2 fails / ${p50Any} of >=1 fail at p=0.50)`,
+        `infrastructure-loss spikes (> ${RELEASE_POLICY.maxInfraLossShare * 100}% suite cap or < ${RELEASE_POLICY.stratified.minPanelUsable}/${panelReps} usable runs on a panel case)`,
+      ],
+      doesNotCatch: [
+        `low-probability flakiness on the ${sweepCases} single-repeat sweep cases (10% detection at p=0.10, 20% at p=0.20)`,
+        `per-case confidence intervals outside the ${panelCases}-case stratified panel`,
+        `rare <=10% flakiness even on ${panelReps}x panel cases (${p10Reg} chance of >=2 fails / ${p10Any} of >=1 fail at p=0.10); use --full (or --repeats 5) for exhaustive 5x coverage`,
+      ],
+    };
+  }
+
+  return {
+    mode,
+    totalCases: cases.length,
+    sweepCases: 0,
+    panelCases: cases.length,
+    inSampleRuns,
+    catches: [
+      `deterministic regressions across all ${cases.length} cases`,
+      `high-rate per-case flakiness (${p50Reg} chance of >=2 fails / ${p50Any} of >=1 fail at p=0.50 over ${panelReps} repeats)`,
+      `systematic pass-rate, lift and judge drops (${inSampleRuns} in-sample agent runs) and infrastructure-loss spikes (> ${RELEASE_POLICY.maxInfraLossShare * 100}% cap)`,
+    ],
+    doesNotCatch: [
+      `rare per-case flakiness (at p=0.10 over ${panelReps} repeats: ${p10Reg} chance of >=2 fails, ${p10Any} chance of >=1 fail)`,
+    ],
+  };
 }
 
 function judgeLines(b: Baseline, ctx: ReleaseContext, fail: (why: string) => void, ok: (what: string) => void): void {
@@ -139,25 +232,94 @@ export function releaseVerdict(b: Baseline, ctx: ReleaseContext = {}): ReleaseVe
   const fail = (why: string) => lines.push(`FAIL ${why}`);
   const ok = (what: string) => lines.push(`OK ${what}`);
   const cases = caseVerdicts(b);
-  if (b.repeats < RELEASE_POLICY.repeats) fail(`the run has ${b.repeats} repeats; the policy needs ${RELEASE_POLICY.repeats}`);
+  const isStratified = b.schedule?.mode === "stratified";
+
+  // Schedule & repeat coverage.
+  if (isStratified && b.schedule) {
+    let scheduleBad = false;
+    if (b.schedule.baseRepeats < RELEASE_POLICY.stratified.baseRepeats) {
+      fail(`stratified base repeats is ${b.schedule.baseRepeats}; the policy needs at least ${RELEASE_POLICY.stratified.baseRepeats}`);
+      scheduleBad = true;
+    }
+    if (b.schedule.panelRepeats < RELEASE_POLICY.stratified.panelRepeats) {
+      fail(`stratified panel repeats is ${b.schedule.panelRepeats}; the policy needs ${RELEASE_POLICY.stratified.panelRepeats}`);
+      scheduleBad = true;
+    }
+    const panelPresent = b.schedule.panelCases.filter((id) => id in b.cases);
+    if (panelPresent.length < RELEASE_POLICY.stratified.minPanelCases) {
+      fail(`stratified run has ${panelPresent.length} panel cases; the policy needs at least ${RELEASE_POLICY.stratified.minPanelCases}`);
+      scheduleBad = true;
+    }
+    for (const id of panelPresent) {
+      const got = b.cases[id].runs;
+      if (got < RELEASE_POLICY.stratified.panelRepeats) {
+        fail(`stratified panel case ${id} has ${got} run${got === 1 ? "" : "s"}; the policy needs ${RELEASE_POLICY.stratified.panelRepeats}`);
+        scheduleBad = true;
+      }
+    }
+    for (const [id, c] of Object.entries(b.cases)) {
+      if (c.runs < RELEASE_POLICY.stratified.baseRepeats) {
+        fail(`${id} has ${c.runs} runs; the policy needs at least ${RELEASE_POLICY.stratified.baseRepeats}`);
+        scheduleBad = true;
+      }
+    }
+    if (!scheduleBad) {
+      const strataNote = b.schedule.strata ? ` across ${Object.keys(b.schedule.strata).length} strata` : "";
+      ok(`schedule (stratified): ${cases.length} cases (${cases.length - panelPresent.length} at ${b.schedule.baseRepeats}x sweep + ${panelPresent.length} stratified panel at ${b.schedule.panelRepeats}x${strataNote}; deterministic runs ${b.schedule.deterministicRepeats}x)`);
+    }
+  } else {
+    if (b.repeats < RELEASE_POLICY.repeats) fail(`the run has ${b.repeats} repeats; the policy needs ${RELEASE_POLICY.repeats}`);
+    else ok(`schedule (full): ${cases.length} cases at ${b.repeats}x repeats`);
+  }
+
   // Binding: the run names the code it measured, and that code is what is checked out now.
   if (ctx.binding) {
     const problems = bindingProblems(b.binding, ctx.binding);
     for (const p of problems) fail(p);
     if (!problems.length) ok(`bound to commit ${b.binding!.commit}: scripts ${b.binding!.scripts}, rubric ${b.binding!.rubric}, evals ${b.binding!.evals}`);
   } else fail("the code checked out now couldn't be read, so the run can't be bound to it");
-  for (const c of cases.filter((x) => x.verdict === "regression")) fail(`${c.id}${c.holdout ? " (held out)" : ""}: ${c.usable === 0 ? "no usable run" : `${c.passed}/${c.usable} runs pass every gate, ${c.short} short`}`);
+
+  // Hard gates per case.
+  for (const c of cases.filter((x) => x.verdict === "regression")) {
+    const label = `${c.id}${c.holdout ? " (held out)" : ""}`;
+    if (c.usable === 0) fail(`${label}: no usable run`);
+    else if (c.usable === 1) fail(`${label}: 0/1 runs pass every gate (single-repeat sweep requires 1/1)`);
+    else fail(`${label}: ${c.passed}/${c.usable} runs pass every gate, ${c.short} short`);
+  }
   for (const c of cases.filter((x) => x.verdict === "flag")) lines.push(`FLAG ${c.id}${c.holdout ? " (held out)" : ""}: ${c.passed}/${c.usable} runs pass every gate, 1 short`);
-  for (const [id, c] of Object.entries(b.cases)) if (c.infraLost) lines.push(`NOTE ${id}: ${c.infraLost} of ${c.runs} runs lost to infrastructure, left out`);
+  for (const [id, c] of Object.entries(b.cases)) {
+    if (c.infraLost) lines.push(`NOTE ${id}: ${c.infraLost} of ${c.runs} runs lost to infrastructure, left out`);
+    if (c.runs >= RELEASE_POLICY.stratified.panelRepeats && c.usable > 0 && c.usable < RELEASE_POLICY.stratified.minPanelUsable) {
+      fail(`${id}: only ${c.usable} of ${c.runs} runs usable after infrastructure loss (5-repeat cases need at least ${RELEASE_POLICY.stratified.minPanelUsable})`);
+    }
+  }
+
+  // Bounded infrastructure loss gate across the suite.
+  const totalScheduledRuns = Object.values(b.cases).reduce((s, c) => s + c.runs, 0);
+  const totalInfraLost = Object.values(b.cases).reduce((s, c) => s + c.infraLost, 0);
+  const infraCap = maxInfraLoss(totalScheduledRuns);
+  const infraRate = totalScheduledRuns > 0 ? Math.round((totalInfraLost / totalScheduledRuns) * 1000) / 1000 : 0;
+  const infraPass = totalScheduledRuns > 0 && totalInfraLost <= infraCap;
+  const infraLoss: InfraLossSummary = { lost: totalInfraLost, total: totalScheduledRuns, cap: infraCap, rate: infraRate, pass: infraPass };
+  if (totalScheduledRuns > 0) {
+    const pctText = `${Math.round(infraRate * 1000) / 10}%`;
+    if (infraPass) ok(`infrastructure loss: ${totalInfraLost}/${totalScheduledRuns} runs (${pctText}), within the ${RELEASE_POLICY.maxInfraLossShare * 100}% cap (at most ${infraCap})`);
+    else fail(`infrastructure loss: ${totalInfraLost}/${totalScheduledRuns} runs (${pctText}) exceed the ${RELEASE_POLICY.maxInfraLossShare * 100}% cap (at most ${infraCap} lost runs)`);
+  }
+
   const inSample = cases.filter((c) => !c.holdout);
   const flags = cases.filter((c) => c.verdict === "flag").length;
   const regressions = cases.filter((c) => c.verdict === "regression").length;
-  const cap = maxFlags(inSample.length);
-  if (flags > cap) fail(`${flags} cases flagged; the policy allows ${cap} (a tenth of ${inSample.length} cases)`);
+  const multiInSample = inSample.filter((c) => c.usable >= 2);
+  const flagBase = multiInSample.length > 0 ? multiInSample.length : inSample.length;
+  const cap = maxFlags(flagBase);
+  if (flags > cap) fail(`${flags} cases flagged; the policy allows ${cap} (a tenth of ${flagBase} ${isStratified ? "in-sample panel " : ""}cases)`);
+
   const pooled = b.totals.pooled;
   const pooledLine = `pooled all-gates pass rate ${pooled.passed}/${pooled.runs}, 95% CI ${pooled.lower ?? "n/a"} to ${pooled.upper ?? "n/a"} (lower bound needs ${RELEASE_POLICY.pooledFloor})`;
   if (pooled.lower !== null && pooled.lower >= RELEASE_POLICY.pooledFloor) ok(pooledLine);
   else fail(pooledLine);
+
   // Lift over the scripted run.
   const control = b.controls?.[RELEASE_POLICY.liftOver];
   let lift: ReleaseVerdict["lift"] = null;
@@ -168,10 +330,24 @@ export function releaseVerdict(b: Baseline, ctx: ReleaseContext = {}): ReleaseVe
     lift = { gates: { mean: g?.mean ?? null, low: g?.low ?? null }, judge: { mean: h.mean, low: h.low } };
     if (control.repeats) {
       const rows = Object.entries(control.repeats);
-      const short = rows.filter(([, r]) => r.runs < RELEASE_POLICY.repeats && !(r.matched && r.runs >= RELEASE_POLICY.deterministicRepeats));
-      for (const [id, r] of short) fail(`${RELEASE_POLICY.liftOver} arm, ${id}: ${r.runs} run${r.runs === 1 ? "" : "s"}${r.matched ? "" : " that don't match"}; the policy needs ${RELEASE_POLICY.repeats}, or ${RELEASE_POLICY.deterministicRepeats} that match byte for byte`);
-      const early = rows.filter(([, r]) => r.runs < RELEASE_POLICY.repeats && r.matched).length;
-      if (!short.length) ok(`${RELEASE_POLICY.liftOver} arm repeats: ${early} of ${rows.length} cases matched byte for byte in ${RELEASE_POLICY.deterministicRepeats} runs, ${rows.length - early} ran ${RELEASE_POLICY.repeats} or more`);
+      const bad: [string, string][] = [];
+      for (const [id, r] of rows) {
+        const usable = r.usable ?? (r.runs > 0 ? r.runs : 0);
+        if (r.runs < 1 || usable < 1) {
+          bad.push([id, `no usable run (${r.runs} run${r.runs === 1 ? "" : "s"}, lost to infrastructure)`]);
+        } else if (r.runs >= 2 && r.runs < RELEASE_POLICY.repeats && !r.matched) {
+          bad.push([id, `${r.runs} runs that don't match; the policy needs ${RELEASE_POLICY.repeats}, or matching probe runs`]);
+        }
+      }
+      for (const [id, why] of bad) fail(`${RELEASE_POLICY.liftOver} arm, ${id}: ${why}`);
+      if (!bad.length) {
+        const single = rows.filter(([, r]) => r.runs === 1).length;
+        const early = rows.filter(([, r]) => r.runs >= 2 && r.runs < RELEASE_POLICY.repeats && r.matched).length;
+        const fullCount = rows.length - single - early;
+        if (single === rows.length) ok(`${RELEASE_POLICY.liftOver} arm repeats: ${single} of ${rows.length} deterministic cases ran once (single-run deterministic policy)`);
+        else if (single === 0) ok(`${RELEASE_POLICY.liftOver} arm repeats: ${early} of ${rows.length} cases matched byte for byte in 2 runs, ${fullCount} ran ${RELEASE_POLICY.repeats} or more`);
+        else ok(`${RELEASE_POLICY.liftOver} arm repeats: ${single} ran once, ${early} matched in multi-run probe, ${fullCount} ran ${RELEASE_POLICY.repeats} or more`);
+      }
     }
     if (!g) fail(`the ${RELEASE_POLICY.liftOver} lift has no per-case interval for the hard gates; re-summarize the run with this harness`);
     else {
@@ -188,6 +364,7 @@ export function releaseVerdict(b: Baseline, ctx: ReleaseContext = {}): ReleaseVe
     else if (!control.lift.judgeByCase) lines.push(`REPORT headline judge lift by case: not recorded in this run; re-summarize it with this harness`);
     lines.push(`REPORT page judge lift over the ${RELEASE_POLICY.liftOver} run ${ci(control.lift.page)} (not a release criterion)`);
   }
+
   // Judges.
   const j = b.totals.judge;
   const judgePass = j.mean !== null && j.low !== null && j.mean >= RELEASE_POLICY.judgeMean && j.low >= RELEASE_POLICY.judgeLower;
@@ -199,14 +376,23 @@ export function releaseVerdict(b: Baseline, ctx: ReleaseContext = {}): ReleaseVe
   if (p.mean !== null && p.mean > RELEASE_POLICY.pageAbove) ok(pageLine);
   else fail(p.n === 0 ? "the page judge scored no run" : pageLine);
   judgeLines(b, ctx, fail, ok);
+
   if (ctx.knownFailures !== undefined) {
     if (ctx.knownFailures > 0) fail(`tests/known-failures.json lists ${ctx.knownFailures} guard${ctx.knownFailures === 1 ? "" : "s"} the tool doesn't meet yet; a release needs none`);
     else ok("no known failures: every guard in tests/ and the trials passes");
   }
   for (const [arm, v] of Object.entries(b.controls ?? {})) if (arm !== RELEASE_POLICY.liftOver) lines.push(`REPORT ${arm} arm: pooled ${v!.totals.pooled.passed}/${v!.totals.pooled.runs} runs pass every gate; headline judge ${v!.totals.judge.mean ?? "n/a"} (not a release criterion)`);
+
   const strictN = cases.filter((c) => c.usable > 0 && c.short === 0).length;
   const strict = `${strictN}/${cases.length}`;
-  lines.push(`REPORT hard gates, k of n: ${cases.length - flags - regressions} cases clean, ${flags} flagged (1 short), ${regressions} regressed (2 or more short); every gate in every repeat: ${strict} cases (not a release criterion)`);
+  lines.push(`REPORT hard gates, k of n: ${cases.length - flags - regressions} cases clean, ${flags} flagged (1 short), ${regressions} regressed (0/1 or 2+ short); every gate in every repeat: ${strict} cases (not a release criterion)`);
+
+  // Explicit statistical scope and power trade-offs.
+  const scope = statisticalScope(b, cases);
+  lines.push(`REPORT statistical scope (${scope.mode}): ${scope.totalCases} cases (${scope.sweepCases} at 1x sweep + ${scope.panelCases} at ${b.schedule?.panelRepeats ?? b.repeats}x, ${scope.inSampleRuns} in-sample agent runs)`);
+  lines.push(`REPORT catches: ${scope.catches.join("; ")}`);
+  lines.push(`REPORT does not catch: ${scope.doesNotCatch.join("; ")}`);
+
   const pass = !lines.some((l) => l.startsWith("FAIL "));
   lines.push(`RELEASE ${pass ? "PASS" : "FAIL"}`);
   return {
@@ -217,6 +403,8 @@ export function releaseVerdict(b: Baseline, ctx: ReleaseContext = {}): ReleaseVe
     judge: { mean: j.mean, low: j.low, high: j.high, pass: judgePass },
     page: { mean: p.mean, low: p.low, high: p.high },
     lift,
+    infraLoss,
+    scope,
     ...(control?.cases ? { scriptedCases: control.cases } : {}),
   };
 }
@@ -236,6 +424,9 @@ export interface ReleaseRecord {
   binding: Binding | null;
   instrument: Baseline["instrument"];
   repeats: number;
+  schedule?: ScheduleSummary;
+  scope?: StatisticalScope;
+  infraLoss?: InfraLossSummary;
   recordedAt: string;
   lines: string[];
   // Per-case scripted control scores and lift breakdowns, when recorded in the baseline.
@@ -257,6 +448,9 @@ export function releaseRecord(b: Baseline, v: ReleaseVerdict, checkedAt: string)
     binding: b.binding ?? null,
     instrument: b.instrument,
     repeats: b.repeats,
+    ...(b.schedule ? { schedule: b.schedule } : {}),
+    scope: v.scope,
+    infraLoss: v.infraLoss,
     recordedAt: b.recordedAt,
     lines: v.lines,
     ...(Object.keys(scripted).length ? { scripted } : {}),

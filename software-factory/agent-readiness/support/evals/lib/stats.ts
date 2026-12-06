@@ -89,3 +89,21 @@ export function kOfN(passed: number, runs: number, baseRate: number): "ok" | "fl
   const short = Math.round(baseRate * runs) - passed;
   return short >= 2 ? "regression" : short === 1 ? "flag" : "ok";
 }
+
+function choose(n: number, k: number): number {
+  if (k < 0 || k > n) return 0;
+  let res = 1;
+  for (let i = 1; i <= Math.min(k, n - k); i++) res = (res * (n - i + 1)) / i;
+  return res;
+}
+
+// Exact binomial probability P(X >= minFails) that a case with true per-run failure probability
+// `failRate` produces at least `minFails` failures in `repeats` independent runs.
+export function detectionProbability(failRate: number, repeats: number, minFails = 1): number {
+  if (repeats <= 0 || minFails > repeats) return 0;
+  if (minFails <= 0) return 1;
+  const p = Math.max(0, Math.min(1, failRate));
+  let prob = 0;
+  for (let k = minFails; k <= repeats; k++) prob += choose(repeats, k) * p ** k * (1 - p) ** (repeats - k);
+  return r3(Math.max(0, Math.min(1, prob)));
+}
