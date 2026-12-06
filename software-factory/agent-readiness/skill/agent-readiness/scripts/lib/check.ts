@@ -36,7 +36,7 @@ import { COMPOSE_FILES } from "./skill.ts";
 import { instructionItems, safetyScan } from "./static.ts";
 import { onTeardown, tempDir } from "./teardown.ts";
 import type { CommandKind, Component, ContractCommand, Profile, ScanBound } from "./types.ts";
-import { exists, fail, git, listFiles, ownSkillPath, readText, shellQuote, today } from "./util.ts";
+import { exists, fail, git, listFiles, ownSkillPath, readText, sanitizeTopic, shellQuote, today } from "./util.ts";
 import { applyWaivers, loadWaivers, WAIVER_FILE } from "./waivers.ts";
 
 export const CHECK_SCHEMA = "agent-readiness/check@1";
@@ -106,6 +106,7 @@ export interface CheckOptions {
   budgetSec?: number;
   layer?: CheckLayerSelection;
   json?: boolean;
+  topic?: string;
 }
 
 export interface CheckReport {
@@ -113,6 +114,10 @@ export interface CheckReport {
   sealed: false;
   level: null;
   notice: string;
+  topic?: string;
+  scope?: string;
+  scopePaths?: string[];
+  inheritedRoot?: boolean;
   repo: {
     name: string;
     path: string;
@@ -895,6 +900,7 @@ async function runSmokeChecks(
 export async function runCheck(opts: CheckOptions): Promise<CheckReport> {
   const startedAt = Date.now();
   const repo = resolve(opts.repo);
+  const topic = opts.topic !== undefined ? sanitizeTopic(opts.topic) : undefined;
   const budgetSec = opts.budgetSec ?? DEFAULT_CHECK_BUDGET_SEC;
   if (!(budgetSec > 0)) fail("--budget must be a positive number of seconds.");
   const layer: CheckLayerSelection = opts.layer ?? "all";
@@ -1421,6 +1427,7 @@ export async function runCheck(opts: CheckOptions): Promise<CheckReport> {
     sealed: false,
     level: null,
     notice: UNSEALED_NOTICE,
+    ...(topic ? { topic } : {}),
     repo: {
       name: basename(repo),
       path: repo,
@@ -1471,6 +1478,13 @@ function fmtSec(ms: number): string {
 export function formatCheckReport(r: CheckReport): string {
   const lines: string[] = [];
   lines.push(`readiness check (${r.notice})`);
+  const scopeList = r.scopePaths?.length ? r.scopePaths : r.scope ? [r.scope] : [];
+  if (r.topic || scopeList.length > 0) {
+    const meta: string[] = [];
+    if (r.topic) meta.push(`Topic: ${r.topic}`);
+    if (scopeList.length > 0) meta.push(`Scope: ${scopeList.join(", ")}${r.inheritedRoot ? " (inheriting root config/commands)" : ""}`);
+    lines.push(meta.join(" | "));
+  }
   lines.push(
     `Repo: ${r.repo.name}${r.repo.commit ? ` @ ${r.repo.commit}` : ""}${r.repo.dirty ? " (dirty)" : ""} | Base: ${r.diff.base ?? "none"} (${r.diff.changedFiles.length} changed ${r.diff.changedFiles.length === 1 ? "file" : "files"}) | Components: ${r.components.join(", ") || "none"} | Elapsed: ${fmtSec(r.elapsedMs)} / ${r.budgetSec}s`,
   );

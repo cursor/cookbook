@@ -27,13 +27,14 @@ function historyTimeoutMs(): number {
 
 // Counted up to the audited commit, so a commit made after `init` can't move the shares. Bots,
 // lockfile-only commits, generated files and the audit's own records don't count. Optional `scope`
-// limits git log to a subtree for fast scoped monorepo audits.
-export function changeCounts(repo: string, rubric: Rubric, commit = "HEAD", scope?: string | null): ChangeCounts {
+// (one or more subtree paths) limits git log to those subtrees for fast scoped monorepo audits.
+export function changeCounts(repo: string, rubric: Rubric, commit = "HEAD", scope?: string | readonly string[] | null): ChangeCounts {
   const since = windowStart(rubric.components.historyDays);
   const limit = historyTimeoutMs();
-  const normScope = scope ? normRelPath(scope) : null;
+  const rawScopes = !scope ? [] : typeof scope === "string" ? [scope] : [...scope];
+  const normScopes = [...new Set(rawScopes.map(normRelPath).filter((s) => s && s !== "."))];
   const logArgs = ["-c", "core.quotePath=false", "-c", "diff.relative=false", "log", "--no-show-signature", commit, "-z", `--since=${since}`, "--no-merges", "--name-status", "--no-renames", "--format=@@%an%x09%ae"];
-  if (normScope && normScope !== ".") logArgs.push("--", normScope);
+  if (normScopes.length > 0) logArgs.push("--", ...normScopes);
   const r = git(logArgs, repo, limit);
   const byFile = new Map<string, number>();
   const generated = new Map<string, number>();

@@ -22,7 +22,10 @@
         "sealStatus": { "type": "string" },
         "staleCopy": { "type": ["string", "null"] },
         "previous": { "type": ["string", "null"] },
-        "storedAt": { "type": "string" }
+        "storedAt": { "type": "string" },
+        "scopePath": { "type": "string", "minLength": 1 },
+        "scopePaths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 160 }
       }
     },
     "scenarios": {

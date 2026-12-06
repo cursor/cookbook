@@ -134,7 +134,19 @@
     },
     "commandConfig": { "type": "object", "required": ["digest", "entries", "rejected", "ignored"], "properties": { "digest": { "type": ["string", "null"] }, "entries": { "type": "array", "items": { "type": "object", "required": ["component", "kind", "cmd", "cwd", "reason", "by"] } }, "rejected": { "type": "array" }, "ignored": { "type": ["string", "null"] } } },
     "masked": { "type": "array", "items": { "type": "object", "required": ["type", "where"], "properties": { "type": { "type": "string" }, "where": { "type": "string" } } } },
-    "profile": { "type": ["object", "null"] },
+    "profile": {
+      "type": ["object", "null"],
+      "properties": {
+        "scope": {
+          "type": "object",
+          "properties": {
+            "scopePath": { "type": "string", "minLength": 1 },
+            "scopePaths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+            "topic": { "type": "string", "minLength": 1, "maxLength": 160 }
+          }
+        }
+      }
+    },
     "contract": {
       "type": "array",
       "items": {

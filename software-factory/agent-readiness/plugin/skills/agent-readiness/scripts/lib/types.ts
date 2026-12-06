@@ -134,6 +134,12 @@ export interface ScanScope {
   // patterns ran over, without lockfiles, binary files and the skill's own. Absent in older audits.
   secrets: { scanned: number; total: number; read?: number };
   assetHistory: { read: number; total: number };
+  // First/single normalized repo-relative scope path when scoped with --scope (backwards compatible).
+  scopePath?: string;
+  // All normalized, deduplicated, non-nested repo-relative scope paths when scoped with --scope.
+  scopePaths?: string[];
+  // Optional sanitized semantic topic/intent label (--topic / --intent).
+  topic?: string;
 }
 
 export interface ScanBound {
@@ -785,6 +791,12 @@ export interface ReportJson {
     // unsigned: an unkeyed digest that shows edits but not who sealed it. keyed: an HMAC only the
     // holder of SA_READINESS_SEAL_KEY can produce.
     integrity?: "unsigned" | "keyed";
+    // First/single normalized repo-relative scope path when the audit was scoped with --scope.
+    scopePath?: string;
+    // All normalized, deduplicated, non-nested scope paths when the audit was scoped with --scope.
+    scopePaths?: string[];
+    // Optional sanitized semantic topic/intent label (--topic / --intent).
+    topic?: string;
   };
   scale: { level: Level; name: string; plain: string; meaning: string; measuredBy: string }[];
   // What the audit took as given, shown on the first screen.

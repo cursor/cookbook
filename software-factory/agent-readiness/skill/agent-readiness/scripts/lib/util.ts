@@ -436,3 +436,19 @@ export function lastNumber(text: string, re: RegExp): number | null {
   const all = [...text.matchAll(new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g"))];
   return all.length ? Number(all[all.length - 1][1]) : null;
 }
+
+export const MAX_TOPIC_LENGTH = 160;
+
+// Sanitizes a user-supplied semantic topic/intent label: strips ANSI escape sequences and control
+// characters, collapses newlines and whitespace into single spaces, and bounds length cleanly.
+// Topic metadata is never interpolated into shell commands.
+export function sanitizeTopic(raw: string): string {
+  const cleaned = raw
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[\u0000-\u001F\u007F-\u009F]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) fail('--topic needs a non-empty label (for example `--topic "Notification updates"`).');
+  return cleaned.length > MAX_TOPIC_LENGTH ? cleaned.slice(0, MAX_TOPIC_LENGTH).trimEnd() : cleaned;
+}

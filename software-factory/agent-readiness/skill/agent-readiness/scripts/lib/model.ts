@@ -1151,6 +1151,13 @@ export function buildReport(raw: ModelInput): ReportJson {
   const engineeringGaps = !none && L >= 2 ? postLevel2GapsOf(input) : [];
   const safetyGuidance = safetyGuidanceOf(audit);
   const signals = signalsWithFlaky(audit.signals ?? [], raw.audit, flaky);
+  const scopePaths = audit.profile?.scope?.scopePaths?.length
+    ? audit.profile.scope.scopePaths
+    : audit.profile?.scope?.scopePath
+      ? [audit.profile.scope.scopePath]
+      : undefined;
+  const scopePath = audit.profile?.scope?.scopePath ?? scopePaths?.[0];
+  const topic = audit.profile?.scope?.topic;
   const report: ReportJson = {
     schema: "agent-readiness/report@1",
     repo: audit.repo.name,
@@ -1170,6 +1177,9 @@ export function buildReport(raw: ModelInput): ReportJson {
       previous: prevAudits.length ? prevAudits[prevAudits.length - 1].id : null,
       storedAt: input.storedAt,
       integrity: integrityOf(input.sealStatus),
+      ...(scopePath ? { scopePath } : {}),
+      ...(scopePaths?.length ? { scopePaths } : {}),
+      ...(topic ? { topic } : {}),
     },
     scale: rubric.scale,
     assumptions: assumptionsOf(input),
@@ -1286,6 +1296,8 @@ export function buildReport(raw: ModelInput): ReportJson {
       record: [
         { label: "Audit", value: audit.id },
         { label: "Commit", value: `${audit.repo.commit.slice(0, 7)}${audit.repo.dirtyTree ? " (uncommitted changes were not audited)" : " (clean tree)"}` },
+        ...(topic ? [{ label: "Topic", value: topic }] : []),
+        ...(scopePaths?.length ? [{ label: "Scope", value: scopePaths.join(", ") }] : []),
         { label: "Rubric", value: audit.rubric },
         { label: "Permission tier", value: audit.tier },
         { label: "Seal", value: input.sealStatus },

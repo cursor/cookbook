@@ -160,6 +160,8 @@ export interface LocalInfo {
   tree: string;
   createdAt: string;
   scope?: string;
+  scopes?: string[];
+  topic?: string;
 }
 
 export interface ResumeState {
@@ -167,6 +169,7 @@ export interface ResumeState {
   commit: string;
   rubric: string;
   scope: string | null;
+  scopes?: string[];
   mutants: boolean;
   heldOut: boolean;
   completedComponents: string[];
@@ -182,6 +185,8 @@ export interface InitOptions {
   inheritEnv: boolean;
   force: boolean;
   scope?: string;
+  scopes?: string[];
+  topic?: string;
 }
 
 // Sanitizes a temp-folder prefix so every temp dir created by the scripts stays cleanly named,
@@ -536,7 +541,13 @@ export function initAudit(opts: InitOptions): { audit: Audit; local: LocalInfo; 
     outcomes: null,
     narration: null,
   };
-  const local: LocalInfo = { tree, createdAt: audit.createdAt, ...(opts.scope ? { scope: opts.scope } : {}) };
+  const normalizedScopes = opts.scopes?.length ? opts.scopes : opts.scope ? [opts.scope] : [];
+  const local: LocalInfo = {
+    tree,
+    createdAt: audit.createdAt,
+    ...(normalizedScopes.length > 0 ? { scope: normalizedScopes[0], scopes: normalizedScopes } : {}),
+    ...(opts.topic ? { topic: opts.topic } : {}),
+  };
   writeRecordsIgnore(p);
   writeJson(join(p.work, id, "local.json"), local);
   saveDraft(p, audit);
@@ -574,16 +585,18 @@ export function recordCompletedComponent(
   p: Paths,
   audit: Audit,
   componentId: string,
-  opts: { scope?: string | null; mutants: boolean; heldOut: boolean; instructionsDone?: boolean },
+  opts: { scope?: string | null; scopes?: string[]; mutants: boolean; heldOut: boolean; instructionsDone?: boolean },
 ): ResumeState {
   const existing = loadResumeState(p, audit.id);
   const completed = new Set(existing?.commit === audit.repo.commit ? existing.completedComponents : []);
   if (componentId && componentId !== "*") completed.add(componentId);
+  const scopes = opts.scopes?.length ? opts.scopes : existing?.scopes;
   const state: ResumeState = {
     auditId: audit.id,
     commit: audit.repo.commit,
     rubric: audit.rubric,
-    scope: opts.scope ?? existing?.scope ?? null,
+    scope: opts.scope ?? scopes?.[0] ?? existing?.scope ?? null,
+    ...(scopes?.length ? { scopes } : {}),
     mutants: opts.mutants,
     heldOut: opts.heldOut,
     completedComponents: [...completed].sort(),

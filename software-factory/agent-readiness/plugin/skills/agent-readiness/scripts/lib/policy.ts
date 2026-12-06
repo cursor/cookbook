@@ -747,54 +747,68 @@ export function loadDeclaredComponentsFromHead(repo: string, ref = "HEAD"): Load
   );
 }
 
-// Loads repo-root policy and optionally layers a subtree `<scopePath>/.agent-readiness/policy.json`
-// on top so scoped monorepo features inherit parent root defaults while allowing local overrides.
+// Loads repo-root policy and optionally layers one or more subtree `<scopePath>/.agent-readiness/policy.json`
+// files on top so scoped monorepo features inherit parent root defaults while allowing local overrides.
 export function loadScopedPolicy(
   tree: string,
-  scopePath: string | null,
+  scopePath: string | readonly string[] | null,
   profile?: Profile,
   workingCopy: { policy?: string | null; config?: string | null } = {},
 ): LoadedPolicy | null {
-  const rootPolicy = loadPolicy(tree, profile, workingCopy);
-  if (!scopePath || scopePath === ".") return rootPolicy;
-  const subPolicyPath = join(tree, scopePath, POLICY_FILE);
-  if (!exists(subPolicyPath)) return rootPolicy;
-  const subLoaded = parsePolicyText(readText(subPolicyPath), profile);
-  if (!rootPolicy) return subLoaded;
-  if (!subLoaded.policy) {
-    rootPolicy.rejected.push(...subLoaded.rejected);
-    rootPolicy.ignored = joinNotices(rootPolicy.ignored, subLoaded.ignored);
-    return rootPolicy;
+  let merged = loadPolicy(tree, profile, workingCopy);
+  const rawScopes = !scopePath ? [] : typeof scopePath === "string" ? [scopePath] : [...scopePath];
+  const scopes: string[] = [];
+  for (const s of rawScopes) {
+    const clean = normalizeDeclaredRelPath(s);
+    if (clean !== "." && !scopes.includes(clean)) scopes.push(clean);
   }
-  const mergedDoc: PolicyDocument = structuredClone(rootPolicy.policy ?? { schema: POLICY_SCHEMA });
-  if (subLoaded.policy.owner) mergedDoc.owner = subLoaded.policy.owner;
-  if (subLoaded.policy.outcomes) mergedDoc.outcomes = { ...mergedDoc.outcomes, ...subLoaded.policy.outcomes };
-  if (subLoaded.policy.sandboxSkipTags?.length) {
-    mergedDoc.sandboxSkipTags = [...new Set([...(mergedDoc.sandboxSkipTags ?? []), ...subLoaded.policy.sandboxSkipTags])];
-  }
-  if (subLoaded.policy.maxSkippedOffline !== undefined) mergedDoc.maxSkippedOffline = subLoaded.policy.maxSkippedOffline;
-  if (subLoaded.policy.components) {
-    mergedDoc.components = { ...(mergedDoc.components ?? {}) };
-    for (const [id, comp] of Object.entries(subLoaded.policy.components)) {
-      mergedDoc.components[id] = { ...(mergedDoc.components[id] ?? {}), ...comp };
+  if (scopes.length === 0) return merged;
+
+  for (const sp of scopes) {
+    const subPolicyPath = join(tree, sp, POLICY_FILE);
+    if (!exists(subPolicyPath)) continue;
+    const subLoaded = parsePolicyText(readText(subPolicyPath), profile);
+    const rebasedSub = subLoaded.commands.map((c) => {
+      const cwd = c.cwd === "." ? sp : c.cwd.startsWith(`${sp}/`) || c.cwd === sp ? c.cwd : `${sp}/${c.cwd}`;
+      return { ...c, cwd, sourceFile: `${sp}/${c.sourceFile}` };
+    });
+    if (!merged) {
+      merged = { ...subLoaded, commands: rebasedSub };
+      continue;
     }
+    if (!subLoaded.policy) {
+      merged.rejected.push(...subLoaded.rejected);
+      merged.ignored = joinNotices(merged.ignored, subLoaded.ignored);
+      continue;
+    }
+    const mergedDoc: PolicyDocument = structuredClone(merged.policy ?? { schema: POLICY_SCHEMA });
+    if (subLoaded.policy.owner) mergedDoc.owner = subLoaded.policy.owner;
+    if (subLoaded.policy.outcomes) mergedDoc.outcomes = { ...mergedDoc.outcomes, ...subLoaded.policy.outcomes };
+    if (subLoaded.policy.sandboxSkipTags?.length) {
+      mergedDoc.sandboxSkipTags = [...new Set([...(mergedDoc.sandboxSkipTags ?? []), ...subLoaded.policy.sandboxSkipTags])];
+    }
+    if (subLoaded.policy.maxSkippedOffline !== undefined) mergedDoc.maxSkippedOffline = subLoaded.policy.maxSkippedOffline;
+    if (subLoaded.policy.components) {
+      mergedDoc.components = { ...(mergedDoc.components ?? {}) };
+      for (const [id, comp] of Object.entries(subLoaded.policy.components)) {
+        mergedDoc.components[id] = { ...(mergedDoc.components[id] ?? {}), ...comp };
+      }
+    }
+    // Subtree commands override root commands of the same component+kind, rebasing relative cwd into scopePath.
+    const overridden = new Set(rebasedSub.map((c) => `${c.component}\u0000${c.kind}`));
+    const mergedCommands = [
+      ...merged.commands.filter((c) => !overridden.has(`${c.component}\u0000${c.kind}`)),
+      ...rebasedSub,
+    ];
+    merged = {
+      source: POLICY_FILE,
+      digest: sha256(`${merged.digest ?? ""}:${subLoaded.digest ?? ""}`),
+      policy: mergedDoc,
+      commands: mergedCommands,
+      rejected: [...merged.rejected, ...subLoaded.rejected],
+      ignored: joinNotices(merged.ignored, subLoaded.ignored),
+    };
   }
-  // Subtree commands override root commands of the same component+kind, rebasing relative cwd into scopePath.
-  const rebasedSub = subLoaded.commands.map((c) => {
-    const cwd = c.cwd === "." ? scopePath : c.cwd.startsWith(`${scopePath}/`) || c.cwd === scopePath ? c.cwd : `${scopePath}/${c.cwd}`;
-    return { ...c, cwd, sourceFile: `${scopePath}/${c.sourceFile}` };
-  });
-  const overridden = new Set(rebasedSub.map((c) => `${c.component}\u0000${c.kind}`));
-  const mergedCommands = [
-    ...rootPolicy.commands.filter((c) => !overridden.has(`${c.component}\u0000${c.kind}`)),
-    ...rebasedSub,
-  ];
-  return {
-    source: POLICY_FILE,
-    digest: sha256(`${rootPolicy.digest ?? ""}:${subLoaded.digest ?? ""}`),
-    policy: mergedDoc,
-    commands: mergedCommands,
-    rejected: [...rootPolicy.rejected, ...subLoaded.rejected],
-    ignored: joinNotices(rootPolicy.ignored, subLoaded.ignored),
-  };
+
+  return merged;
 }

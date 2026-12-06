@@ -21,7 +21,7 @@ import { ALLOW_HOST_ENV, HOST_NOT_ALLOWED, assertPlatformSupported, evidenceFrom
 import { renderRoadmapRisk } from "./lib/roadmap.ts";
 import { latestRubricVersion, loadRubric } from "./lib/rubric.ts";
 import { COMPONENTS_FILE, POLICY_FILE, loadDeclaredComponents, loadScopedPolicy } from "./lib/policy.ts";
-import { SCAN_BOUND_MINUTES, applyDeclaredComponents, buildScopedProfile, capCutFolders, cleanTempComponentNames, continueSecretScanPastCap, excludeSubmodulesFromProfile, inheritRootContract, normalizeScopePath, runScopedCheck, sampledScope, scopeInstructions, scopeSafetyFindings } from "./lib/scope.ts";
+import { SCAN_BOUND_MINUTES, applyDeclaredComponents, buildScopedProfile, capCutFolders, cleanTempComponentNames, continueSecretScanPastCap, excludeSubmodulesFromProfile, formatScopeList, inheritRootContract, normalizeScopePaths, runScopedCheck, sampledScope, sanitizeTopic, scanScopedSafety, scopeInstructions, scopeSafetyFindings } from "./lib/scope.ts";
 import { validateAgainst } from "./lib/schema.ts";
 import { componentStates, gatingInstruction, heldForReview, secretScanShort } from "./lib/score.ts";
 import type { Rubric } from "./lib/rubric.ts";
@@ -44,7 +44,7 @@ import { assertDraft, commitReader, compareUpstreamRelease, currentDraftId, init
 import { REGISTRY_FILES_ENV, disposableAnswer, formatRegistryFilesEnv, parseRegistryFileSpec, registryFileMounts } from "./lib/proofenv.ts";
 
 const BOOLEAN = new Set(["images", "force", "remediate", "inherit-env", "allow-host", "no-mutants", "held-out", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "smoke", "all", "seal", "no-seal", "resume", "help"]);
-const MULTI_VALUE = new Set(["registry-file"]);
+const MULTI_VALUE = new Set(["registry-file", "scope"]);
 
 const MIN_NODE: [number, number] = [22, 14];
 
@@ -121,6 +121,11 @@ function opt(a: Args, key: string): string | undefined {
   return typeof v === "string" ? v : undefined;
 }
 
+function rawTopicArg(a: Args): string | undefined {
+  const t = opt(a, "topic");
+  return t !== undefined ? t : opt(a, "intent");
+}
+
 function csv(v: string | undefined): string[] {
   return v ? v.split(",").map((s) => s.trim()).filter(Boolean) : [];
 }
@@ -174,11 +179,22 @@ function cmdInit(a: Args): void {
   if (!TIERS.includes(tier)) fail(`--tier must be one of ${TIERS.join(", ")}`);
   const registryEnv = parseRegistryEnv(opt(a, "registry-env"));
   const rawScope = opt(a, "scope");
-  const scope = rawScope ? normalizeScopePath(repo, rawScope) : undefined;
-  const { audit, local, abandoned } = initAudit({ repo, scenarios, tier, registryEnv, inheritEnv: Boolean(a.flags["inherit-env"]), force: Boolean(a.flags.force), ...(scope && scope !== "." ? { scope } : {}) });
+  const activeScopes = rawScope !== undefined ? normalizeScopePaths(repo, rawScope).filter((s) => s !== ".") : [];
+  const rawTopic = rawTopicArg(a);
+  const topic = rawTopic !== undefined ? sanitizeTopic(rawTopic) : undefined;
+  const { audit, local, abandoned } = initAudit({
+    repo,
+    scenarios,
+    tier,
+    registryEnv,
+    inheritEnv: Boolean(a.flags["inherit-env"]),
+    force: Boolean(a.flags.force),
+    ...(activeScopes.length > 0 ? { scope: activeScopes[0], scopes: activeScopes } : {}),
+    ...(topic ? { topic } : {}),
+  });
   if (abandoned) log(`Abandoned ${abandoned}: its draft and audit tree are removed.`);
   for (const gone of reapOrphans(process.env.SA_READINESS_RUNTIME || "auto")) log(`Removed ${gone}, left by an audit that was stopped before it could clean up.`);
-  log(`Opened ${audit.id} (${tier}) at ${audit.repo.commit.slice(0, 7)}${scope && scope !== "." ? ` scoped to ${scope}` : ""}${scenarios.length ? `, with the ${scenarios.map((s) => s.id).join(" and ")} ${scenarios.length > 1 ? "scenarios" : "scenario"} for every component` : ""}${audit.repo.dirtyTree ? "; uncommitted changes are not audited" : ""}.`);
+  log(`Opened ${audit.id} (${tier}) at ${audit.repo.commit.slice(0, 7)}${activeScopes.length > 0 ? ` scoped to ${formatScopeList(activeScopes)}` : ""}${topic ? ` [topic: ${topic}]` : ""}${scenarios.length ? `, with the ${scenarios.map((s) => s.id).join(" and ")} ${scenarios.length > 1 ? "scenarios" : "scenario"} for every component` : ""}${audit.repo.dirtyTree ? "; uncommitted changes are not audited" : ""}.`);
   log(`Audit tree: ${local.tree}`);
   if (audit.repo.shallow) log("This clone is shallow, so change shares and the active-component rule come only from the commits it has. Run `git fetch --unshallow` (or `--shallow-since`) before the audit for shares over the full window.");
   if (audit.repo.submodulesMissing?.length) log(`Submodules not checked out on this machine, so the audit tree lacks them: ${audit.repo.submodulesMissing.join(", ")}. Run \`git submodule update --init --recursive\` first if the build or tests need them.`);
@@ -196,10 +212,33 @@ function cmdScan(a: Args): void {
   const maxFiles = resolveMaxFiles(rawMaxFiles !== undefined ? Number(rawMaxFiles) : undefined);
   const bound: ScanBound = { until: Date.now() + boundMinutes * 60000, scope: { boundMinutes, files: 0, fileCap: null, secrets: { scanned: 0, total: 0 }, assetHistory: { read: 0, total: 0 } } };
   refreshTree(repo, audit.repo.commit, local.tree);
-  const rawScope = opt(a, "scope") ?? local.scope;
-  const scopePath = rawScope ? normalizeScopePath(repo, rawScope, local.tree) : null;
-  const activeScope = scopePath && scopePath !== "." ? scopePath : null;
-  if (activeScope && local.scope !== activeScope) saveLocal(p, audit.id, { ...local, scope: activeScope });
+  const cliScope = opt(a, "scope");
+  const savedScopes = local.scopes?.length ? local.scopes : local.scope ? [local.scope] : [];
+  const activeScopes =
+    cliScope !== undefined
+      ? normalizeScopePaths(repo, cliScope, local.tree).filter((s) => s !== ".")
+      : savedScopes.length > 0
+        ? normalizeScopePaths(repo, savedScopes, local.tree).filter((s) => s !== ".")
+        : [];
+  const cliTopic = rawTopicArg(a);
+  const activeTopic = cliTopic !== undefined ? sanitizeTopic(cliTopic) : local.topic;
+  const scopesChanged =
+    activeScopes.length !== savedScopes.length ||
+    activeScopes.some((s, i) => s !== savedScopes[i]) ||
+    (activeScopes[0] ?? undefined) !== local.scope;
+  const topicChanged = activeTopic !== local.topic;
+  if (scopesChanged || topicChanged) {
+    const nextLocal = { ...local };
+    if (activeScopes.length > 0) {
+      nextLocal.scope = activeScopes[0];
+      nextLocal.scopes = activeScopes;
+    } else {
+      delete nextLocal.scope;
+      delete nextLocal.scopes;
+    }
+    if (activeTopic) nextLocal.topic = activeTopic;
+    saveLocal(p, audit.id, nextLocal);
+  }
 
   const submodules = listSubmodulePaths(repo, audit.repo.commit);
   const workingPolicyPath = join(repo, POLICY_FILE);
@@ -214,15 +253,16 @@ function cmdScan(a: Args): void {
   if (declaredLoaded?.ignored) log(`Component config: ${declaredLoaded.ignored}.`);
   for (const r of declaredLoaded?.rejected ?? []) log(`Component config ${r.at} refused: ${r.reason}`);
 
-  const scanTel = scanTreeFiles(local.tree, { maxFiles, scope: activeScope, submodules, outputDirs: true });
+  const scanTel = scanTreeFiles(local.tree, { maxFiles, scopes: activeScopes.length > 0 ? activeScopes : null, submodules, outputDirs: true });
   let profile;
-  if (activeScope) {
-    profile = buildScopedProfile(repo, local.tree, activeScope, rubric, {
+  if (activeScopes.length > 0) {
+    profile = buildScopedProfile(repo, local.tree, activeScopes, rubric, {
       commit: audit.repo.commit,
       maxFiles,
       declared,
       submodules,
       scanTelemetry: scanTel,
+      ...(activeTopic ? { topic: activeTopic } : {}),
     }).profile;
   } else {
     profile = buildProfile(repo, local.tree, rubric, audit.repo.commit, maxFiles);
@@ -234,24 +274,25 @@ function cmdScan(a: Args): void {
     }
   }
   profile.toolchain = applyUniversalToolchainPins(local.tree, profile);
+  if (activeScopes.length > 0) {
+    bound.scope.scopePath = activeScopes[0];
+    bound.scope.scopePaths = activeScopes;
+  }
+  if (activeTopic) {
+    bound.scope.topic = activeTopic;
+  }
   profile.scope = bound.scope;
   if (profile.sharesUnread) log(`Change shares couldn't be read (${profile.sharesUnread}), so every component's share reads 0% and the coverage line says so.`);
   audit.profile = profile;
 
-  if (activeScope) {
-    const rawSafety = safetyScan(
-      join(local.tree, activeScope),
-      {
-        ...profile,
-        manifests: profile.manifests.filter((m) => m === activeScope || m.startsWith(`${activeScope}/`)).map((m) => (m === activeScope ? "." : m.slice(activeScope.length + 1))),
-      },
+  if (activeScopes.length > 0) {
+    audit.safety = scanScopedSafety(
+      local.tree,
+      profile,
+      activeScopes,
       bound,
       rubric.safety?.blockingSecretClasses,
       rubric.safety?.reviewSecretClasses,
-    );
-    audit.safety = scopeSafetyFindings(
-      rawSafety.map((s) => ({ ...s, file: s.file === "." ? activeScope : `${activeScope}/${s.file}` })),
-      activeScope,
       submodules,
     );
   } else {
@@ -266,7 +307,7 @@ function cmdScan(a: Args): void {
   bound.scope.fileCap = scanTel.fileCap;
 
   const rawInstructions = instructionItems(local.tree, profile, maxFiles);
-  audit.instructions = activeScope || submodules.length > 0 ? scopeInstructions(rawInstructions, profile, activeScope, submodules) : rawInstructions;
+  audit.instructions = activeScopes.length > 0 || submodules.length > 0 ? scopeInstructions(rawInstructions, profile, activeScopes.length > 0 ? activeScopes : null, submodules) : rawInstructions;
   for (const item of audit.instructions.filter((i) => i.staticResult === "fail")) {
     const ev = addEvidence(audit, { checkId: "context.instructions_verified", condition: "instructions", strength: "static", where: "static", result: "fail", summary: `${item.source}:${item.line} \`${item.text}\`: ${item.staticReason}` });
     item.evidenceId = ev.id;
@@ -284,7 +325,7 @@ function cmdScan(a: Args): void {
   addEvidence(audit, { checkId: "safety.execution_boundary", condition: "safety", strength: "static", where: "static", result: blocking.length ? "fail" : unread ? "not_run" : "pass", summary: blocking.length ? blocking.map((b) => `${b.file}${b.line ? ":" + b.line : ""} ${b.detail}`).join("; ") : cutShort ? `no blocking findings in the files read; ${cutShort}` : unread ? `no blocking findings: ${unread}` : `no blocking findings; ${audit.safety.length} ${audit.safety.length === 1 ? "item" : "items"} listed for review`, ...(cutShort ? { blocked: cutShort } : {}) });
   if (profile.components.some((c) => c.assessed)) addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "toolchain", component: "*", strength: "static", where: "static", result: profile.toolchain.pinned ? "pass" : "fail", summary: profile.toolchain.pinned ? `toolchain pinned in ${profile.toolchain.files.join(", ")}` : `missing ${profile.toolchain.missing.join(" and ")}` });
   audit.assets = inventory(repo, local.tree, audit.instructions, bound);
-  if (activeScope || scanTel.capped || scanTel.submodulesSkipped.length > 0) {
+  if (activeScopes.length > 0 || scanTel.capped || scanTel.submodulesSkipped.length > 0) {
     log(`Scan telemetry: ${formatScanTelemetry(scanTel)}.`);
   }
   const sampled = sampledScope(audit);
@@ -296,10 +337,10 @@ function cmdScan(a: Args): void {
   const assessedIds = new Set(profile.components.filter((c) => c.assessed).map((c) => c.id));
   const agentCmds = audit.contract.filter((c) => c.source !== "readiness" && !c.source.includes("scripts.") && !c.source.startsWith(".cursor/environment.json") && !isConfigCommand(c));
   for (const c of agentCmds.filter((x) => x.component !== "*" && !assessedIds.has(x.component))) log(`Dropped ${c.id} (${c.command}): ${c.component} isn't an assessed component after this scan.`);
-  const scopedPolicy = loadScopedPolicy(local.tree, activeScope, profile, { policy: workingPolicy, config: workingConfig });
+  const scopedPolicy = loadScopedPolicy(local.tree, activeScopes.length > 0 ? activeScopes : null, profile, { policy: workingPolicy, config: workingConfig });
   let discovered = discoverContract(profile, local.tree, rubric, audit.safety);
-  if (activeScope) {
-    discovered = inheritRootContract(discovered, profile, local.tree, rubric, { scopePath: activeScope, declared, policy: scopedPolicy, safety: audit.safety });
+  if (activeScopes.length > 0) {
+    discovered = inheritRootContract(discovered, profile, local.tree, rubric, { scopePath: activeScopes[0], scopePaths: activeScopes, declared, policy: scopedPolicy, safety: audit.safety });
   }
   audit.contract = [...discovered, ...agentCmds.filter((x) => x.component === "*" || assessedIds.has(x.component))];
   const config = loadCommandConfig(local.tree, profile, workingConfig, workingPolicy);
@@ -317,7 +358,7 @@ function cmdScan(a: Args): void {
   }
   audit.signals = staticSignals(local.tree, profile, audit.contract);
   saveDraft(p, audit);
-  log(`Scanned ${audit.repo.name}${activeScope ? ` (scope: ${activeScope})` : ""}: ${profile.repoType}, package manager ${profile.packageManager ?? "none"}.`);
+  log(`Scanned ${audit.repo.name}${activeScopes.length > 0 ? ` (scope: ${formatScopeList(activeScopes)})` : ""}${activeTopic ? ` [topic: ${activeTopic}]` : ""}: ${profile.repoType}, package manager ${profile.packageManager ?? "none"}.`);
   for (const c of profile.components) log(`  ${c.id.padEnd(14)} ${String(Math.round(c.changeShare * 100)).padStart(3)}% of changes  ${c.assessed ? "assessed" : `not assessed: ${c.notAssessedReason}`}`);
   const agentWork = agentHistory(repo);
   if (agentWork && audit.tier !== "external-systems") log(`Agent work in the history (${agentWork}). Offer --tier external-systems so the report can measure agent PRs against other PRs; it reads pull requests through gh.`);
@@ -469,7 +510,7 @@ async function cmdReplay(a: Args): Promise<void> {
       resumeState,
       onCheckpoint: (compId, instructionsDone) => {
         saveDraft(p, audit);
-        recordCompletedComponent(p, audit, compId, { scope: local.scope ?? null, mutants, heldOut, instructionsDone });
+        recordCompletedComponent(p, audit, compId, { scope: local.scope ?? null, ...(local.scopes?.length ? { scopes: local.scopes } : {}), mutants, heldOut, instructionsDone });
       },
       log,
     });
@@ -532,7 +573,25 @@ async function cmdRerun(a: Args): Promise<void> {
   const scenarios = opt(a, "scenario") ? scenarioIds(a).map((id) => ({ id, components: ["*"] })) : prior.scenarios;
   const registryEnv = [...new Set([...prior.environment.registryEnv, ...extraEnv])];
   const inheritEnv = Boolean(a.flags["inherit-env"]) || prior.environment.inheritEnv;
-  const { audit } = initAudit({ repo, scenarios, tier, registryEnv, inheritEnv, force: true });
+  const priorScopes = prior.profile?.scope?.scopePaths?.length
+    ? prior.profile.scope.scopePaths
+    : prior.profile?.scope?.scopePath
+      ? [prior.profile.scope.scopePath]
+      : [];
+  const rawScope = opt(a, "scope");
+  const rerunScopes = rawScope !== undefined ? normalizeScopePaths(repo, rawScope).filter((s) => s !== ".") : priorScopes;
+  const rawTopic = rawTopicArg(a);
+  const rerunTopic = rawTopic !== undefined ? sanitizeTopic(rawTopic) : prior.profile?.scope?.topic;
+  const { audit } = initAudit({
+    repo,
+    scenarios,
+    tier,
+    registryEnv,
+    inheritEnv,
+    force: true,
+    ...(rerunScopes.length > 0 ? { scope: rerunScopes[0], scopes: rerunScopes } : {}),
+    ...(rerunTopic ? { topic: rerunTopic } : {}),
+  });
   log(`Rerunning from sealed audit ${prior.id} as ${audit.id} (${tier})${registryEnv.length ? ` with --registry-env ${registryEnv.join(",")}` : ""}.`);
   cmdScan(a);
   await cmdReplay(a);
@@ -1011,7 +1070,9 @@ async function cmdCheck(a: Args): Promise<void> {
     fail(`--budget takes a positive number of seconds (default: ${DEFAULT_CHECK_BUDGET_SEC}). Run \`readiness check --help\` for options.`);
   }
   const rawScope = opt(a, "scope");
-  if (rawScope) {
+  const rawTopic = rawTopicArg(a);
+  const topic = rawTopic !== undefined ? sanitizeTopic(rawTopic) : undefined;
+  if (rawScope !== undefined) {
     const rawMaxFiles = opt(a, "max-files");
     const report = await runScopedCheck({
       repo,
@@ -1022,9 +1083,10 @@ async function cmdCheck(a: Args): Promise<void> {
       budgetSec,
       layer: rawLayer as CheckLayerSelection,
       ...(rawMaxFiles !== undefined ? { maxFiles: Number(rawMaxFiles) } : {}),
+      ...(topic ? { topic } : {}),
     });
     if (a.flags.json) log(JSON.stringify(report, null, 2));
-    else log(`Scope: ${report.scope}${report.inheritedRoot ? " (inheriting root config/commands)" : ""}\n${formatCheckReport(report)}`);
+    else log(formatCheckReport(report));
     if (!report.ok) process.exitCode = 1;
     return;
   }
@@ -1036,6 +1098,7 @@ async function cmdCheck(a: Args): Promise<void> {
     budgetSec,
     layer: rawLayer as CheckLayerSelection,
     json: Boolean(a.flags.json),
+    ...(topic ? { topic } : {}),
   });
   if (a.flags.json) log(JSON.stringify(report, null, 2));
   else log(formatCheckReport(report));
@@ -1079,7 +1142,8 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
     usage: "readiness check [options]",
     options: [
       "--base <ref>          Base git ref for diff-scoped tests and untested-line spans (default: auto-detected merge-base)",
-      "--scope <path>        Limit check to one monorepo feature/subtree, inheriting root config and commands",
+      "--scope <path>        Limit check to one or more monorepo subtrees (repeatable or comma-separated), inheriting root config/commands",
+      "--topic <label>       Optional semantic area or change goal label shown in output (alias: --intent)",
       "--component <id>      Limit check to one assessed component",
       "--smoke               Run read-only live smoke & contract checks against already-running local services",
       `--budget <seconds>    Overall time budget in seconds (default: ${DEFAULT_CHECK_BUDGET_SEC})`,
@@ -1093,7 +1157,7 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
     ],
     examples: [
       "readiness check",
-      "readiness check --scope apps/web --base main",
+      'readiness check --scope services/billing --scope libs/db --topic "Notification updates" --base main',
       "readiness check --layer 0 --json",
     ],
   },
@@ -1103,7 +1167,8 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
     usage: "readiness init [options]",
     options: [
       "--tier <read-only|local-exec|external-systems>   Permission tier (default: local-exec)",
-      "--scope <path>                                   Scope the audit to one monorepo feature/subtree",
+      "--scope <path>                                   Scope the audit to one or more monorepo subtrees (repeatable or comma-separated)",
+      "--topic <label>                                  Optional semantic area or change goal label persisted in the report (alias: --intent)",
       "--scenario <ids>                                 Optional comma-separated breakdowns: first_pr, bug_fixes, features, repo_wide",
       "--registry-env <VARS>                            Comma-separated env variable names forwarded to installs (names recorded, values never)",
       "--inherit-env                                    Pass this shell's env to host-mode runs, excluding account credentials",
@@ -1112,7 +1177,7 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
     ],
     examples: [
       "readiness init --tier local-exec",
-      "readiness init --tier local-exec --scope apps/web",
+      'readiness init --tier local-exec --scope services/billing --scope libs/db --topic "Notification updates"',
       "readiness init --tier local-exec --registry-env NPM_TOKEN --force",
     ],
   },
@@ -1121,7 +1186,8 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
     summary: "Profile components, agent assets, static checks, safety findings and the verification contract.",
     usage: "readiness scan [options]",
     options: [
-      "--scope <path>            Scope discovery, checks and findings to one monorepo feature/subtree",
+      "--scope <path>            Scope discovery, checks and findings to one or more monorepo subtrees (repeatable or comma-separated)",
+      "--topic <label>           Optional semantic area or change goal label (persisted from init if set; alias: --intent)",
       `--max-files <N>           Maximum files listed before capping with explicit telemetry (default: ${DEFAULT_MAX_FILES.toLocaleString("en-US")})`,
       "--strict                  Exit 1 on gating wrong instructions, blocking safety findings or values held for review",
       `--budget-scan <minutes>   Time bound for secret scan and asset history (default: ${SCAN_BOUND_MINUTES})`,
@@ -1129,7 +1195,7 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
     ],
     examples: [
       "readiness scan",
-      "readiness scan --scope apps/web",
+      "readiness scan --scope services/billing --scope libs/db",
       "readiness scan --budget-scan 10",
     ],
   },
@@ -1328,7 +1394,8 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
     usage: "readiness audit [options]",
     options: [
       "--tier <read-only|local-exec|external-systems>   Permission tier (default: local-exec)",
-      "--scope <path>                                   Scope the audit to one monorepo feature/subtree",
+      "--scope <path>                                   Scope the audit to one or more monorepo subtrees (repeatable or comma-separated)",
+      "--topic <label>                                  Optional semantic area or change goal label persisted in the report (alias: --intent)",
       "--max-files <N>                                  Maximum files listed before capping with explicit telemetry",
       "--scenario <ids>                                 Optional comma-separated scenario breakdowns",
       "--registry-env <VARS>                            Env variable names forwarded to installs",
@@ -1352,7 +1419,7 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
     ],
     examples: [
       "readiness audit --tier local-exec",
-      "readiness audit --tier local-exec --scope apps/web",
+      'readiness audit --tier local-exec --scope services/billing --scope libs/db --topic "Notification updates"',
       "readiness audit --tier external-systems --no-mutants --force",
     ],
   },

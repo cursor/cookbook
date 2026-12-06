@@ -13,6 +13,7 @@ const OUTPUT_DIRS = new Set(["dist", "build"]);
 export interface ScanTreeOptions {
   maxFiles?: number;
   scope?: string | null;
+  scopes?: readonly string[] | null;
   outputDirs?: boolean;
   includeHidden?: boolean;
   submodules?: readonly string[];
@@ -32,6 +33,7 @@ export interface ScanTreeResult {
   cut: string[];
   submodulesSkipped: string[];
   scope: string | null;
+  scopes?: string[];
   durationMs: number;
 }
 
@@ -53,6 +55,17 @@ export function resolveMaxFiles(explicit?: number): number {
 function normSubPath(p: string): string {
   const cleaned = p.trim().replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
   return cleaned === "" ? "." : cleaned;
+}
+
+function resolveScanScopes(opts: Pick<ScanTreeOptions, "scope" | "scopes">): string[] {
+  const raw = opts.scopes?.length ? [...opts.scopes] : opts.scope ? [opts.scope] : [];
+  const unique: string[] = [];
+  for (const r of raw) {
+    const norm = normSubPath(r);
+    if (norm === ".") return [];
+    if (!unique.includes(norm)) unique.push(norm);
+  }
+  return unique.filter((p) => !unique.some((other) => other !== p && p.startsWith(`${other}/`)));
 }
 
 function compareSegments(a: string, b: string): number {
@@ -81,13 +94,12 @@ export function* streamTreeFiles(
   opts: ScanTreeOptions = {},
   state?: { cut: Set<string>; submodulesSkipped: Set<string> },
 ): Generator<string> {
-  const scope = opts.scope ? normSubPath(opts.scope) : null;
-  const startRel = scope && scope !== "." ? scope : "";
+  const activeScopes = resolveScanScopes(opts);
   const submoduleSet = new Set((opts.submodules ?? []).map(normSubPath).filter((s) => s !== "."));
   const excludeNestedGit = opts.excludeNestedGit ?? true;
   const includeHidden = opts.includeHidden ?? true;
   const outputDirs = opts.outputDirs ?? true;
-  const queue: string[] = [startRel];
+  const queue: string[] = activeScopes.length > 0 ? [...activeScopes] : [""];
 
   for (let q = 0; q < queue.length; q++) {
     const rel = queue[q];
@@ -123,11 +135,13 @@ export function* streamTreeFiles(
   }
 }
 
-function topFolderForCut(rel: string, scope: string | null): string {
-  if (scope && scope !== "." && rel.startsWith(`${scope}/`)) {
-    const inside = rel.slice(scope.length + 1);
-    const slash = inside.indexOf("/");
-    return slash >= 0 ? `${scope}/${inside.slice(0, slash)}` : scope;
+function topFolderForCut(rel: string, scopes: readonly string[]): string {
+  for (const scope of scopes) {
+    if (rel.startsWith(`${scope}/`)) {
+      const inside = rel.slice(scope.length + 1);
+      const slash = inside.indexOf("/");
+      return slash >= 0 ? `${scope}/${inside.slice(0, slash)}` : scope;
+    }
   }
   const slash = rel.indexOf("/");
   return slash >= 0 ? rel.slice(0, slash) : rel;
@@ -139,7 +153,7 @@ function topFolderForCut(rel: string, scope: string | null): string {
 export function scanTreeFiles(root: string, opts: ScanTreeOptions = {}): ScanTreeResult {
   const startedAt = Date.now();
   const maxFiles = opts.maxFiles ?? resolveMaxFiles();
-  const scope = opts.scope ? normSubPath(opts.scope) : null;
+  const activeScopes = resolveScanScopes(opts);
   const maxCountPastCap = opts.maxCountPastCap ?? Math.max(50_000, maxFiles);
   const cut = new Set<string>();
   const submodulesSkipped = new Set<string>();
@@ -148,12 +162,12 @@ export function scanTreeFiles(root: string, opts: ScanTreeOptions = {}): ScanTre
   let pastCap = 0;
   let countTruncated = false;
 
-  for (const rel of streamTreeFiles(root, { ...opts, scope }, { cut, submodulesSkipped })) {
+  for (const rel of streamTreeFiles(root, { ...opts, scope: activeScopes[0] ?? null, scopes: activeScopes }, { cut, submodulesSkipped })) {
     totalSeen++;
     if (files.length < maxFiles) {
       files.push(rel);
     } else {
-      const folder = topFolderForCut(rel, scope);
+      const folder = topFolderForCut(rel, activeScopes);
       if (folder && rel.includes("/")) cut.add(folder);
       pastCap++;
       if (pastCap >= maxCountPastCap) {
@@ -173,7 +187,8 @@ export function scanTreeFiles(root: string, opts: ScanTreeOptions = {}): ScanTre
     fileCap: capped ? maxFiles : null,
     cut: [...cut].sort(),
     submodulesSkipped: [...submodulesSkipped].sort(),
-    scope: scope && scope !== "." ? scope : null,
+    scope: activeScopes[0] ?? null,
+    ...(activeScopes.length > 0 ? { scopes: activeScopes } : {}),
     durationMs: Date.now() - startedAt,
   };
 }
@@ -181,7 +196,8 @@ export function scanTreeFiles(root: string, opts: ScanTreeOptions = {}): ScanTre
 export function formatScanTelemetry(result: ScanTreeResult): string {
   const n = (x: number) => x.toLocaleString("en-US");
   const parts: string[] = [];
-  const scopeLabel = result.scope ? ` under ${result.scope}` : "";
+  const scopeDisplay = result.scopes?.length ? result.scopes.join(", ") : result.scope;
+  const scopeLabel = scopeDisplay ? ` under ${scopeDisplay}` : "";
   if (result.capped && result.fileCap !== null) {
     const seen = result.countTruncated ? `${n(result.totalSeen)}+` : n(result.totalSeen);
     parts.push(`scanned ${n(result.files.length)} of ${seen} files${scopeLabel} (capped at ${n(result.fileCap)})`);

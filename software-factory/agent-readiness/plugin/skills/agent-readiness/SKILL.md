@@ -46,7 +46,13 @@ If this `SKILL.md` is in another folder (such as `.claude/skills/` or `.agents/s
 
 Every sealed audit reports three tiers: one level for the repo, one standard level for each app or component the scan finds, and, only when the user asks for them, scenario breakdowns nested under the components they cover. See [references/levels.md](references/levels.md) for the scale and the rollup rule.
 
-- If the user only asks for a **fast check** (no sealed report or level), run `readiness check [--base <ref>] [--component <id>] [--smoke]` and report the concrete fixes, untested changed lines, and payoffs directly. Stop there unless they ask for a full sealed audit.
+- **Semantic area or monorepo scoping:** When the user names a semantic area or change goal (such as `"Notification updates"`, `"UI changes"`, or `"Upgrade of SQLAlchemy SDK"`) or asks to audit part of a monorepo:
+  1. Use fast read-only inspection (folder layout, manifests and lockfiles, code/import search, `.agent-readiness/policy.json` or `.agent-readiness/components.json`, and recent git history) to resolve that area into concrete repository path(s) — one or multiple subtrees/services. Never run repo commands during discovery.
+  2. State the resolved path(s) clearly up front, and ask only if genuinely ambiguous.
+  3. Pass the resolved path(s) via repeatable or comma-separated `--scope <path>` and record the user's goal via `--topic "<area>"` (alias `--intent`):
+     - **Fast check:** `readiness check --scope <path1> [--scope <path2> ...] --topic "<area>" [--base <ref>] [--smoke]`
+     - **Sealed audit:** `readiness init --tier <tier> --scope <path1> [--scope <path2> ...] --topic "<area>"` (then `scan`, `replay`, `seal` as usual; `scan` inherits the saved scopes and topic).
+- If the user only asks for a **fast check** (no sealed report or level), run `readiness check [--scope <path> ...] [--topic "<area>"] [--base <ref>] [--component <id>] [--smoke]` and report the concrete fixes, untested changed lines, and payoffs directly — highlighting the executed-evidence gaps most relevant to the requested work without claiming any level. Stop there unless they ask for a full sealed audit.
 - Otherwise, settle the **permission tier** (`--tier`) and optional **scenarios** (`--scenario`):
   - `read-only`: scans and seals without running repo code (gives no level). Never run `replay` or `run`.
   - `local-exec` (default): runs repo code in a clean container (or host mode only after user approval under rule 2).
@@ -60,7 +66,7 @@ Every sealed audit reports three tiers: one level for the repo, one standard lev
 2. `git status --short`. Sealed audits read committed `HEAD` only (ignoring `.agent-readiness/` and installed skill copies); note if dirty.
 3. `docker info`. Without a container runtime, tell the user up front; only use `--allow-host` after asking under rule 2. Auto-detected disposable VMs or user-declared disposable machines prove Level 1 where the rubric allows it (with network cut where possible, or medium confidence when on); laptops remain unproven in host mode, and `sudo` never runs on host. Native Windows stops and asks for WSL 2.
 4. Check the stack against [references/supported.md](references/supported.md). A component outside the supported tier (for example Swift, Dart, Terraform, Elixir, C or C++, an Android app, or a Python app next to a root `package.json`) gets no level: the report says it "isn't supported yet" and links that file. Say so up front if that covers most of the repo.
-5. `readiness init --tier <tier>` (plus `--scenario <id>` if asked, `--force` if replacing an open draft).
+5. `readiness init --tier <tier>` (plus repeatable/comma-separated `--scope <path>` and `--topic "<area>"` when scoped to a feature or semantic area, `--scenario <id>` if asked, `--force` if replacing an open draft).
 
 ## 3. Profile, assets and static checks
 
@@ -96,14 +102,14 @@ Run `readiness outcomes` (default filter: `cursor/` head branches; override with
 ## 7. Report back
 
 1. `readiness verify-seal`.
-2. Read `.agent-readiness/latest/report.md` and reply in your own words with part 1 and the top of part 3: level, headline, next move, three numbers, gaps, ask, and confidence (never folded into the level). Link the report; don't paste it; use no emoji.
+2. Read `.agent-readiness/latest/report.md` and reply in your own words with part 1 and the top of part 3: level, headline, next move, three numbers, gaps, ask, and confidence (never folded into the level). Link the report; don't paste it; use no emoji. When the run was scoped to a semantic area (`--topic` / `--scope`), state the resolved path(s) and highlight the executed-evidence gaps most relevant to that kind of work (for example UI/browser smoke checks for UI changes, DB emulation, dependency pinning, or contracts for an SDK upgrade, or service boundaries for notification updates) without inventing or claiming any level outside the scripts.
 3. When no blocker exists, say so plainly and recommend giving agents work there. When unsupported, say "isn't supported yet" and link [references/supported.md](references/supported.md).
 4. Offer one clear next step (for example fixing the primary blocker with `readiness check` as the inner loop and a new sealed audit to prove it).
 5. Note what to commit: `.agent-readiness/roadmap.json` and `.agent-readiness/latest/` on main; sealed history via `readiness history push --push` (or CI artifacts).
 
 ## Later runs
 
-- **Day-to-day local feedback**: `readiness check [--base <ref>] [--component <id>] [--smoke]` (fast, unsealed, zero `.agent-readiness/` writes).
+- **Day-to-day local feedback**: `readiness check [--scope <path> ...] [--topic "<area>"] [--base <ref>] [--component <id>] [--smoke]` (fast, unsealed, zero `.agent-readiness/` writes).
 - **Weekly CI / regression check**: `readiness recheck` (reruns sealed commands with no agent; can lower or restore a level, never raise one).
 - **Re-audit after fixes**: repeat the sealed audit steps; `readiness diff` flags weakened tests.
 - **Owner and targets**: `readiness roadmap owner "<team>"` and `readiness roadmap targets --merge-rate 0.7 --first-pass 0.6 --max-changes-requested 0.3` (`--min-prs` >= 10).

@@ -92,6 +92,13 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   out.push(`# Agent readiness: ${r.repo}`, "");
   if (r.preview) out.push(`> ${r.preview}`, "");
   for (const n of r.notices ?? []) out.push(`> **Action needed:** ${n.text}`, "");
+  const scopeList = r.audit.scopePaths?.length ? r.audit.scopePaths : r.audit.scopePath ? [r.audit.scopePath] : [];
+  if (r.audit.topic || scopeList.length > 0) {
+    const scopeParts: string[] = [];
+    if (r.audit.topic) scopeParts.push(`**Topic:** ${r.audit.topic}`);
+    if (scopeList.length > 0) scopeParts.push(`**Scope:** ${scopeList.map((s) => `\`${s}\``).join(", ")}`);
+    out.push(scopeParts.join(" | "), "");
+  }
 
   // Page 1: where the repo stands, what changed and what to do next. Measures, methodology and
   // provenance are in part 5 and "About this report".

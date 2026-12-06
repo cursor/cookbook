@@ -28,10 +28,12 @@ import { staticSignals } from "./signals.ts";
 import { instructionItems, safetyScan } from "./static.ts";
 import { notSupportedReason, stack, supported } from "./support.ts";
 import type { Audit, CommandKind, Component, ContractCommand, InstructionItem, Language, PackageManager, Profile, SafetyFinding, ScanBound, SecretClass } from "./types.ts";
-import { exists, fail, git, ownSkillPath, readText, today } from "./util.ts";
+import { MAX_TOPIC_LENGTH, exists, fail, git, ownSkillPath, readText, sanitizeTopic, today } from "./util.ts";
 import { WAIVER_FILE, applyWaivers, loadWaivers } from "./waivers.ts";
 import { canonicalRepoSlug, listSubmodulePaths } from "./workspace.ts";
 import type { ResumeState } from "./workspace.ts";
+
+export { MAX_TOPIC_LENGTH, sanitizeTopic } from "./util.ts";
 
 // The scan's default time bound (--budget-scan). A 25,000-file monorepo scans in well under it;
 // what runs past it is sampled, and the report says so.
@@ -195,6 +197,17 @@ export function componentInstructions(items: InstructionItem[], profile: Profile
 
 // --- Universal monorepo scoping (`--scope <path>`), declared components, and finding ranking ---
 
+export type ScopeInput = string | readonly string[];
+
+export function isInsideAnyScope(path: string, scopes: readonly string[]): boolean {
+  if (scopes.length === 0 || scopes.includes(".")) return true;
+  return scopes.some((s) => insideFolder(path, s));
+}
+
+export function formatScopeList(scopes: readonly string[]): string {
+  return scopes.join(", ");
+}
+
 // Validates and normalizes `--scope <path>` against the repository root (and optionally an exported tree).
 export function normalizeScopePath(repo: string, rawScope: string, tree?: string): string {
   const trimmed = rawScope.trim();
@@ -219,6 +232,40 @@ export function normalizeScopePath(repo: string, rawScope: string, tree?: string
   if (!existsSync(full)) fail(`--scope path does not exist in the repository: ${rel}`);
   if (!statSync(full).isDirectory()) fail(`--scope must be a directory, not a file: ${rel}`);
   return rel;
+}
+
+// Splits repeatable and/or comma-separated raw `--scope` values into raw path tokens.
+export function parseRawScopes(rawScopes: ScopeInput): string[] {
+  const entries = typeof rawScopes === "string" ? [rawScopes] : [...rawScopes];
+  if (entries.length === 0) {
+    fail("--scope needs a relative folder path inside the repository (for example `--scope apps/web`).");
+  }
+  const tokens: string[] = [];
+  for (const entry of entries) {
+    if (!entry.trim()) {
+      fail("--scope needs a relative folder path inside the repository (for example `--scope apps/web`).");
+    }
+    const parts = entry.split(/[\r\n,]+/).map((p) => p.trim()).filter(Boolean);
+    if (parts.length === 0) {
+      fail("--scope needs a relative folder path inside the repository (for example `--scope apps/web`).");
+    }
+    tokens.push(...parts);
+  }
+  return tokens;
+}
+
+// Validates, normalizes, deduplicates, and collapses nested `--scope` paths so passing repeatable
+// (`--scope services/billing --scope libs/db`) or comma-separated (`--scope services/billing,libs/db`)
+// scopes produces a clean, minimal list of repo-relative directories.
+export function normalizeScopePaths(repo: string, rawScopes: ScopeInput, tree?: string): string[] {
+  const tokens = parseRawScopes(rawScopes);
+  const normalized: string[] = [];
+  for (const token of tokens) {
+    const rel = normalizeScopePath(repo, token, tree);
+    if (!normalized.includes(rel)) normalized.push(rel);
+  }
+  if (normalized.includes(".")) return ["."];
+  return normalized.filter((p) => !normalized.some((other) => other !== p && insideFolder(p, other)));
 }
 
 function sanitizeCompId(name: string): string {
@@ -552,6 +599,7 @@ function recomputeToolchainForComponents(tree: string, components: Component[], 
 export interface MonorepoScopeResult {
   profile: Profile;
   scopePath: string;
+  scopePaths: string[];
   matchedComponents: Component[];
   inheritedRoot: boolean;
 }
@@ -583,13 +631,42 @@ function rootShallowFiles(tree: string): string[] {
   return out;
 }
 
-// Fast subtree-first profile builder for `--scope <path>`: walks only the scoped subtree plus
-// shallow root metadata (O(scope size) instead of O(monorepo size)), applies declared-first
-// component config, and inherits parent root workspace/toolchain context cleanly.
+// Reads depth-1 files in strict ancestor directories of each scoped path (O(depth)) so scoping
+// to a nested feature folder inside a service (e.g. `services/billing/src/webhooks`) still sees
+// the enclosing component's manifest, lockfile, and instruction files without walking siblings.
+function ancestorShallowFiles(tree: string, scopePaths: readonly string[]): string[] {
+  const visited = new Set<string>();
+  const out: string[] = [];
+  for (const sp of scopePaths) {
+    if (sp === ".") continue;
+    let parent = dirname(sp);
+    while (parent && parent !== "." && parent !== "/") {
+      if (!visited.has(parent)) {
+        visited.add(parent);
+        try {
+          const entries = readdirSync(join(tree, parent), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+          for (const e of entries) {
+            if (e.isFile()) out.push(`${parent}/${e.name}`);
+          }
+        } catch {
+          // Ignore unreadable ancestor directories.
+        }
+      }
+      const next = dirname(parent);
+      if (next === parent) break;
+      parent = next;
+    }
+  }
+  return out;
+}
+
+// Fast subtree-first profile builder for `--scope <path>` (1 or N paths): walks only the scoped
+// subtrees plus shallow root/ancestor metadata (O(scope size) instead of O(monorepo size)),
+// applies declared-first component config, and inherits parent root workspace/toolchain context cleanly.
 export function buildScopedProfile(
   repo: string,
   tree: string,
-  rawScope: string,
+  rawScope: ScopeInput,
   rubric: Rubric,
   opts: {
     commit?: string;
@@ -597,17 +674,20 @@ export function buildScopedProfile(
     declared?: readonly DeclaredComponent[];
     submodules?: readonly string[];
     scanTelemetry?: ScanTreeResult;
+    topic?: string;
   } = {},
 ): MonorepoScopeResult & { scanTelemetry: ScanTreeResult } {
-  const scopePath = normalizeScopePath(repo, rawScope, tree);
+  const scopePaths = normalizeScopePaths(repo, rawScope, tree);
+  const cleanTopic = opts.topic !== undefined ? sanitizeTopic(opts.topic) : undefined;
   const commit = opts.commit ?? "HEAD";
   const maxFiles = opts.maxFiles ?? resolveMaxFiles();
   const submodules = opts.submodules ?? listSubmodulePaths(repo, commit);
-  const scanTel = opts.scanTelemetry ?? scanTreeFiles(tree, { scope: scopePath, maxFiles, submodules, outputDirs: true });
+  const scanTel = opts.scanTelemetry ?? scanTreeFiles(tree, { scopes: scopePaths, maxFiles, submodules, outputDirs: true });
   const rootFiles = rootShallowFiles(tree);
-  const combinedFiles = [...new Set([...rootFiles, ...scanTel.files])];
+  const ancestorFiles = ancestorShallowFiles(tree, scopePaths);
+  const combinedFiles = [...new Set([...rootFiles, ...ancestorFiles, ...scanTel.files])];
   const pm = detectPackageManager(tree);
-  const scopedCounts = changeCounts(repo, rubric, commit, scopePath);
+  const scopedCounts = changeCounts(repo, rubric, commit, scopePaths);
   const hintShare = rubric.components.satelliteHintShare;
   const layout = discoverLayout(
     tree,
@@ -647,12 +727,22 @@ export function buildScopedProfile(
   if (opts.declared?.length) {
     applyDeclaredComponents(tree, baseProfile, opts.declared, rubric, scopedCounts, scanTel.files, submodules);
   }
-  const scoped = applyMonorepoScope(repo, tree, baseProfile, scopePath, rubric, {
+  const scoped = applyMonorepoScope(repo, tree, baseProfile, scopePaths, rubric, {
     commit,
     declared: opts.declared,
     submodules,
     scanFiles: scanTel.files,
   });
+  const activeScopes = scopePaths.filter((s) => s !== ".");
+  scoped.profile.scope = {
+    boundMinutes: SCAN_BOUND_MINUTES,
+    files: scanTel.files.length,
+    fileCap: scanTel.fileCap,
+    secrets: { scanned: 0, total: scanTel.files.length },
+    assetHistory: { read: 0, total: 0 },
+    ...(activeScopes.length > 0 ? { scopePath: activeScopes[0], scopePaths: activeScopes } : {}),
+    ...(cleanTopic ? { topic: cleanTopic } : {}),
+  };
   if (rubric.attribution) {
     for (const c of scoped.profile.components.filter((x) => x.assessed)) {
       c.testFiles = ownTestFiles(scanTel.files, { components: scoped.profile.components, satellites: scoped.profile.satellites }, c);
@@ -661,18 +751,29 @@ export function buildScopedProfile(
   return { ...scoped, scanTelemetry: scanTel };
 }
 
-// Scopes a profile to one feature/subtree (`--scope <path>`) inside a monorepo:
-// 1. Honors committed declared components matching/covering `<scopePath>` first.
-// 2. Otherwise discovers components at or inside `<scopePath>` (promoting `<scopePath>` itself
+function uniqueComponentId(baseId: string, taken: ReadonlySet<string>, compPath: string): string {
+  if (!taken.has(baseId)) return baseId;
+  const fromPath = sanitizeCompId(compPath.replace(/\//g, "-"));
+  if (fromPath && !taken.has(fromPath)) return fromPath;
+  for (let i = 2; ; i++) {
+    const candidate = `${baseId}-${i}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+}
+
+// Scopes a profile to one or more features/subtrees (`--scope <path>`, repeatable or comma-separated)
+// inside a monorepo:
+// 1. Honors committed declared components matching/covering each scoped path first.
+// 2. Otherwise discovers components at or inside each scoped path (promoting the path itself
 //    when it holds a manifest with runnable scripts and folding scriptless nested sub-packages
 //    into its members, so feature folders like `sand/` aren't split into unassessed slices).
-// 3. Falls back to the enclosing component if `<scopePath>` is a subfolder inside one.
-// 4. Recomputes change shares and toolchain pins cleanly for the scoped feature.
+// 3. Falls back to the enclosing component if a scoped path is a subfolder inside one.
+// 4. Merges matched components across all scoped paths and recomputes change shares and toolchain pins.
 export function applyMonorepoScope(
   repo: string,
   tree: string,
   profile: Profile,
-  rawScope: string,
+  rawScope: ScopeInput,
   rubric: Rubric,
   opts: {
     commit?: string;
@@ -681,11 +782,13 @@ export function applyMonorepoScope(
     scanFiles?: string[];
   } = {},
 ): MonorepoScopeResult {
-  const scopePath = normalizeScopePath(repo, rawScope, tree);
-  if (scopePath === ".") {
+  const scopePaths = normalizeScopePaths(repo, rawScope, tree);
+  const scopeLabel = formatScopeList(scopePaths);
+  if (scopePaths.length === 1 && scopePaths[0] === ".") {
     return {
       profile,
-      scopePath,
+      scopePath: ".",
+      scopePaths: ["."],
       matchedComponents: profile.components.filter((c) => c.assessed),
       inheritedRoot: false,
     };
@@ -693,81 +796,116 @@ export function applyMonorepoScope(
   const commit = opts.commit ?? "HEAD";
   const submodules = opts.submodules ?? [];
   const declared = opts.declared ?? [];
-  const scopedFiles = opts.scanFiles ?? scanTreeFiles(tree, { scope: scopePath, submodules, outputDirs: true }).files;
-  const scopedCounts = changeCounts(repo, rubric, commit, scopePath);
+  const scopedFiles = opts.scanFiles ?? scanTreeFiles(tree, { scopes: scopePaths, submodules, outputDirs: true }).files;
+  const scopedCounts = changeCounts(repo, rubric, commit, scopePaths);
   const rootLock = lockfileAt(tree, ".");
   const rootPm = profile.packageManager ?? detectPackageManager(tree);
 
-  // 1. Check for existing/declared components inside scopePath (or matching scopePath directly).
-  const inScope = profile.components.filter((c) => c.path !== "." && insideFolder(c.path, scopePath));
-  const members: NonNullable<Profile["members"]> = [...(profile.members ?? []).filter((m) => insideFolder(m.path, scopePath) || insideFolder(m.of, scopePath))];
-  let matched: Component[] = [...inScope];
-
-  // If scopePath itself has a manifest not yet represented in `matched` (e.g. skipped/satellite/capped),
-  // materialize it so the scoped feature folder is never dropped.
-  const hasDirectAtScope = matched.some((c) => normRelPath(c.path) === scopePath);
-  if (!hasDirectAtScope) {
-    const inferred = inferLanguageAt(tree, scopePath, scopedFiles);
-    if (inferred.manifest) {
-      const pkg = readPackageJson(join(tree, scopePath));
-      const directId = sanitizeCompId(pkg?.name ?? basename(scopePath));
-      const direct: Component = {
-        id: directId,
-        path: scopePath,
-        language: inferred.language,
-        manifest: inferred.manifest,
-        scripts: inferred.scripts,
-        changes: 0,
-        changeShare: 0,
-        assessed: false,
-        packageManager: inferred.packageManager,
-        lockfile: lockfileAt(tree, scopePath) ?? rootLock,
-        ...(inferred.stack ? { stack: inferred.stack } : {}),
-      };
-      matched.unshift(direct);
-    }
+  const matchedByPath = new Map<string, Component>();
+  const takenIds = new Set<string>();
+  const members: NonNullable<Profile["members"]> = [];
+  const memberPaths = new Set<string>();
+  const pushMember = (m: NonNullable<Profile["members"]>[number]) => {
+    const key = normRelPath(m.path);
+    if (memberPaths.has(key)) return;
+    memberPaths.add(key);
+    members.push(m);
+  };
+  for (const m of profile.members ?? []) {
+    if (isInsideAnyScope(m.path, scopePaths) || isInsideAnyScope(m.of, scopePaths)) pushMember(m);
   }
 
-  // If still empty, run layout discovery over the scoped subtree files directly.
-  if (matched.length === 0 && scopedFiles.length > 0) {
-    const subLayout = discoverLayout(tree, scopedFiles, basename(scopePath), { shareOf: (d) => shareUnder(scopedCounts, d), hintShare: rubric.components.satelliteHintShare });
-    matched = subLayout.components.filter((c) => c.path !== "." && insideFolder(c.path, scopePath));
-  }
+  for (const scopePath of scopePaths) {
+    const filesForScope = scopedFiles.filter((f) => insideFolder(f, scopePath));
 
-  // If scopePath is a subfolder inside an enclosing component (e.g. `apps/web/src/checkout`), match the enclosing component.
-  if (matched.length === 0) {
-    const enclosing = profile.components
-      .filter((c) => insideFolder(scopePath, c.path))
-      .sort((a, b) => (b.path === "." ? 0 : b.path.length) - (a.path === "." ? 0 : a.path.length))[0];
-    if (enclosing) matched = [enclosing];
-  }
+    // 1. Existing/declared components inside scopePath, or declared components whose include covers scopePath.
+    const declaredCoveringIds = new Set(
+      declared
+        .filter((d) => d.path !== "." && (insideFolder(d.path, scopePath) || matchesDeclaredScope(scopePath, d)))
+        .map((d) => d.id),
+    );
+    let localMatched: Component[] = profile.components.filter(
+      (c) => (c.path !== "." && insideFolder(c.path, scopePath)) || declaredCoveringIds.has(c.id),
+    );
 
-  if (matched.length === 0) {
-    fail(`No component or manifest found under --scope ${scopePath}. Add a manifest there or declare it in ${POLICY_FILE} or ${COMPONENTS_FILE}.`);
-  }
-
-  // When scopePath itself is a component with runnable scripts (e.g. `sand/package.json`) and no
-  // explicit declared component separates its children, fold scriptless sub-packages under
-  // scopePath into its members so the feature isn't fragmented into unassessed slices.
-  const directComp = matched.find((c) => normRelPath(c.path) === scopePath);
-  if (directComp && hasRunnableScripts(directComp)) {
-    const declaredSubPaths = new Set(declared.filter((d) => normRelPath(d.path) !== scopePath).map((d) => normRelPath(d.path)));
-    const keep: Component[] = [directComp];
-    for (const c of matched) {
-      if (c === directComp) continue;
-      if (declaredSubPaths.has(normRelPath(c.path)) || hasRunnableScripts(c)) {
-        keep.push(c);
-      } else if (c.manifest) {
-        if (!members.some((m) => m.path === c.path)) {
-          members.push({ path: c.path, manifest: c.manifest, of: directComp.path, reason: `nested sub-package under scoped feature ${scopePath} without its own test/check scripts` });
-        }
+    // If scopePath itself has a manifest not yet represented in `localMatched` (e.g. skipped/satellite/capped),
+    // materialize it so the scoped feature folder is never dropped.
+    const hasDirectAtScope = localMatched.some((c) => normRelPath(c.path) === scopePath);
+    if (!hasDirectAtScope) {
+      const inferred = inferLanguageAt(tree, scopePath, filesForScope);
+      if (inferred.manifest) {
+        const pkg = readPackageJson(join(tree, scopePath));
+        const directId = uniqueComponentId(sanitizeCompId(pkg?.name ?? basename(scopePath)), takenIds, scopePath);
+        const direct: Component = {
+          id: directId,
+          path: scopePath,
+          language: inferred.language,
+          manifest: inferred.manifest,
+          scripts: inferred.scripts,
+          changes: 0,
+          changeShare: 0,
+          assessed: false,
+          packageManager: inferred.packageManager,
+          lockfile: lockfileAt(tree, scopePath) ?? rootLock,
+          ...(inferred.stack ? { stack: inferred.stack } : {}),
+        };
+        localMatched.unshift(direct);
       }
     }
-    matched = keep;
+
+    // If still empty, run layout discovery over the scoped subtree files directly.
+    if (localMatched.length === 0 && filesForScope.length > 0) {
+      const subLayout = discoverLayout(tree, filesForScope, basename(scopePath), { shareOf: (d) => shareUnder(scopedCounts, d), hintShare: rubric.components.satelliteHintShare });
+      localMatched = subLayout.components.filter((c) => c.path !== "." && insideFolder(c.path, scopePath));
+    }
+
+    // If scopePath is a subfolder inside an enclosing component (e.g. `apps/web/src/checkout`), match the enclosing component.
+    if (localMatched.length === 0) {
+      const enclosing = profile.components
+        .filter((c) => insideFolder(scopePath, c.path))
+        .sort((a, b) => (b.path === "." ? 0 : b.path.length) - (a.path === "." ? 0 : a.path.length))[0];
+      if (enclosing) localMatched = [enclosing];
+    }
+
+    if (localMatched.length === 0) {
+      fail(`No component or manifest found under --scope ${scopePath}. Add a manifest there or declare it in ${POLICY_FILE} or ${COMPONENTS_FILE}.`);
+    }
+
+    // When scopePath itself is a component with runnable scripts (e.g. `sand/package.json`) and no
+    // explicit declared component separates its children, fold scriptless sub-packages under
+    // scopePath into its members so the feature isn't fragmented into unassessed slices.
+    const directComp = localMatched.find((c) => normRelPath(c.path) === scopePath);
+    if (directComp && hasRunnableScripts(directComp)) {
+      const declaredSubPaths = new Set(declared.filter((d) => normRelPath(d.path) !== scopePath).map((d) => normRelPath(d.path)));
+      const keep: Component[] = [directComp];
+      for (const c of localMatched) {
+        if (c === directComp) continue;
+        if (declaredSubPaths.has(normRelPath(c.path)) || hasRunnableScripts(c) || !insideFolder(c.path, scopePath)) {
+          keep.push(c);
+        } else if (c.manifest) {
+          pushMember({ path: c.path, manifest: c.manifest, of: directComp.path, reason: `nested sub-package under scoped feature ${scopePath} without its own test/check scripts` });
+        }
+      }
+      localMatched = keep;
+    }
+
+    for (const c of localMatched) {
+      const pathKey = normRelPath(c.path);
+      if (matchedByPath.has(pathKey)) continue;
+      if (takenIds.has(c.id)) {
+        c.id = uniqueComponentId(c.id, takenIds, c.path);
+      }
+      takenIds.add(c.id);
+      matchedByPath.set(pathKey, c);
+    }
   }
 
-  // Recompute shares strictly over the scoped feature's changes and mark supported matched components assessed.
-  const scopedSatellites = profile.satellites.filter((s) => s.path !== "." && insideFolder(s.path, scopePath) && !matched.some((c) => c.path === s.path));
+  const matched: Component[] = [...matchedByPath.values()];
+
+  // Recompute shares strictly over the scoped paths' changes and mark supported matched components assessed.
+  const scopedSatellites = profile.satellites.filter(
+    (s) => s.path !== "." && isInsideAnyScope(s.path, scopePaths) && !matched.some((c) => normRelPath(c.path) === normRelPath(s.path)),
+  );
   const ownership = assignShares(matched, scopedSatellites, scopedCounts, rubric, {
     members,
     submodules: [...submodules],
@@ -798,13 +936,16 @@ export function applyMonorepoScope(
   supportedMatched.slice(0, rubric.components.maxAssessed).forEach((c) => (c.assessed = true));
   supportedMatched.slice(rubric.components.maxAssessed).forEach((c) => {
     c.assessed = false;
-    c.notAssessedReason = `outside the ${rubric.components.maxAssessed} most active components in ${scopePath}`;
+    c.notAssessedReason = `outside the ${rubric.components.maxAssessed} most active components in ${scopeLabel}`;
   });
 
   const inheritedRoot = matched.some((c) => {
     const decl = declared.find((d) => d.id === c.id || normRelPath(d.path) === normRelPath(c.path));
     return decl ? decl.inheritRoot : true;
   });
+
+  const inScopeOrMatched = (file: string) =>
+    isInsideAnyScope(file, scopePaths) || matched.some((c) => c.path !== "." && insideFolder(file, c.path));
 
   const rootManifests = inheritedRoot ? profile.manifests.filter((f) => !f.includes("/")) : [];
   const rootLockfiles = inheritedRoot ? profile.lockfiles.filter((f) => !f.includes("/")) : [];
@@ -813,19 +954,19 @@ export function applyMonorepoScope(
   const scopedProfile: Profile = {
     ...profile,
     repoType: matched.filter((c) => c.manifest).length > 1 ? "monorepo" : "single",
-    manifests: [...new Set([...rootManifests, ...profile.manifests.filter((f) => insideFolder(f, scopePath)), ...matched.map((c) => c.manifest).filter((m): m is string => Boolean(m))])].sort(),
-    lockfiles: [...new Set([...rootLockfiles, ...profile.lockfiles.filter((f) => insideFolder(f, scopePath)), ...matched.map((c) => c.lockfile).filter((l): l is string => Boolean(l))])].sort(),
-    instructionFiles: [...new Set([...rootInstructions, ...instructionFiles(scopedFiles)])],
+    manifests: [...new Set([...rootManifests, ...profile.manifests.filter(inScopeOrMatched), ...matched.map((c) => c.manifest).filter((m): m is string => Boolean(m))])].sort(),
+    lockfiles: [...new Set([...rootLockfiles, ...profile.lockfiles.filter(inScopeOrMatched), ...matched.map((c) => c.lockfile).filter((l): l is string => Boolean(l))])].sort(),
+    instructionFiles: [...new Set([...rootInstructions, ...profile.instructionFiles.filter(inScopeOrMatched), ...instructionFiles(scopedFiles)])],
     toolchain: recomputeToolchainForComponents(tree, matched.filter((c) => c.assessed), rootPm, profile.environmentJson?.build?.dockerfile),
     components: matched,
     satellites: scopedSatellites,
     members,
-    units: (profile.units ?? []).filter((u) => insideFolder(u.path, scopePath) || (inheritedRoot && u.path === ".")),
+    units: (profile.units ?? []).filter((u) => inScopeOrMatched(u.path) || (inheritedRoot && u.path === ".")),
     ownership,
     totalChanges: ownership.counted ? ownership.changes : matched.reduce((s, c) => s + c.changes, 0),
   };
 
-  return { profile: scopedProfile, scopePath, matchedComponents: matched.filter((c) => c.assessed), inheritedRoot };
+  return { profile: scopedProfile, scopePath: scopePaths[0], scopePaths, matchedComponents: matched.filter((c) => c.assessed), inheritedRoot };
 }
 
 // Inherits parent root install/commands when appropriate for scoped components (e.g. root workspace
@@ -837,6 +978,7 @@ export function inheritRootContract(
   rubric: Rubric,
   opts: {
     scopePath?: string | null;
+    scopePaths?: readonly string[];
     declared?: readonly DeclaredComponent[];
     policy?: LoadedPolicy | null;
     safety?: Audit["safety"];
@@ -904,52 +1046,128 @@ export function inheritRootContract(
 
 const ROOT_CONFIG_FILE = /^(?:[^/]+|\.(?:cursor|github|claude|agents|agent-readiness)\/.+)$/;
 
-function locationTier(location: string | null | undefined, scopePath: string): 0 | 1 | 2 {
-  if (!location || scopePath === ".") return 0;
+function normalizeScopeFilter(scope: ScopeInput | null | undefined): string[] {
+  if (!scope) return [];
+  const raw = typeof scope === "string" ? [scope] : [...scope];
+  const out: string[] = [];
+  for (const item of raw) {
+    for (const part of item.split(/[\r\n,]+/)) {
+      const cleaned = part.trim().replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+      if (!cleaned) continue;
+      if (cleaned === ".") return [];
+      if (!out.includes(cleaned)) out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+function locationTier(location: string | null | undefined, scopes: readonly string[]): 0 | 1 | 2 {
+  if (!location || scopes.length === 0) return 0;
   const clean = location.replace(/:\d+(?:-\d+)?$/, "").replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
-  if (insideFolder(clean, scopePath)) return 0;
+  if (scopes.some((s) => insideFolder(clean, s))) return 0;
   if (clean === "." || ROOT_CONFIG_FILE.test(clean)) return 1;
   return 2;
 }
 
-// Ranks findings cleanly for a scoped feature:
-// 1. Direct findings inside `<scopePath>` first,
-// 2. Inherited root-level findings second,
+// Ranks findings cleanly for one or more scoped paths:
+// 1. Direct findings inside ANY scoped path first (tier 0),
+// 2. Inherited root/shared findings second (tier 1),
 // 3. Ordered by priority (lower number = higher urgency) within each tier.
 export function rankScopedFindings<T>(
   items: readonly T[],
-  scopePath: string | null | undefined,
+  scope: ScopeInput | null | undefined,
   locationOf: (item: T) => string | null | undefined,
   priorityOf: (item: T) => number,
 ): T[] {
-  const effectiveScope = scopePath && scopePath !== "." ? scopePath : null;
+  const scopes = normalizeScopeFilter(scope);
   return items
     .map((item, index) => ({
       item,
       index,
-      tier: effectiveScope ? locationTier(locationOf(item), effectiveScope) : 0,
+      tier: scopes.length > 0 ? locationTier(locationOf(item), scopes) : 0,
       priority: priorityOf(item),
     }))
     .sort((a, b) => a.tier - b.tier || a.priority - b.priority || a.index - b.index)
     .map((x) => x.item);
 }
 
-// Filters and ranks safety findings for a scoped subtree (keeping direct in-scope findings and
-// inherited root config findings, dropping unrelated sibling components and git submodules).
+// Filters and ranks safety findings across one or more scoped subtrees (keeping direct in-scope
+// findings at tier 0 and inherited root config findings at tier 1, dropping unrelated siblings and submodules).
 export function scopeSafetyFindings(
   findings: readonly SafetyFinding[],
-  scopePath: string | null | undefined,
+  scope: ScopeInput | null | undefined,
   submodules: readonly string[] = [],
 ): SafetyFinding[] {
   const withoutSub = findings.filter((f) => !isUnderSubmodule(f.file, submodules));
-  if (!scopePath || scopePath === ".") return withoutSub;
-  const kept = withoutSub.filter((f) => locationTier(f.file, scopePath) < 2);
+  const scopes = normalizeScopeFilter(scope);
+  if (scopes.length === 0) return withoutSub;
+  const kept = withoutSub.filter((f) => locationTier(f.file, scopes) < 2);
   return rankScopedFindings(
     kept,
-    scopePath,
+    scopes,
     (f) => f.file,
     (f) => (f.blocking ? 0 : f.review && !f.waived ? 1 : 2),
   );
+}
+
+// Runs safetyScan across 1 or N scoped subtrees, aggregating secret-scan telemetry cleanly across
+// all scopes, deduplicating findings, re-numbering IDs, and ranking via scopeSafetyFindings.
+export function scanScopedSafety(
+  tree: string,
+  profile: Profile,
+  scopePaths: readonly string[],
+  bound: ScanBound,
+  blockingSecrets?: readonly SecretClass[],
+  reviewSecrets?: readonly SecretClass[],
+  submodules: readonly string[] = [],
+): SafetyFinding[] {
+  const activeScopes = normalizeScopeFilter(scopePaths);
+  if (activeScopes.length === 0) {
+    const all = safetyScan(tree, profile, bound, blockingSecrets, reviewSecrets);
+    return submodules.length > 0 ? scopeSafetyFindings(all, null, submodules) : all;
+  }
+  const combined: SafetyFinding[] = [];
+  const seen = new Set<string>();
+  let totalScanned = 0;
+  let totalFiles = 0;
+  let totalRead = 0;
+
+  for (const sp of activeScopes) {
+    const subBound: ScanBound = {
+      until: bound.until,
+      scope: {
+        boundMinutes: bound.scope.boundMinutes,
+        files: 0,
+        fileCap: null,
+        secrets: { scanned: 0, total: 0, read: 0 },
+        assetHistory: { read: 0, total: 0 },
+      },
+    };
+    const subManifests = profile.manifests
+      .filter((m) => insideFolder(m, sp))
+      .map((m) => (m === sp ? "." : m.slice(sp.length + 1)));
+    const raw = safetyScan(
+      join(tree, sp),
+      { ...profile, manifests: subManifests },
+      subBound,
+      blockingSecrets,
+      reviewSecrets,
+    );
+    totalScanned += subBound.scope.secrets.scanned;
+    totalFiles += subBound.scope.secrets.total;
+    totalRead += subBound.scope.secrets.read ?? 0;
+    for (const s of raw) {
+      const file = s.file === "." ? sp : `${sp}/${s.file}`;
+      const key = `${s.kind}\u0000${file}\u0000${s.line ?? 0}\u0000${s.detail}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      combined.push({ ...s, file });
+    }
+  }
+
+  bound.scope.secrets = { scanned: totalScanned, total: totalFiles, read: totalRead };
+  const ranked = scopeSafetyFindings(combined, activeScopes, submodules);
+  return ranked.map((s, idx) => ({ ...s, id: `saf-${String(idx + 1).padStart(3, "0")}` }));
 }
 
 function isFailedInstructionResult(r: InstructionItem["result"]): boolean {
@@ -966,28 +1184,31 @@ function isFailedInstructionResult(r: InstructionItem["result"]): boolean {
   }
 }
 
-// Filters and ranks instruction items for a scoped subtree (keeping in-scope instructions and
-// root instructions relevant to the scoped components' languages, dropping unrelated siblings and submodules).
+// Filters and ranks instruction items across one or more scoped subtrees (keeping in-scope instructions
+// at tier 0 and root instructions relevant to the scoped components' languages at tier 1, dropping
+// unrelated siblings and submodules).
 export function scopeInstructions(
   items: readonly InstructionItem[],
   profile: Profile,
-  scopePath: string | null | undefined,
+  scope: ScopeInput | null | undefined,
   submodules: readonly string[] = [],
 ): InstructionItem[] {
   const withoutSub = items.filter((i) => !isUnderSubmodule(i.source, submodules));
-  if (!scopePath || scopePath === ".") return withoutSub;
+  const scopes = normalizeScopeFilter(scope);
+  if (scopes.length === 0) return withoutSub;
   const langs = new Set(profile.components.filter((c) => c.assessed && c.language !== "other").map((c) => c.language));
+  const inAnyScope = (p: string) => scopes.some((s) => insideFolder(p, s));
   const kept = withoutSub.filter((item) => {
-    const srcTier = locationTier(item.source, scopePath);
+    const srcTier = locationTier(item.source, scopes);
     if (srcTier === 0) return true;
     if (srcTier > 1) return false;
     // Root-level instruction: exclude commands explicitly targeting another directory or unrelated language.
-    if (item.cwd && item.cwd !== "." && !insideFolder(item.cwd, scopePath)) return false;
+    if (item.cwd && item.cwd !== "." && !inAnyScope(item.cwd)) return false;
     if (item.kind === "command") {
       const cdMatch = item.text.match(/(?:^|[\s;&|])cd\s+["']?([^\s"';&|]+)["']?/);
       if (cdMatch) {
         const cdDir = cdMatch[1].replace(/^\.\//, "").replace(/\/+$/, "");
-        if (cdDir !== "." && !insideFolder(cdDir, scopePath)) return false;
+        if (cdDir !== "." && !inAnyScope(cdDir)) return false;
       }
       if (langs.size > 0) {
         const tool = leadingCommandTool(item.text);
@@ -999,7 +1220,7 @@ export function scopeInstructions(
   });
   return rankScopedFindings(
     kept,
-    scopePath,
+    scopes,
     (i) => i.source,
     (i) => (isFailedInstructionResult(i.result) ? 0 : i.category === "replay" ? 1 : 2),
   );
@@ -1129,21 +1350,23 @@ export function completedReplayComponents(
   return completed;
 }
 
-// --- Scoped unsealed `readiness check --scope <path>` ---
+// --- Scoped unsealed `readiness check --scope <path>` (1 or N paths) ---
 
 export interface ScopedCheckOptions {
   repo: string;
-  scope: string;
+  scope: ScopeInput;
   base?: string;
   component?: string;
   smoke?: boolean;
   budgetSec?: number;
   layer?: CheckLayerSelection;
   maxFiles?: number;
+  topic?: string;
 }
 
 export interface ScopedCheckReport extends CheckReport {
   scope: string;
+  scopePaths: string[];
   inheritedRoot: boolean;
   scanTelemetry: {
     filesListed: number;
@@ -1162,12 +1385,16 @@ function localEnvForCheck(): Record<string, string> {
   return env;
 }
 
-// Runs fast, unsealed, side-effect-free `readiness check` scoped to a monorepo subtree (`--scope <path>`),
-// inheriting parent root commands/config when appropriate and ranking findings for the scoped feature.
+// Runs fast, unsealed, side-effect-free `readiness check` scoped to one or more monorepo subtrees
+// (`--scope <path>`, repeatable or comma-separated), inheriting parent root commands/config when
+// appropriate and ranking findings for the scoped paths.
 export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCheckReport> {
   const startedAt = Date.now();
   const repo = resolve(opts.repo);
-  const scopePath = normalizeScopePath(repo, opts.scope);
+  const scopePaths = normalizeScopePaths(repo, opts.scope);
+  const scopePath = scopePaths[0];
+  const scopeLabel = formatScopeList(scopePaths);
+  const topic = opts.topic !== undefined ? sanitizeTopic(opts.topic) : undefined;
   const budgetSec = opts.budgetSec ?? DEFAULT_CHECK_BUDGET_SEC;
   if (!(budgetSec > 0)) fail("--budget must be a positive number of seconds.");
   const layer: CheckLayerSelection = opts.layer ?? "all";
@@ -1186,25 +1413,26 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
 
   const maxFiles = resolveMaxFiles(opts.maxFiles);
   const submodules = commit ? listSubmodulePaths(repo, commit) : listSubmodulePaths(repo);
-  const scanTel: ScanTreeResult = scanTreeFiles(repo, { maxFiles, scope: scopePath, submodules, outputDirs: true });
+  const scanTel: ScanTreeResult = scanTreeFiles(repo, { maxFiles, scopes: scopePaths, submodules, outputDirs: true });
 
   // Build scoped profile cleanly in O(scope size) rather than walking the whole monorepo.
   const declaredLoaded = loadDeclaredComponents(repo);
   const declared = declaredLoaded?.components ?? [];
   const rootPm = detectPackageManager(repo);
-  const { profile, inheritedRoot } = buildScopedProfile(repo, repo, scopePath, rubric, {
+  const { profile, inheritedRoot } = buildScopedProfile(repo, repo, scopePaths, rubric, {
     commit: commit ?? "HEAD",
     maxFiles,
     declared,
     submodules,
     scanTelemetry: scanTel,
+    ...(topic ? { topic } : {}),
   });
 
   const assessed = profile.components.filter((c) => c.assessed);
   if (opts.component) {
     const found = profile.components.find((c) => c.id === opts.component);
     if (!found) {
-      const choices = assessed.length ? `Available assessed components in ${scopePath}: ${assessed.map((c) => c.id).join(", ")}.` : `No assessed components found under ${scopePath}.`;
+      const choices = assessed.length ? `Available assessed components in ${scopeLabel}: ${assessed.map((c) => c.id).join(", ")}.` : `No assessed components found under ${scopeLabel}.`;
       fail(`No component named ${opts.component}. ${choices}`);
     }
     if (!found.assessed) fail(`${opts.component} isn't assessed (${found.notAssessedReason ?? "not supported"}).`);
@@ -1212,7 +1440,7 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
   const targetComponents = opts.component ? assessed.filter((c) => c.id === opts.component) : assessed;
 
   const fullDiff = collectDiff(repo, opts.base);
-  const scopedChangedFiles = fullDiff.changedFiles.filter((f) => !isUnderSubmodule(f, submodules) && insideFolder(f, scopePath));
+  const scopedChangedFiles = fullDiff.changedFiles.filter((f) => !isUnderSubmodule(f, submodules) && isInsideAnyScope(f, scopePaths));
   const scopedAddedLines = new Map<string, Set<number>>();
   for (const f of scopedChangedFiles) {
     const lines = fullDiff.addedLines.get(f);
@@ -1223,7 +1451,7 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
   const findings: CheckFinding[] = [];
   const l0Start = Date.now();
   const runLayer0 = layer === "0" || layer === "all";
-  let policy: LoadedPolicy | null = loadScopedPolicy(repo, scopePath, profile);
+  let policy: LoadedPolicy | null = loadScopedPolicy(repo, scopePaths, profile);
   let safetyList: SafetyFinding[] = [];
   let staleCount = 0;
 
@@ -1288,15 +1516,18 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
       });
     }
 
-    // Scoped secret & safety scan directly over the scoped subtree (plus inherited root manifests).
-    const rawSafety = safetyScan(join(repo, scopePath), {
-      ...profile,
-      manifests: profile.manifests.filter((m) => insideFolder(m, scopePath)).map((m) => (m === scopePath ? "." : m.slice(scopePath.length + 1))),
-    }, bound, rubric.safety?.blockingSecretClasses, rubric.safety?.reviewSecretClasses);
-    safetyList = rawSafety.map((s) => ({ ...s, file: s.file === "." ? scopePath : `${scopePath}/${s.file}` }));
-    safetyList = scopeSafetyFindings(safetyList, scopePath, submodules);
+    // Scoped secret & safety scan directly over the scoped subtrees (plus inherited root manifests).
+    safetyList = scanScopedSafety(
+      repo,
+      profile,
+      scopePaths,
+      bound,
+      rubric.safety?.blockingSecretClasses,
+      rubric.safety?.reviewSecretClasses,
+      submodules,
+    );
 
-    const allInstructions = scopeInstructions(instructionItems(repo, profile, maxFiles), profile, scopePath, submodules);
+    const allInstructions = scopeInstructions(instructionItems(repo, profile, maxFiles), profile, scopePaths, submodules);
     const currentDay = today();
     const waivers = loadWaivers(repo, rubric, currentDay, exists(join(repo, WAIVER_FILE)) ? readText(join(repo, WAIVER_FILE)) : null);
     if (waivers) {
@@ -1352,8 +1583,8 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
         id: "toolchain.unpinned",
         component: "*",
         location: `${scopePath}/package.json / .nvmrc`,
-        summary: `Toolchain version is not pinned for ${scopePath}: missing ${profile.toolchain.missing.join(" and ")}`,
-        fix: `Pin ${profile.toolchain.missing.join(" and ")} in \`${scopePath}\` or the repo root.`,
+        summary: `Toolchain version is not pinned for ${scopeLabel}: missing ${profile.toolchain.missing.join(" and ")}`,
+        fix: `Pin ${profile.toolchain.missing.join(" and ")} in \`${scopeLabel}\` or the repo root.`,
         payoff: "Prevents runtime version drift for the scoped feature.",
       });
     }
@@ -1407,7 +1638,7 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
       });
     }
 
-    const previewContract = inheritRootContract(discoverContract(profile, repo, rubric, safetyList), profile, repo, rubric, { scopePath, declared, policy, safety: safetyList });
+    const previewContract = inheritRootContract(discoverContract(profile, repo, rubric, safetyList), profile, repo, rubric, { scopePath, scopePaths, declared, policy, safety: safetyList });
     for (const sig of staticSignals(repo, profile, previewContract)) {
       if (sig.found !== false) continue;
       if (sig.id === "env_sample") {
@@ -1427,7 +1658,7 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
 
   if (runLayer1 && targetComponents.length > 0) {
     let contract = discoverContract(profile, repo, rubric, safetyList);
-    contract = inheritRootContract(contract, profile, repo, rubric, { scopePath, declared, policy, safety: safetyList });
+    contract = inheritRootContract(contract, profile, repo, rubric, { scopePath, scopePaths, declared, policy, safety: safetyList });
     const cmdConfig = loadCommandConfig(repo, profile);
     if (cmdConfig) applyCommandConfig(contract, cmdConfig, profile);
     if (declaredLoaded?.commands.length) {
@@ -1470,7 +1701,7 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
               location: safeCmd.cwd,
               summary: `${comp.id} ${kind} failed (${detail}): \`${safeCmd.command}\``,
               fix: `Run \`${safeCmd.command}\`${safeCmd.cwd !== "." ? ` in \`${safeCmd.cwd}\`` : ""} and fix the reported ${kind} errors.`,
-              payoff: `Catches ${kind} issues in ${scopePath} before running full suites.`,
+              payoff: `Catches ${kind} issues in ${scopeLabel} before running full suites.`,
             });
           }
         }
@@ -1540,7 +1771,7 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
   const l1DurationMs = Date.now() - l1Start;
 
   const sevRank: Record<CheckSeverity, number> = { fail: 0, warn: 1, info: 2 };
-  const rankedFindings = rankScopedFindings(findings, scopePath, (f) => f.location, (f) => sevRank[f.severity]);
+  const rankedFindings = rankScopedFindings(findings, scopePaths, (f) => f.location, (f) => sevRank[f.severity]);
   const hasExecutableDiff = [...scopedAddedLines.entries()].some(([f, lines]) => executableChangedLines(repo, f, lines).length > 0);
   const elapsedMs = Date.now() - startedAt;
   const ok = !timedOut && rankedFindings.every((f) => f.severity !== "fail");
@@ -1550,7 +1781,9 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
     sealed: false,
     level: null,
     notice: UNSEALED_NOTICE,
+    ...(topic ? { topic } : {}),
     scope: scopePath,
+    scopePaths,
     inheritedRoot,
     scanTelemetry: {
       filesListed: scanTel.files.length,
