@@ -10,7 +10,15 @@ export const HOLDOUT = new Set(["standalone-nested-mixed", "vendored-skill", "wr
 
 // Synthetic 0.3 regression/verification fixtures covered deterministically by fixtures.test.ts,
 // fixtures-2.test.ts, and v03-readiness.ts rather than the 3-arm LLM agent matrix.
-const SCRIPTED_ONLY = new Set(["mutating-cli-help", "env-gated-db-script", "origin-ci-discovery", "fast-check-parity", "library-component-exempt"]);
+const SCRIPTED_ONLY = new Set([
+  "mutating-cli-help",
+  "env-gated-db-script",
+  "origin-ci-discovery",
+  "fast-check-parity",
+  "library-component-exempt",
+  "service-mocked-only",
+  "service-compose-contracts",
+]);
 
 export const cases: EvalCase[] = fixtureNames().filter((fixture) => !SCRIPTED_ONLY.has(fixture)).flatMap((fixture) => {
   const exp = expected(fixture);

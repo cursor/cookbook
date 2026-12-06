@@ -153,5 +153,9 @@ function checkOf(condition: string): string {
   if (condition === "commands") return "verify.canonical_interface";
   if (condition === "faults") return "verify.behavioral_oracle";
   if (condition === "instructions") return "context.instructions_verified";
+  if (condition.startsWith("service.") || condition.startsWith("api.") || condition === "safety.blast_radius") return condition;
+  if (condition === "held_out") return "verify.held_out_changes";
+  if (condition === "ci_at_head") return "verify.ci_parity";
+  if (condition === "revert_rate") return "safety.blast_radius";
   return "safety.execution_boundary";
 }
