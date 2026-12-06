@@ -53,7 +53,18 @@ export function pythonManifest(names: string[]): string | null {
   return null;
 }
 
-export function inventory(files: string[], lockfiles: string[]): InventoryEntry[] {
+export function isUnderSubmodule(path: string, submodules: readonly string[] = []): string | undefined {
+  if (submodules.length === 0) return undefined;
+  const clean = path.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+  for (const raw of submodules) {
+    const sub = raw.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+    if (!sub || sub === ".") continue;
+    if (clean === sub || clean.startsWith(`${sub}/`)) return sub;
+  }
+  return undefined;
+}
+
+export function inventory(files: string[], lockfiles: string[], submodules: readonly string[] = []): InventoryEntry[] {
   const out: InventoryEntry[] = [];
   for (const [dir, names] of namesByDir(files)) {
     const rel = (n: string) => (dir === "." ? n : `${dir}/${n}`);
@@ -69,7 +80,7 @@ export function inventory(files: string[], lockfiles: string[]): InventoryEntry[
       }
     }
     if (!manifest) continue;
-    const skippedBy = skipSegment(dir, lockfiles.some((l) => names.includes(l)));
+    const skippedBy = isUnderSubmodule(dir, submodules) ? "submodule" : skipSegment(dir, lockfiles.some((l) => names.includes(l)));
     out.push({ dir, manifest, ...(skippedBy ? { skippedBy } : {}) });
   }
   return out.sort((a, b) => (a.dir === "." ? -1 : b.dir === "." ? 1 : a.dir.localeCompare(b.dir)));
@@ -91,12 +102,13 @@ const API_SPEC_FILE = /(^|\/)(?:openapi|swagger)(?:[._-][\w.-]+)?\.(?:ya?ml|json
 const APP_CONFIG_FILE = /(^|\/)(?:next|nuxt|astro|svelte|remix)\.config\.[cm]?[jt]s$|(^|\/)(?:angular\.json|manage\.py|artisan|bin\/console|config\/application\.rb)$/;
 const ENTRY_POINT_FILE = /(^|\/)(?:cmd\/[^/]+\/main\.go|src\/(?:main|lib)\.rs|main\.go|bin\/[^/]+)$/;
 
-// Files belonging directly to `dir`, excluding nested sibling components and skip segments.
-export function componentFiles(files: string[], dir: string, otherComponentDirs: string[] = []): string[] {
+// Files belonging directly to `dir`, excluding nested sibling components, git submodules, and skip segments.
+export function componentFiles(files: string[], dir: string, otherComponentDirs: string[] = [], submodules: readonly string[] = []): string[] {
   const nested = otherComponentDirs.filter((other) => other !== dir && (dir === "." || other.startsWith(`${dir}/`)));
   return files.filter((f) => {
     if (dir !== "." && f !== dir && !f.startsWith(`${dir}/`)) return false;
     if (nested.some((other) => f === other || f.startsWith(`${other}/`))) return false;
+    if (isUnderSubmodule(f, submodules)) return false;
     const rel = dir === "." ? f : f.slice(dir.length + 1);
     const segs = rel.split("/").slice(0, -1);
     if (segs.some((s) => SKIP_SEGMENT.test(s) && s !== ".agent-readiness")) return false;
@@ -106,8 +118,8 @@ export function componentFiles(files: string[], dir: string, otherComponentDirs:
 
 // Durable structural files under a component (or repo root for single-component repos) used for
 // archetype classification, emulation discovery, and contract/migration checks.
-export function structuralArtifacts(files: string[], dir: string, otherComponentDirs: string[] = []): StructuralArtifacts {
-  const owned = componentFiles(files, dir, otherComponentDirs);
+export function structuralArtifacts(files: string[], dir: string, otherComponentDirs: string[] = [], submodules: readonly string[] = []): StructuralArtifacts {
+  const owned = componentFiles(files, dir, otherComponentDirs, submodules);
   return {
     migrations: owned.filter((f) => MIGRATION_PATH.test(f)),
     composeFiles: owned.filter((f) => COMPOSE_FILE.test(f)),

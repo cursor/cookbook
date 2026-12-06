@@ -50,13 +50,14 @@ import { onTeardown, removeOrphanedTempDirs, tempDir, tryRemoveTree } from "./te
 import type { TempDir } from "./teardown.ts";
 import { addDays, assertFreeSpace, containedPath, exists, fail, treeBytes, listFiles, randomHex, readJson, readText, sha256, today, writeJson } from "./util.ts";
 import { commandsFor } from "./score.ts";
-import { BUDGET_OUT, CUT_OFF, componentContract, componentInstructions, needsRepoWideExecutor } from "./scope.ts";
+import { BUDGET_OUT, CUT_OFF, completedReplayComponents, componentContract, componentInstructions, componentsContract, needsRepoWideExecutor, needsRepoWideExecutorFor } from "./scope.ts";
 import { guideFolders, makeRecipe, ownPackageNames } from "./static.ts";
 import { SUPPORTED_DOC, notSupportedReason } from "./support.ts";
 import { HELD_OUT_NETWORK, heldOutBudget, heldOutCheck } from "./heldout.ts";
 import type { HeldOutInput } from "./heldout.ts";
 import { loadSealedAudit, readHistory } from "./history.ts";
-import { paths, plantSeed, refreshTree } from "./workspace.ts";
+import { cleanTempPrefix, paths, plantSeed, refreshTree } from "./workspace.ts";
+import type { ResumeState } from "./workspace.ts";
 import { GIT_IDENTITY_CONFIG, canCutNetwork, canaryFailure, detectDisposableVm, normalizedEnv, offlineCommand, provesIn, runCanary, thisMachine, unclearMachineNote } from "./proofenv.ts";
 import type { Canary, ProofEnv, VmDetection } from "./proofenv.ts";
 import { loadRubric } from "./rubric.ts";
@@ -1049,6 +1050,12 @@ export interface ReplayOptions {
   vm?: VmDetection | null;
   // --held-out: after every other check, the held-out check on recent changes, on its own budget.
   heldOut?: boolean;
+  // --resume: skip components that already completed replay cleanly in this open draft.
+  resume?: boolean;
+  // Saved checkpoint state from `.agent-readiness/work/<id>/resume.json`, when resuming.
+  resumeState?: ResumeState | null;
+  // Invoked after each component (or instructions) completes cleanly so callers can persist progress.
+  onCheckpoint?: (componentId: string, instructionsDone: boolean) => void;
 }
 
 // The ecosystem one of the audit's installs runs: the root's for a repo-wide one.
@@ -1988,6 +1995,23 @@ export async function runContracts(exs: Executors, contract: ContractCommand[], 
   return out;
 }
 
+// When targeting a single component in a multi-component repo (`replay --component <id>`), bind
+// any inherited repo-wide (`*`) build/lint/typecheck/test command to a component-scoped contract
+// entry so its result never contaminates un-replayed sibling components with Level 0 (or a pass).
+function bindScopedRepoCommands(audit: Audit, activeContract: ContractCommand[], targetComponent: string): ContractCommand[] {
+  const SCOPABLE: ReadonlySet<CommandKind> = new Set(["build", "lint", "typecheck", "test"]);
+  return activeContract.map((cmd) => {
+    if (cmd.component !== "*" || !SCOPABLE.has(cmd.kind)) return cmd;
+    const scopedId = `${cmd.id}--${targetComponent}`;
+    let existing = audit.contract.find((c) => c.id === scopedId);
+    if (!existing) {
+      existing = { ...cmd, id: scopedId, component: targetComponent };
+      audit.contract.push(existing);
+    }
+    return existing;
+  });
+}
+
 export async function replay(audit: Audit, repo: string, tree: string, rubric: Rubric, opts: ReplayOptions): Promise<void> {
   if (audit.tier === "read-only") fail("The read-only tier doesn't run repo code. Re-init with --tier local-exec.");
   if (!audit.profile) fail("Run `readiness scan` before `readiness replay`.");
@@ -1996,10 +2020,33 @@ export async function replay(audit: Audit, repo: string, tree: string, rubric: R
     return;
   }
   const profile = audit.profile;
-  const components = new Set(profile.components.filter((c) => c.assessed && (!opts.component || c.id === opts.component)).map((c) => c.id));
-  if (opts.component && components.size === 0) fail(`No assessed component named ${opts.component}`);
-  const activeContract = opts.component ? componentContract(audit.contract, opts.component) : audit.contract;
-  const repoWideNeeded = needsRepoWideExecutor(audit.contract, opts.component);
+  const allAssessed = profile.components.filter((c) => c.assessed);
+  const requested = new Set(allAssessed.filter((c) => !opts.component || c.id === opts.component).map((c) => c.id));
+  if (opts.component && requested.size === 0) fail(`No assessed component named ${opts.component}`);
+
+  const components = new Set(requested);
+  if (opts.resume) {
+    const done = completedReplayComponents(audit, opts.resumeState ?? null, { mutants: opts.mutants, heldOut: Boolean(opts.heldOut) });
+    const skipped = [...components].filter((id) => done.has(id));
+    if (skipped.length > 0) {
+      opts.log(`Resuming replay: skipping already-completed ${skipped.length === 1 ? "component" : "components"} (${skipped.join(", ")}).`);
+      for (const id of skipped) components.delete(id);
+    }
+    if (components.size === 0) {
+      if (!opts.instructions || opts.resumeState?.instructionsDone) {
+        opts.log("All target components are already completed in this draft; nothing left to replay.");
+        return;
+      }
+      opts.log("All target components are already completed; resuming remaining instruction replay.");
+    }
+  }
+
+  const isSubset = (Boolean(opts.component) && allAssessed.length > 1) || (Boolean(opts.resume) && components.size < allAssessed.length);
+  const rawContract = isSubset ? componentsContract(audit.contract, components) : audit.contract;
+  const activeContract = opts.component && allAssessed.length > 1 ? bindScopedRepoCommands(audit, rawContract, opts.component) : rawContract;
+  const repoWideNeeded = isSubset
+    ? needsRepoWideExecutorFor(activeContract, components) || (components.size === 0 && Boolean(opts.instructions))
+    : needsRepoWideExecutor(audit.contract, opts.component);
   for (const gone of reapOrphans(opts.runtime)) opts.log(`Removed ${gone}, left by an audit that was stopped before it could clean up.`);
   refreshTree(repo, audit.repo.commit, tree);
   // Everything from the copy on is undone in the finally, and on a signal or crash by teardown.ts.
@@ -2009,14 +2056,35 @@ export async function replay(audit: Audit, repo: string, tree: string, rubric: R
   const bytes = treeBytes(repo, audit.repo.commit);
   assertFreeSpace(tmpdir(), bytes === null ? null : 2 * bytes, "the replay's copy of the tree and the dependencies it installs there");
   const { exs, scratch, copyDir } = await openWithMountRetry(audit, tree, opts.log, (dir, hint) =>
-    checkExecutors(audit, makeExecutors(audit, dir, opts.runtime, opts.log, opts.image ?? audit.environment.imageOverride, opts.allowHost, repoWideNeeded, opts.vm, opts.budgetTotalMinutes, opts.component ? components : undefined), profile, opts.log, hint),
+    checkExecutors(audit, makeExecutors(audit, dir, opts.runtime, opts.log, opts.image ?? audit.environment.imageOverride, opts.allowHost, repoWideNeeded, opts.vm, opts.budgetTotalMinutes, isSubset && components.size > 0 ? components : undefined), profile, opts.log, hint),
   );
   try {
     recordHostConsent(audit, repo);
-    await replayIn(audit, repo, tree, rubric, opts, exs, copyDir, before, components);
+    await replayIn(audit, repo, tree, rubric, opts, exs, copyDir, before, components, activeContract, isSubset);
     // Recorded after the install rows the replay wrote as blocked, so it is the install's result.
+    // When replaying a strict subset (`--component` or `--resume`), scope declared build failures
+    // to the targeted components so un-replayed siblings never receive a false Level 0.
     const found = exs.declaredFailure;
-    if (found) addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "clean.install", component: "*", kind: "install", contractId: audit.contract.find((c) => c.kind === "install" && c.component === "*")?.id, strength: "clean_replay", where: "container", result: found.result, summary: found.summary, ...(found.blocked ? { blocked: found.blocked } : { attribution: { verdict: "repo" as const, basis: "static" as const, detail: found.summary, grounds: [{ kind: "static_fact" as const, at: ".cursor/Dockerfile", rule: found.reason }] } }) });
+    if (found) {
+      const targets = isSubset && components.size > 0 ? [...components] : ["*"];
+      const installContractId = audit.contract.find((c) => c.kind === "install" && c.component === "*")?.id;
+      for (const comp of targets) {
+        addEvidence(audit, {
+          checkId: "bootstrap.cold_replay",
+          condition: "clean.install",
+          component: comp,
+          kind: "install",
+          contractId: installContractId,
+          strength: "clean_replay",
+          where: "container",
+          result: found.result,
+          summary: found.summary,
+          ...(found.blocked
+            ? { blocked: found.blocked }
+            : { attribution: { verdict: "repo" as const, basis: "static" as const, detail: found.summary, grounds: [{ kind: "static_fact" as const, at: ".cursor/Dockerfile", rule: found.reason }] } }),
+        });
+      }
+    }
   } finally {
     try {
       exs.close();
@@ -2051,7 +2119,8 @@ export async function openWithMountRetry(
   open: (copyDir: string, hint?: string) => Promise<Executors>,
   bases: string[] = [tmpdir(), cacheBase()],
 ): Promise<{ exs: Executors; scratch: TempDir; copyDir: string }> {
-  let scratch = tempDir("readiness-replay-", bases[0]);
+  const replayPrefix = cleanTempPrefix("replay", audit.id);
+  let scratch = tempDir(replayPrefix, bases[0]);
   try {
     let copyDir = join(scratch.path, "work");
     copyWorkTree(tree, copyDir);
@@ -2065,7 +2134,7 @@ export async function openWithMountRetry(
     }
     scratch.dispose();
     mkdirSync(bases[1], { recursive: true });
-    scratch = tempDir("readiness-replay-", bases[1]);
+    scratch = tempDir(replayPrefix, bases[1]);
     copyDir = join(scratch.path, "work");
     copyWorkTree(tree, copyDir);
     delete audit.environment.notRun;
@@ -2236,33 +2305,47 @@ export function auditRubyIntegrity(
   }
 }
 
-async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric, opts: ReplayOptions, exs: Executors, copyDir: string, before: Map<string, string>, components: Set<string>): Promise<void> {
+async function replayIn(
+  audit: Audit,
+  repo: string,
+  tree: string,
+  rubric: Rubric,
+  opts: ReplayOptions,
+  exs: Executors,
+  copyDir: string,
+  before: Map<string, string>,
+  components: Set<string>,
+  activeContract: ContractCommand[],
+  isSubset: boolean,
+): Promise<void> {
   const profile = audit.profile!;
   const ex = exs.repo;
   const progress = new Progress(opts.log);
   for (const g of exs.groups) progress.watch(g.ex);
   const registryValues = registryValuesOf(audit);
-  const activeContract = opts.component ? componentContract(audit.contract, opts.component) : audit.contract;
-  const floors = opts.component ? Object.fromEntries(Object.entries(budgetFloors(profile)).filter(([id]) => id === opts.component)) : budgetFloors(profile);
+  const floors = isSubset ? Object.fromEntries(Object.entries(budgetFloors(profile)).filter(([id]) => components.has(id))) : budgetFloors(profile);
   const budget = newBudget(opts.budgetComponentMinutes, opts.budgetTotalMinutes, floors);
   const firstRow = audit.evidence.length;
-  const results = await runContracts(exs, activeContract, {
-    components,
-    reruns: rubric.attribution?.reruns ?? [],
-    ground: (rex, r) => groundContext(audit, rex, r),
-    budget,
-    registryValues,
-    tree,
-    profile,
-    workspacePackages: workspacePackages(copyDir, profile),
-    onResult: (r) => opts.log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${r.blocked ? "blocked" : r.status}${r.outcome ? ` in ${fmtDuration(r.outcome.durationMs)}` : ""}${r.blocked ? ` (${r.blocked})` : r.diagnosis ? ` (${r.diagnosis.detail})` : r.note ? ` (${r.note})` : ""}`),
-  });
+  const results = components.size > 0
+    ? await runContracts(exs, activeContract, {
+        components,
+        reruns: rubric.attribution?.reruns ?? [],
+        ground: (rex, r) => groundContext(audit, rex, r),
+        budget,
+        registryValues,
+        tree,
+        profile,
+        workspacePackages: workspacePackages(copyDir, profile),
+        onResult: (r) => opts.log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${r.blocked ? "blocked" : r.status}${r.outcome ? ` in ${fmtDuration(r.outcome.durationMs)}` : ""}${r.blocked ? ` (${r.blocked})` : r.diagnosis ? ` (${r.diagnosis.detail})` : r.note ? ` (${r.note})` : ""}`),
+      })
+    : [];
   recordNetwork(audit, exs);
   const rubyProbes = await probeRubyContainers(audit, profile, results, exs, components);
   auditRubyIntegrity(audit, profile, tree, results, exs, components, rubyProbes);
   // Components whose own install ran and passed must not be contaminated by an unrelated failing
-  // or blocked repo-wide install (`component: "*"`): scope the repo-wide install failure to the
-  // components that actually depend on it.
+  // or blocked repo-wide install (`component: "*"`), and subset replays (`--component` / `--resume`)
+  // must scope shared `*` install rows to the targeted components so un-replayed siblings never
+  // receive a false Level 0.
   const passedOwnInstalls = new Set(results.filter((r) => r.cmd.kind === "install" && r.cmd.component !== "*" && r.status === "pass").map((r) => r.cmd.component));
   const ownRanInstalls = new Set(results.filter((r) => r.cmd.kind === "install" && r.cmd.component !== "*" && r.status !== "not_run").map((r) => r.cmd.component));
   for (const r of orderPhaseResults(results)) {
@@ -2277,7 +2360,7 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
       const failed = audit.environment.tools?.find((t) => !t.added && (t.spec.split(/[@=]/)[0] === tool || t.spec === tool || LANGUAGES.some((l) => l.replay?.specFor?.(tool) === t.spec)));
       if (failed) r.blocked += `: the audit couldn't add ${failed.spec} to it on this machine`;
     }
-    if (r.cmd.kind === "install" && r.cmd.component === "*" && r.status !== "pass" && !r.blocked && passedOwnInstalls.size > 0) {
+    if (r.cmd.kind === "install" && r.cmd.component === "*" && ((r.status !== "pass" && !r.blocked && passedOwnInstalls.size > 0) || (isSubset && components.size > 0))) {
       const affected = [...components].filter((id) => !ownRanInstalls.has(id));
       for (const comp of affected) evidenceFromPhase(audit, rex, { ...r, cmd: { ...r.cmd, component: comp } }, registryValues);
     } else {
@@ -2286,7 +2369,13 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
     credentialFromOutput(audit, r.diagnosis);
   }
   // After every run they follow, so the log reads offline, online, offline again.
-  for (const r of results) confirmationEvidence(audit, r.executor ?? ex, r, registryValues);
+  for (const r of results) {
+    if (isSubset && r.cmd.component === "*" && components.size > 0) {
+      for (const comp of components) confirmationEvidence(audit, r.executor ?? ex, { ...r, cmd: { ...r.cmd, component: comp } }, registryValues);
+    } else {
+      confirmationEvidence(audit, r.executor ?? ex, r, registryValues);
+    }
+  }
   const allInstalls = results.filter((r) => r.cmd.kind === "install");
   // When this machine blocked the shared install, the components' own frozen installs stand in for it.
   const installs = allInstalls.some((r) => r.cmd.fallbackFor) ? allInstalls.filter((r) => r.cmd.fallbackFor || !r.blocked) : allInstalls;
@@ -2342,18 +2431,25 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
         if (c === null) return lang === "ruby";
         return c.failed > 0 || c.total === 0 || (c.total > 0 && c.passed === 0);
       };
+      const checkpointComp = () => {
+        const compCut = audit.evidence.slice(firstRow).some((e) => e.component === comp && e.blocked === BUDGET_OUT);
+        if (!compCut) opts.onCheckpoint?.(comp, false);
+      };
       if (!testRes || testRuns.length < mine.size || installUndetermined || testRuns.some((r) => r.status !== "pass" || invalidCounts(r))) {
         addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary: testRes ? "tests must pass cleanly before faults can be planted" : "no test command found" });
+        checkpointComp();
         continue;
       }
       if (testRuns.some((r) => r.blocked)) {
         addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary: "faults weren't planted: the network couldn't be switched off for the test phase", blocked: NETWORK_ON });
+        checkpointComp();
         continue;
       }
       // Tests that passed only with the network on get it for the planted faults as well.
       const needsNetwork = testRuns.some((r) => r.networkOn);
       if (needsNetwork && !ex.online?.()) {
         addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary: `faults weren't planted: ${NEEDS_NETWORK}`, blocked: NEEDS_NETWORK });
+        checkpointComp();
         continue;
       }
       const plant = async (): Promise<void> => {
@@ -2405,14 +2501,18 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
       } finally {
         if (needsNetwork) ex.offline();
       }
+      const compCut = audit.evidence.slice(firstRow).some((e) => e.component === comp && e.blocked === BUDGET_OUT);
+      if (!compCut) opts.onCheckpoint?.(comp, false);
     }
   } else {
     for (const comp of components) {
       const cex = exs.forComponent(comp);
       addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp, strength: cex.strength, where: cex.where, result: "not_run", summary: NO_MUTANTS, skipped: "--no-mutants" });
+      const compCut = audit.evidence.slice(firstRow).some((e) => e.component === comp && e.blocked === BUDGET_OUT);
+      if (!compCut) opts.onCheckpoint?.(comp, false);
     }
   }
-  if (opts.instructions) {
+  if (opts.instructions && !(opts.resume && opts.resumeState?.instructionsDone)) {
     const blocked = installs.find((r) => r.blocked)?.blocked;
     const allInstructions = audit.instructions;
     if (opts.component) audit.instructions = componentInstructions(allInstructions, profile, opts.component);
@@ -2421,12 +2521,18 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
     } finally {
       if (opts.component) audit.instructions = allInstructions;
     }
+    const insCut = audit.instructions.some((i) => i.reason === CUT_OFF);
+    if (!insCut && !opts.component) opts.onCheckpoint?.("*", true);
   }
   if (opts.heldOut) {
     const inputs = [...components].map((comp) => heldOutInput(audit, exs, results, comp));
     const record = await heldOutCheck({ repo, tree, commit: audit.repo.commit, seed: plantSeed(audit, { tree, createdAt: audit.createdAt }), rubric, since: addDays(today(), -rubric.components.historyDays), budget: heldOutBudget(), write: writeStamped, log: opts.log }, inputs);
     const ran = new Set(record.components.map((c) => c.component));
     audit.heldOut = { ...record, components: [...(audit.heldOut?.components ?? []).filter((c) => !ran.has(c.component)), ...record.components] };
+    for (const comp of components) {
+      const compCut = audit.evidence.slice(firstRow).some((e) => e.component === comp && e.blocked === BUDGET_OUT);
+      if (!compCut) opts.onCheckpoint?.(comp, Boolean(opts.resumeState?.instructionsDone));
+    }
   }
   const totalOut = Date.now() - budget.startedAt > budget.totalMs;
   const cut = [...new Set(audit.evidence.slice(firstRow).filter((e) => e.blocked === BUDGET_OUT).map((e) => e.component ?? "*"))];

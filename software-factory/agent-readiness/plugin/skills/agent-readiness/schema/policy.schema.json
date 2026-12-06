@@ -103,6 +103,21 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "include": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "exclude": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "inheritRoot": { "type": "boolean" },
+        "assessed": { "type": "boolean" },
+        "language": { "enum": ["ts", "js", "py", "go", "rust", "java", "kotlin", "csharp", "php", "ruby", "other"] },
+        "packageManager": { "enum": ["npm", "pnpm", "yarn", "bun", "pip", "uv", "poetry", "go", "cargo", "maven", "gradle", "nuget", "composer", "bundler"] },
         "archetype": { "enum": ["library", "cli", "service", "app"] },
         "commands": {
           "type": "array",

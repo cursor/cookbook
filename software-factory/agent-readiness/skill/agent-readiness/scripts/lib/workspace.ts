@@ -159,6 +159,19 @@ export function compareUpstreamRelease(
 export interface LocalInfo {
   tree: string;
   createdAt: string;
+  scope?: string;
+}
+
+export interface ResumeState {
+  auditId: string;
+  commit: string;
+  rubric: string;
+  scope: string | null;
+  mutants: boolean;
+  heldOut: boolean;
+  completedComponents: string[];
+  instructionsDone: boolean;
+  updatedAt: string;
 }
 
 export interface InitOptions {
@@ -168,12 +181,45 @@ export interface InitOptions {
   registryEnv: string[];
   inheritEnv: boolean;
   force: boolean;
+  scope?: string;
+}
+
+// Sanitizes a temp-folder prefix so every temp dir created by the scripts stays cleanly named,
+// readable, and always starts with `readiness-` for teardown.ts and cleanup.ts tracking.
+export function cleanTempPrefix(kind: string, label?: string): string {
+  const safeKind = kind.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "tmp";
+  if (!label) return `readiness-${safeKind}-`;
+  const safeLabel = label
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "")
+    .slice(0, 36);
+  return safeLabel ? `readiness-${safeKind}-${safeLabel}-` : `readiness-${safeKind}-`;
+}
+
+// Returns the repository's canonical short slug from `remote.origin.url` (even when checked out in
+// a temporary clone folder like `/tmp/es-full`), falling back to `basename(repo)`.
+export function canonicalRepoSlug(repo: string): string {
+  const remote = git(["config", "--get", "remote.origin.url"], repo);
+  if (remote.ok && remote.stdout.trim()) {
+    const raw = remote.stdout.trim().replace(/\/+$/, "").replace(/\.git$/, "");
+    const tail = raw.split(/[:/]/).filter(Boolean).pop();
+    if (tail) return tail;
+  }
+  return basename(repo);
 }
 
 function repoName(repo: string): string {
   const remote = git(["config", "--get", "remote.origin.url"], repo);
   if (remote.ok && remote.stdout.trim()) {
-    const m = remote.stdout.trim().match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/);
+    const raw = remote.stdout.trim().replace(/\/+$/, "");
+    // Local filesystem clone remote (e.g. /agent/repos/everysphere or file:///...): use the repo slug.
+    if (raw.startsWith("/") || raw.startsWith("file://")) {
+      const slug = raw.replace(/^file:\/\//, "").replace(/\.git$/, "").split("/").filter(Boolean).pop();
+      if (slug) return slug;
+    }
+    const m = raw.match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/);
     if (m) return m[1];
   }
   return basename(repo);
@@ -222,7 +268,7 @@ function cloneCommit(repo: string, commit: string, dest: string, hooks: string):
 
 // Streamed through a file on disk, so a large repo never sits in memory.
 function archiveCommit(repo: string, commit: string, dest: string): void {
-  const dir = tempDir("readiness-archive-");
+  const dir = tempDir(cleanTempPrefix("archive", commit.slice(0, 7)));
   try {
     const tar = join(dir.path, "tree.tar");
     execFileSync("git", ["archive", "--format=tar", "-o", tar, commit], { cwd: repo, stdio: ["ignore", "ignore", "pipe"] });
@@ -232,30 +278,97 @@ function archiveCommit(repo: string, commit: string, dest: string): void {
   }
 }
 
-function gitlinks(repo: string, commit: string): { path: string; sha: string }[] {
-  const r = git(["ls-tree", "-r", "-z", "--full-tree", commit], repo);
-  return r.stdout
-    .split("\0")
-    .map((e) => e.match(/^160000 commit ([0-9a-f]{40})\t(.+)$/s))
-    .filter((m): m is RegExpMatchArray => Boolean(m))
-    .map((m) => ({ sha: m[1], path: m[2] }));
+function safeSubmoduleRelPath(raw: string): string | null {
+  const cleaned = raw.trim().replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+  if (!cleaned || cleaned === "." || isAbsolute(cleaned) || /^[A-Za-z]:[\\/]/.test(cleaned)) return null;
+  const parts = cleaned.split("/");
+  if (parts.some((p) => p === ".." || p === ".")) return null;
+  return cleaned;
 }
 
-// A submodule comes from the host's own checkout of it, never from its remote.
-function copySubmodules(repo: string, commit: string, dest: string, info: TreeInfo, prefix: string): void {
+function gitlinks(repo: string, commit: string): { path: string; sha: string }[] {
+  const r = git(["ls-tree", "-r", "-z", "--full-tree", commit], repo);
+  if (!r.ok) return [];
+  const out: { path: string; sha: string }[] = [];
+  for (const entry of r.stdout.split("\0")) {
+    const m = entry.match(/^160000 commit ([0-9a-f]{40,64})\t(.+)$/s);
+    if (!m) continue;
+    const safePath = safeSubmoduleRelPath(m[2]);
+    if (safePath) out.push({ sha: m[1], path: safePath });
+  }
+  return out;
+}
+
+// Parses `.gitmodules` `path = ...` entries safely (without running git config or shell hooks).
+export function parseGitmodulesPaths(text: string): string[] {
+  const out = new Set<string>();
+  for (const raw of text.split(/\r?\n/)) {
+    const m = raw.match(/^\s*path\s*=\s*(.+?)\s*$/);
+    if (!m) continue;
+    const unquoted = m[1].replace(/^["']|["']$/g, "");
+    const safe = safeSubmoduleRelPath(unquoted);
+    if (safe) out.add(safe);
+  }
+  return [...out].sort();
+}
+
+// Lists every git submodule path at `commit` (combining 160000 gitlinks and `.gitmodules`),
+// safely ignoring malformed or traversal paths.
+export function listSubmodulePaths(repo: string, commit = "HEAD"): string[] {
+  const found = new Set<string>();
+  for (const link of gitlinks(repo, commit)) found.add(link.path);
+  const gm = git(["show", `${commit}:.gitmodules`], repo);
+  if (gm.ok && gm.stdout) {
+    for (const p of parseGitmodulesPaths(gm.stdout)) found.add(p);
+  } else {
+    const gmFile = join(repo, ".gitmodules");
+    if (exists(gmFile)) {
+      try {
+        for (const p of parseGitmodulesPaths(readText(gmFile))) found.add(p);
+      } catch {
+        // Ignore unreadable .gitmodules.
+      }
+    }
+  }
+  return [...found].sort();
+}
+
+// A submodule comes from the host's own checkout of it, never from its remote. Corrupted, cyclic,
+// or unexportable submodules are recorded in `submodulesMissing` instead of crashing the audit.
+function copySubmodules(repo: string, commit: string, dest: string, info: TreeInfo, prefix: string, seen: Set<string>): void {
   for (const { path, sha } of gitlinks(repo, commit)) {
     const src = join(repo, path);
-    const top = exists(src) ? git(["rev-parse", "--show-toplevel"], src).stdout.trim() : "";
-    const own = top && exists(top) && realpathSync(top) === realpathSync(src);
-    if (!own || !git(["cat-file", "-e", `${sha}^{commit}`], src).ok) {
+    let own = false;
+    let srcReal = "";
+    try {
+      if (exists(src)) {
+        const topRes = git(["rev-parse", "--show-toplevel"], src);
+        const top = topRes.ok ? topRes.stdout.trim() : "";
+        if (top && exists(top)) {
+          srcReal = realpathSync(src);
+          own = realpathSync(top) === srcReal;
+        }
+      }
+    } catch {
+      own = false;
+    }
+    if (!own || !srcReal || seen.has(srcReal) || !git(["cat-file", "-e", `${sha}^{commit}`], src).ok) {
       info.submodulesMissing.push(prefix + path);
       continue;
     }
     const target = join(dest, path);
-    removeTree(target);
-    const sub = exportTree(src, sha, target);
-    info.submodulesMissing.push(...sub.submodulesMissing.map((s) => `${prefix}${path}/${s}`));
-    info.lfsPointers.push(...sub.lfsPointers.map((s) => `${prefix}${path}/${s}`));
+    const nextSeen = new Set(seen);
+    nextSeen.add(srcReal);
+    try {
+      removeTree(target);
+      const sub = exportTreeInternal(src, sha, target, nextSeen);
+      info.submodulesMissing.push(...sub.submodulesMissing.map((s) => `${prefix}${path}/${s}`));
+      info.lfsPointers.push(...sub.lfsPointers.map((s) => `${prefix}${path}/${s}`));
+    } catch {
+      tryRemoveTree(target);
+      ensureDir(target);
+      info.submodulesMissing.push(prefix + path);
+    }
   }
 }
 
@@ -275,25 +388,35 @@ function fillLfs(repo: string, dest: string, hooks: string, info: TreeInfo): voi
   info.lfsPointers.push(...pointers());
 }
 
-// The commit comes from the draft, so it must be a full object id and never reaches a shell.
-// The tree is a clean checkout of that one commit with its .git, submodules and LFS files, as CI
-// would check it out, so tools and tests that read git see a repository.
-export function exportTree(repo: string, commit: string, dest: string): TreeInfo {
-  if (!/^[0-9a-f]{40}$/.test(commit)) fail(`Not a commit id: ${commit}`);
+function exportTreeInternal(repo: string, commit: string, dest: string, seen: Set<string>): TreeInfo {
+  if (!/^[0-9a-f]{40,64}$/.test(commit)) fail(`Not a commit id: ${commit}`);
   ensureDir(dest);
   const bytes = treeBytes(repo, commit);
   assertFreeSpace(dest, bytes === null ? null : 2 * bytes, `a clean checkout of ${commit.slice(0, 7)}, which keeps a one-commit git copy beside the files`);
-  const hooksDir = tempDir("readiness-nohooks-");
+  const hooksDir = tempDir(cleanTempPrefix("nohooks", commit.slice(0, 7)));
   const hooks = hooksDir.path;
   try {
     const info: TreeInfo = { git: cloneCommit(repo, commit, dest, hooks), submodulesMissing: [], lfsPointers: [] };
     if (!info.git) archiveCommit(repo, commit, dest);
-    copySubmodules(repo, commit, dest, info, "");
+    copySubmodules(repo, commit, dest, info, "", seen);
     if (info.git) fillLfs(repo, dest, hooks, info);
     return info;
   } finally {
     hooksDir.dispose();
   }
+}
+
+// The commit comes from the draft, so it must be a full object id and never reaches a shell.
+// The tree is a clean checkout of that one commit with its .git, submodules and LFS files, as CI
+// would check it out, so tools and tests that read git see a repository.
+export function exportTree(repo: string, commit: string, dest: string): TreeInfo {
+  const seen = new Set<string>();
+  try {
+    seen.add(realpathSync(repo));
+  } catch {
+    // Ignore if repo path cannot be realpath'd before export.
+  }
+  return exportTreeInternal(repo, commit, dest, seen);
 }
 
 // The audit tree's path is printed and anything can write to it, so every step that reads or
@@ -313,7 +436,7 @@ export function commitReader(repo: string, commit: string): (path: string) => st
 }
 
 export function scratchTree(repo: string, commit: string): { dir: string; dispose: () => void } {
-  const parent = tempDir("readiness-scratch-");
+  const parent = tempDir(cleanTempPrefix("scratch", commit.slice(0, 7)));
   const dir = join(parent.path, "tree");
   try {
     exportTree(repo, commit, dir);
@@ -413,7 +536,7 @@ export function initAudit(opts: InitOptions): { audit: Audit; local: LocalInfo; 
     outcomes: null,
     narration: null,
   };
-  const local: LocalInfo = { tree, createdAt: audit.createdAt };
+  const local: LocalInfo = { tree, createdAt: audit.createdAt, ...(opts.scope ? { scope: opts.scope } : {}) };
   writeRecordsIgnore(p);
   writeJson(join(p.work, id, "local.json"), local);
   saveDraft(p, audit);
@@ -421,6 +544,54 @@ export function initAudit(opts: InitOptions): { audit: Audit; local: LocalInfo; 
   attachAudit(opts.repo, id);
   draftDir.keep();
   return { audit, local, paths: p, abandoned: current };
+}
+
+export function saveLocal(p: Paths, id: string, local: LocalInfo): void {
+  writeJson(join(p.work, id, "local.json"), local);
+}
+
+export function resumeFile(p: Paths, id: string): string {
+  return join(p.work, id, "resume.json");
+}
+
+export function loadResumeState(p: Paths, id: string): ResumeState | null {
+  const f = resumeFile(p, id);
+  if (!exists(f)) return null;
+  try {
+    const parsed = readJson<ResumeState>(f);
+    if (!parsed || parsed.auditId !== id || !Array.isArray(parsed.completedComponents)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveResumeState(p: Paths, state: ResumeState): void {
+  writeJson(resumeFile(p, state.auditId), { ...state, updatedAt: nowIso() });
+}
+
+export function recordCompletedComponent(
+  p: Paths,
+  audit: Audit,
+  componentId: string,
+  opts: { scope?: string | null; mutants: boolean; heldOut: boolean; instructionsDone?: boolean },
+): ResumeState {
+  const existing = loadResumeState(p, audit.id);
+  const completed = new Set(existing?.commit === audit.repo.commit ? existing.completedComponents : []);
+  if (componentId && componentId !== "*") completed.add(componentId);
+  const state: ResumeState = {
+    auditId: audit.id,
+    commit: audit.repo.commit,
+    rubric: audit.rubric,
+    scope: opts.scope ?? existing?.scope ?? null,
+    mutants: opts.mutants,
+    heldOut: opts.heldOut,
+    completedComponents: [...completed].sort(),
+    instructionsDone: opts.instructionsDone ?? existing?.instructionsDone ?? false,
+    updatedAt: nowIso(),
+  };
+  saveResumeState(p, state);
+  return state;
 }
 
 // Rubrics up to 2026-11-alpha promise fresh faults each audit; a rubric that sets
