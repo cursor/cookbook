@@ -961,6 +961,153 @@ const EXTERNAL_VENDOR_SDKS: { vendor: string; re: RegExp }[] = [
   { vendor: "adyen", re: /\b@adyen\/api-library|adyen\b/i },
 ];
 
+function extractPyprojectRuntimeDeps(text: string): string {
+  const out: string[] = [];
+  const lines = text.split("\n");
+  let section = "";
+  let inArray = false;
+  for (const raw of lines) {
+    const clean = raw.replace(/#.*$/, "");
+    const trimmed = clean.trim();
+    if (!trimmed) continue;
+    const header = trimmed.match(/^\[([^\]]+)\]$/);
+    if (header) {
+      section = header[1].trim();
+      inArray = false;
+      continue;
+    }
+    if (section === "project") {
+      if (inArray) {
+        out.push(trimmed);
+        if (trimmed.includes("]")) inArray = false;
+        continue;
+      }
+      const depMatch = trimmed.match(/^dependencies\s*=\s*(\[.*)$/);
+      if (depMatch) {
+        out.push(depMatch[1]);
+        if (!depMatch[1].includes("]")) inArray = true;
+      }
+    } else if (section === "tool.poetry.dependencies") {
+      if (!/^python\s*=/.test(trimmed)) out.push(trimmed);
+    } else if (section === "tool.flit.metadata") {
+      if (inArray) {
+        out.push(trimmed);
+        if (trimmed.includes("]")) inArray = false;
+        continue;
+      }
+      const reqMatch = trimmed.match(/^requires\s*=\s*(\[.*)$/);
+      if (reqMatch) {
+        out.push(reqMatch[1]);
+        if (!reqMatch[1].includes("]")) inArray = true;
+      }
+    }
+  }
+  return out.join("\n");
+}
+
+function extractGoModRequires(text: string): string {
+  const out: string[] = [];
+  const lines = text.split("\n");
+  let inBlock = false;
+  for (const raw of lines) {
+    const clean = raw.replace(/\/\/.*$/, "").trim();
+    if (!clean) continue;
+    if (inBlock) {
+      if (clean === ")") {
+        inBlock = false;
+        continue;
+      }
+      out.push(clean);
+      continue;
+    }
+    if (/^require\s*\($/.test(clean)) {
+      inBlock = true;
+      continue;
+    }
+    const single = clean.match(/^require\s+(.+)$/);
+    if (single && !single[1].startsWith("(")) out.push(single[1]);
+  }
+  return out.join("\n");
+}
+
+function extractCargoRuntimeDeps(text: string): string {
+  const out: string[] = [];
+  const lines = text.split("\n");
+  let inRuntimeDeps = false;
+  for (const raw of lines) {
+    const clean = raw.replace(/#.*$/, "");
+    const trimmed = clean.trim();
+    if (!trimmed) continue;
+    const header = trimmed.match(/^\[([^\]]+)\]$/);
+    if (header) {
+      const sec = header[1].trim();
+      const subDep = sec.match(/^(?:target\.[^.]+\.)?dependencies\.([A-Za-z0-9_-]+)$/);
+      if (subDep) {
+        out.push(`${subDep[1]} = {}`);
+        inRuntimeDeps = false;
+      } else {
+        inRuntimeDeps = sec === "dependencies" || /^target\..+\.dependencies$/.test(sec);
+      }
+      continue;
+    }
+    if (inRuntimeDeps) out.push(clean);
+  }
+  return out.join("\n");
+}
+
+function extractPomRuntimeDeps(text: string): string {
+  const withoutComments = text.replace(/<!--[\s\S]*?-->/g, "");
+  const withoutManaged = withoutComments.replace(/<dependencyManagement\b[^>]*>[\s\S]*?<\/dependencyManagement>/gi, "");
+  const out: string[] = [];
+  for (const block of withoutManaged.matchAll(/<dependencies\b[^>]*>([\s\S]*?)<\/dependencies>/gi)) {
+    for (const dep of block[1].matchAll(/<dependency\b[^>]*>([\s\S]*?)<\/dependency>/gi)) {
+      if (/<scope>\s*test\s*<\/scope>/i.test(dep[1])) continue;
+      out.push(dep[1]);
+    }
+  }
+  return out.join("\n");
+}
+
+function extractGradleRuntimeDeps(text: string): string {
+  const out: string[] = [];
+  for (const raw of text.split("\n")) {
+    const trimmed = raw.replace(/\/\/.*$/, "").trim();
+    if (/^(?:implementation|api|runtimeOnly|compileOnly|compile)\b/.test(trimmed)) out.push(trimmed);
+  }
+  return out.join("\n");
+}
+
+function extractRuntimeManifestChunk(rel: string, text: string): string {
+  const lower = rel.toLowerCase();
+  if (lower.endsWith("pyproject.toml")) return extractPyprojectRuntimeDeps(text);
+  if (/(?:^|\/)requirements[^/]*\.txt$/.test(lower)) {
+    return text
+      .split("\n")
+      .map((l) => l.replace(/#.*$/, "").trim())
+      .filter((l) => Boolean(l) && !l.startsWith("-"))
+      .join("\n");
+  }
+  if (lower.endsWith("go.mod")) return extractGoModRequires(text);
+  if (lower.endsWith("cargo.toml")) return extractCargoRuntimeDeps(text);
+  if (lower.endsWith("pom.xml")) return extractPomRuntimeDeps(text);
+  if (lower.endsWith("build.gradle") || lower.endsWith("build.gradle.kts")) return extractGradleRuntimeDeps(text);
+  if (lower.endsWith("composer.json")) {
+    try {
+      const doc = JSON.parse(text) as { require?: Record<string, string> };
+      return Object.keys(doc.require ?? {}).join("\n");
+    } catch {
+      return "";
+    }
+  }
+  if (/\.(?:cs|fs|vb)proj$/.test(lower)) {
+    return text
+      .split("\n")
+      .filter((l) => /<Project\b[^>]*\bSdk=|<PackageReference\b|<FrameworkReference\b/i.test(l))
+      .join("\n");
+  }
+  return text;
+}
+
 function manifestBlobFor(tree: string, comp: Component, files: string[]): { runtimeText: string; allText: string; pkg: (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null } {
   const dir = comp.path === "." ? tree : join(tree, comp.path);
   const pkg = readPackageJson(dir) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null;
@@ -982,18 +1129,16 @@ function manifestBlobFor(tree: string, comp: Component, files: string[]): { runt
       candidates.push(f);
     }
   }
-  const chunks = candidates.slice(0, 12).map((rel) => readText(join(tree, rel)));
-  const allText = chunks.join("\n");
-  // For pyproject.toml, separate [project.dependencies] from optional/dev dependencies when present.
-  let runtimeText = allText;
-  if (comp.language === "py" && /\[project\]/m.test(allText)) {
-    const stripped = allText
-      .replace(/^\[project\.optional-dependencies\][\s\S]*?(?=^\[|(?![\s\S]))/gm, "")
-      .replace(/^\[dependency-groups\][\s\S]*?(?=^\[|(?![\s\S]))/gm, "")
-      .replace(/^\[tool\.poetry\.group\.dev\.dependencies\][\s\S]*?(?=^\[|(?![\s\S]))/gm, "");
-    runtimeText = stripped;
+  const selected = candidates.slice(0, 12);
+  const allChunks: string[] = [];
+  const runtimeChunks: string[] = [];
+  for (const rel of selected) {
+    const text = readText(join(tree, rel));
+    allChunks.push(text);
+    const runtimeChunk = extractRuntimeManifestChunk(rel, text);
+    if (runtimeChunk) runtimeChunks.push(runtimeChunk);
   }
-  return { runtimeText, allText, pkg: null };
+  return { runtimeText: runtimeChunks.join("\n"), allText: allChunks.join("\n"), pkg: null };
 }
 
 export function detectBackingStores(tree: string, comp: Component, files: string[], policy: LoadedPolicy | null = null): string[] {
@@ -1142,33 +1287,33 @@ export function classifyComponentArchetype(
     if (hasMain && serviceSignals.length === 0) cliSignals.push("Go main package entry point");
     if (!hasMain && serviceSignals.length === 0) librarySignals.push("Go library module (no package main)");
   } else if (comp.language === "rust") {
-    const svcHit = allText.match(RUST_SERVICE_DEPS)?.[1];
+    const svcHit = runtimeText.match(RUST_SERVICE_DEPS)?.[1];
     if (svcHit) serviceSignals.push(`Rust server crate (${svcHit})`);
     const hasMainRs = artifacts.entryPoints.some((f) => f.endsWith("src/main.rs")) || /^\[\[bin\]\]/m.test(allText);
     const hasLibRs = artifacts.entryPoints.some((f) => f.endsWith("src/lib.rs")) || /^\[lib\]/m.test(allText);
-    const cliHit = allText.match(RUST_CLI_DEPS)?.[1];
+    const cliHit = runtimeText.match(RUST_CLI_DEPS)?.[1];
     if (cliHit) cliSignals.push(`Rust CLI crate (${cliHit})`);
     if (hasMainRs && serviceSignals.length === 0) cliSignals.push("Rust binary entry point (src/main.rs or [[bin]])");
     if (hasLibRs && !hasMainRs && serviceSignals.length === 0) librarySignals.push("Rust library crate (src/lib.rs)");
   } else if (comp.language === "java" || comp.language === "kotlin") {
-    const svcHit = allText.match(JVM_SERVICE_DEPS)?.[1];
+    const svcHit = runtimeText.match(JVM_SERVICE_DEPS)?.[1];
     if (svcHit) serviceSignals.push(`JVM server dependency (${svcHit})`);
     if (/java-library|maven-publish|<packaging>\s*jar\s*<\/packaging>/i.test(allText) || (serviceSignals.length === 0 && !/application/.test(allText))) {
       librarySignals.push("JVM library artifact");
     }
   } else if (comp.language === "csharp") {
-    const svcHit = allText.match(DOTNET_SERVICE_DEPS)?.[1];
+    const svcHit = runtimeText.match(DOTNET_SERVICE_DEPS)?.[1];
     if (svcHit) serviceSignals.push(`.NET web/service SDK (${svcHit})`);
     const isExe = /<OutputType>\s*Exe\s*<\/OutputType>|<PackAsTool>\s*true\s*<\/PackAsTool>/i.test(allText);
     if (isExe && serviceSignals.length === 0) cliSignals.push(".NET executable/tool project");
     if (!isExe && serviceSignals.length === 0) librarySignals.push(".NET class library project");
   } else if (comp.language === "php") {
-    const svcHit = allText.match(PHP_SERVICE_DEPS)?.[1];
+    const svcHit = runtimeText.match(PHP_SERVICE_DEPS)?.[1];
     if (svcHit) serviceSignals.push(`PHP web framework (${svcHit})`);
     if (artifacts.appConfigs.some((f) => /(^|\/)(?:artisan|bin\/console)$/.test(f))) appSignals.push("PHP application entry");
     if (/"type"\s*:\s*"library"/.test(allText) && serviceSignals.length === 0 && appSignals.length === 0) librarySignals.push('composer.json type "library"');
   } else if (comp.language === "ruby") {
-    const svcHit = allText.match(RUBY_SERVICE_DEPS)?.[1];
+    const svcHit = runtimeText.match(RUBY_SERVICE_DEPS)?.[1];
     if (svcHit) serviceSignals.push(`Ruby web framework (${svcHit})`);
     if (artifacts.appConfigs.some((f) => f.endsWith("config/application.rb"))) appSignals.push("Rails config/application.rb");
     if (ownedFiles.some((f) => f.endsWith(".gemspec")) && serviceSignals.length === 0 && appSignals.length === 0) librarySignals.push("Ruby gemspec library");

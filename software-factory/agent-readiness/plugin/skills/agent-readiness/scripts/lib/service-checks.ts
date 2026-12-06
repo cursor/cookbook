@@ -9,12 +9,12 @@ import { NESTED_RUNTIME_UNAVAILABLE, evaluateSandboxSkips } from "./emulation.ts
 import type { SandboxSkipEvaluation, TestcontainersPolicy } from "./emulation.ts";
 import type { ExternalApiMode, ReadinessProbe, ResolvedComponentPolicy } from "./policy.ts";
 import type { ArchetypeClassification, ServiceExemption } from "./profile.ts";
-import { runCommand } from "./run.ts";
+import { disposeHome, runCommand, scrubbedEnv } from "./run.ts";
 import type { RunOutcome } from "./run.ts";
 import { killProcessTree, onTeardown, verifyZeroOrphans } from "./teardown.ts";
 import type { TrackedProcess, ZeroOrphanReport } from "./teardown.ts";
 import type { ContractCommand, SettleBy } from "./types.ts";
-import { exists, git, readText } from "./util.ts";
+import { exists, git, readText, shellQuote } from "./util.ts";
 
 export type ServiceCheckId =
   | "service.emulated_deps"
@@ -332,6 +332,13 @@ export interface SmokeRequestSpec {
   cwd?: string;
 }
 
+export type BootSmokeExec = (
+  command: string,
+  cwd: string,
+  timeoutSec: number,
+  opts?: { env?: Record<string, string> },
+) => Promise<RunOutcome>;
+
 export interface BootSmokeInput {
   classification: ArchetypeClassification;
   policy: ResolvedComponentPolicy;
@@ -342,6 +349,10 @@ export interface BootSmokeInput {
   networkOff: boolean;
   env?: Record<string, string>;
   extraOrphans?: () => string[];
+  // Optional sandboxed executor (container or disposable VM) so untrusted repo code never runs on
+  // the raw host or sees raw host process.env.
+  exec?: BootSmokeExec;
+  execCwd?: string;
   // Optional overrides for deterministic unit testing without spawning real OS processes.
   probeFn?: (probe: ReadinessProbe) => Promise<{ ok: boolean; detail: string }>;
   smokeFn?: (smoke: SmokeRequestSpec) => Promise<{ ok: boolean; detail: string }>;
@@ -472,6 +483,239 @@ async function runSmokeRequest(smoke: SmokeRequestSpec, defaultCwd: string, env:
   }
 }
 
+const BOOT_SMOKE_BEGIN = "__READINESS_BOOT_SMOKE_BEGIN__";
+const BOOT_SMOKE_LOG = "__READINESS_BOOT_SMOKE_LOG__";
+const BOOT_SMOKE_END = "__READINESS_BOOT_SMOKE_END__";
+
+function buildProbeSnippet(probe: ReadinessProbe): string {
+  if ("url" in probe) {
+    const expected = probe.expectedStatus ?? 200;
+    return `http_probe ${shellQuote(probe.url)} ${shellQuote(String(expected))} "" 2000`;
+  }
+  if ("port" in probe) {
+    const host = probe.host ?? "127.0.0.1";
+    return `tcp_probe ${shellQuote(host)} ${shellQuote(String(probe.port))} 1500`;
+  }
+  return `cmd_probe ${shellQuote(probe.cmd)} ""`;
+}
+
+function buildSmokeSnippet(smoke: SmokeRequestSpec): string {
+  switch (smoke.kind) {
+    case "http": {
+      if (!smoke.url) return `DETAIL="HTTP smoke check missing url"; return 1`;
+      const expected = smoke.expectedStatus ?? 200;
+      return `http_probe ${shellQuote(smoke.url)} ${shellQuote(String(expected))} ${shellQuote(smoke.bodyContains ?? "")} 10000`;
+    }
+    case "command": {
+      if (!smoke.cmd) return `DETAIL="command smoke check missing cmd"; return 1`;
+      return `cmd_probe ${shellQuote(smoke.cmd)} ${shellQuote(smoke.cwd ?? "")}`;
+    }
+    default: {
+      const _exhaustive: never = smoke.kind;
+      return _exhaustive;
+    }
+  }
+}
+
+export function buildBootSmokeScript(startCommand: string, probe: ReadinessProbe, smoke: SmokeRequestSpec): string {
+  const timeoutSec = Math.max(1, Math.round(probe.timeoutSec ?? 30));
+  const intervalMs = Math.max(50, Math.round(probe.intervalMs ?? 250));
+  const sleepSec = (intervalMs / 1000).toFixed(3);
+  const probeSnippet = buildProbeSnippet(probe);
+  const smokeSnippet = buildSmokeSnippet(smoke);
+
+  return [
+    "set +e",
+    'LOG_FILE=$(mktemp "${TMPDIR:-/tmp}/readiness-boot-XXXXXX.log")',
+    'SVC_PID=""',
+    'EARLY_EXIT=0',
+    'EARLY_CODE=""',
+    'PROBE_OK=0',
+    'PROBE_ATTEMPTS=0',
+    'PROBE_DETAIL="probe did not run"',
+    'SMOKE_OK=0',
+    'SMOKE_DETAIL="not run"',
+    'ORPHANS=""',
+    'DETAIL=""',
+    "teardown_svc() {",
+    '  if [ -n "$SVC_PID" ]; then',
+    '    kill -TERM -- -"$SVC_PID" 2>/dev/null || true',
+    '    kill -TERM "$SVC_PID" 2>/dev/null || true',
+    "    for _w in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do",
+    '      kill -0 "$SVC_PID" 2>/dev/null || break',
+    "      sleep 0.075 2>/dev/null || sleep 1",
+    "    done",
+    '    if kill -0 "$SVC_PID" 2>/dev/null; then',
+    '      kill -KILL -- -"$SVC_PID" 2>/dev/null || true',
+    '      kill -KILL "$SVC_PID" 2>/dev/null || true',
+    "      sleep 0.15 2>/dev/null || sleep 1",
+    "    fi",
+    '    wait "$SVC_PID" 2>/dev/null || true',
+    "  fi",
+    "}",
+    'cleanup_all() { teardown_svc; rm -f "$LOG_FILE"; }',
+    "trap cleanup_all EXIT INT TERM",
+    "now_ms() {",
+    '  local ms; ms=$(date +%s%3N 2>/dev/null)',
+    '  case "$ms" in *[!0-9]*|"") echo $(( $(date +%s) * 1000 )) ;; *) echo "$ms" ;; esac',
+    "}",
+    "http_probe() {",
+    '  local url="$1" expected="$2" contains="$3" tms="$4"',
+    "  if command -v node >/dev/null 2>&1; then",
+    `    DETAIL=$(node -e 'const u=new URL(process.argv[1]),exp=Number(process.argv[2]),need=process.argv[3],tms=Number(process.argv[4]);const m=u.protocol==="https:"?require("node:https"):require("node:http");const req=m.request({hostname:u.hostname,port:u.port||(u.protocol==="https:"?443:80),path:u.pathname+u.search,method:"GET",timeout:tms},(res)=>{const c=[];res.on("data",(d)=>c.push(d));res.on("end",()=>{const code=res.statusCode??0,body=Buffer.concat(c).toString("utf8").slice(0,8192);const ok=exp?code===exp:(code>=200&&code<400);if(!ok){console.log("HTTP "+code+" from "+u.href);process.exit(1);}if(need&&!body.includes(need)){console.log("HTTP "+code+" body missing "+JSON.stringify(need));process.exit(1);}console.log("HTTP "+code+" from "+u.href);process.exit(0);});});req.on("timeout",()=>req.destroy(new Error("timeout")));req.on("error",(e)=>{console.log("HTTP probe "+u.href+" failed ("+e.message+")");process.exit(1);});req.end();' "$url" "$expected" "$contains" "$tms" 2>&1)`,
+    "    return $?",
+    "  fi",
+    "  if command -v python3 >/dev/null 2>&1; then",
+    `    DETAIL=$(python3 -c 'import sys,urllib.request,urllib.error\nurl,exp,need,tms=sys.argv[1],int(sys.argv[2]),sys.argv[3],int(sys.argv[4])/1000.0\ntry:\n  with urllib.request.urlopen(url,timeout=tms) as r:\n    code=r.getcode();body=r.read(8192).decode("utf-8","replace")\nexcept urllib.error.HTTPError as e:\n  code=e.code;body=e.read(8192).decode("utf-8","replace")\nexcept Exception as e:\n  print(f"HTTP probe {url} failed ({e})");sys.exit(1)\nok=(code==exp) if exp else (200<=code<400)\nif not ok:\n  print(f"HTTP {code} from {url}");sys.exit(1)\nif need and need not in body:\n  print(f"HTTP {code} body missing {need!r}");sys.exit(1)\nprint(f"HTTP {code} from {url}")' "$url" "$expected" "$contains" "$tms" 2>&1)`,
+    "    return $?",
+    "  fi",
+    "  if command -v curl >/dev/null 2>&1; then",
+    '    local body_file; body_file=$(mktemp "${TMPDIR:-/tmp}/readiness-http-XXXXXX")',
+    '    local code; code=$(curl -sS -o "$body_file" -w "%{http_code}" --max-time $(( (tms + 999) / 1000 )) "$url" 2>/dev/null)',
+    '    local rc=$?',
+    '    if [ "$rc" -ne 0 ] || [ -z "$code" ] || [ "$code" = "000" ]; then rm -f "$body_file"; DETAIL="HTTP probe $url failed (curl exit $rc)"; return 1; fi',
+    '    local ok=0',
+    '    if [ "$expected" -gt 0 ] 2>/dev/null; then [ "$code" -eq "$expected" ] && ok=1; else [ "$code" -ge 200 ] && [ "$code" -lt 400 ] && ok=1; fi',
+    '    if [ "$ok" -ne 1 ]; then rm -f "$body_file"; DETAIL="HTTP $code from $url"; return 1; fi',
+    '    if [ -n "$contains" ] && ! grep -Fq -- "$contains" "$body_file"; then rm -f "$body_file"; DETAIL="HTTP $code response body did not contain $contains"; return 1; fi',
+    '    rm -f "$body_file"; DETAIL="HTTP $code from $url"; return 0',
+    "  fi",
+    '  DETAIL="no HTTP probe client (node, python3, or curl) available"; return 1',
+    "}",
+    "tcp_probe() {",
+    '  local host="$1" port="$2" tms="$3"',
+    "  if command -v node >/dev/null 2>&1; then",
+    `    DETAIL=$(node -e 'const net=require("node:net");const h=process.argv[1],p=Number(process.argv[2]),t=Number(process.argv[3]);const s=net.createConnection({host:h,port:p});s.setTimeout(t,()=>{s.destroy();console.log("TCP "+h+":"+p+" timeout");process.exit(1);});s.once("connect",()=>{s.destroy();console.log("TCP "+h+":"+p+" listening");process.exit(0);});s.once("error",(e)=>{console.log("TCP "+h+":"+p+" failed ("+e.message+")");process.exit(1);});' "$host" "$port" "$tms" 2>&1)`,
+    "    return $?",
+    "  fi",
+    "  if command -v python3 >/dev/null 2>&1; then",
+    `    DETAIL=$(python3 -c 'import socket,sys\nh,p,t=sys.argv[1],int(sys.argv[2]),int(sys.argv[3])/1000.0\ntry:\n  s=socket.create_connection((h,p),timeout=t);s.close();print(f"TCP {h}:{p} listening")\nexcept Exception as e:\n  print(f"TCP {h}:{p} failed ({e})");sys.exit(1)' "$host" "$port" "$tms" 2>&1)`,
+    "    return $?",
+    "  fi",
+    '  if (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null; then DETAIL="TCP $host:$port listening"; return 0; fi',
+    '  DETAIL="TCP $host:$port failed"; return 1',
+    "}",
+    "cmd_probe() {",
+    '  local cmd="$1" subcwd="$2"',
+    '  if [ -n "$subcwd" ]; then (cd "$subcwd" && bash -c "$cmd") >/dev/null 2>&1; else bash -c "$cmd" >/dev/null 2>&1; fi',
+    '  local rc=$?',
+    '  if [ "$rc" -eq 0 ]; then DETAIL="command exited 0"; return 0; fi',
+    '  DETAIL="command exited $rc"; return 1',
+    "}",
+    "probe_once() {",
+    `  ${probeSnippet}`,
+    "}",
+    "smoke_once() {",
+    `  ${smokeSnippet}`,
+    "}",
+    "if command -v setsid >/dev/null 2>&1; then",
+    `  setsid bash -c ${shellQuote(startCommand)} >"$LOG_FILE" 2>&1 </dev/null &`,
+    "else",
+    "  set -m",
+    `  bash -c ${shellQuote(startCommand)} >"$LOG_FILE" 2>&1 </dev/null &`,
+    "fi",
+    "SVC_PID=$!",
+    `DEADLINE=$(( $(now_ms) + ${timeoutSec * 1000} ))`,
+    "while [ $(now_ms) -le $DEADLINE ]; do",
+    '  if ! kill -0 "$SVC_PID" 2>/dev/null; then',
+    "    EARLY_EXIT=1",
+    '    wait "$SVC_PID" 2>/dev/null',
+    "    EARLY_CODE=$?",
+    "    break",
+    "  fi",
+    "  PROBE_ATTEMPTS=$((PROBE_ATTEMPTS + 1))",
+    "  if probe_once; then",
+    "    PROBE_OK=1",
+    '    PROBE_DETAIL="$DETAIL"',
+    "    break",
+    "  fi",
+    '  PROBE_DETAIL="$DETAIL"',
+    `  sleep ${sleepSec} 2>/dev/null || sleep 1`,
+    "done",
+    'if [ "$PROBE_OK" -eq 1 ] && [ "$EARLY_EXIT" -eq 0 ]; then',
+    '  if ! kill -0 "$SVC_PID" 2>/dev/null; then',
+    "    EARLY_EXIT=1",
+    '    wait "$SVC_PID" 2>/dev/null',
+    "    EARLY_CODE=$?",
+    "  else",
+    "    if smoke_once; then",
+    "      SMOKE_OK=1",
+    '      SMOKE_DETAIL="smoke $DETAIL"',
+    "    else",
+    '      SMOKE_DETAIL="smoke failed ($DETAIL)"',
+    "    fi",
+    "  fi",
+    "fi",
+    "teardown_svc",
+    'if [ -n "$SVC_PID" ]; then',
+    '  if kill -0 "$SVC_PID" 2>/dev/null; then ORPHANS="service:$SVC_PID"; fi',
+    "  if command -v ps >/dev/null 2>&1; then",
+    '    PG_LEFT=$(ps -o pid= -g "$SVC_PID" 2>/dev/null | tr -s " \\n" " " | xargs echo)',
+    '    for _p in $PG_LEFT; do',
+    '      if [ "$_p" != "$$" ] && [ "$_p" != "$PPID" ] && kill -0 "$_p" 2>/dev/null; then',
+    '        ORPHANS="${ORPHANS:+$ORPHANS,}pgid:$_p"',
+    "      fi",
+    "    done",
+    "  fi",
+    "fi",
+    'SVC_PID=""',
+    `echo ${shellQuote(BOOT_SMOKE_BEGIN)}`,
+    'echo "EARLY_EXIT=$EARLY_EXIT"',
+    'echo "EARLY_CODE=$EARLY_CODE"',
+    'echo "PROBE_OK=$PROBE_OK"',
+    'echo "PROBE_ATTEMPTS=$PROBE_ATTEMPTS"',
+    'printf "PROBE_DETAIL=%s\\n" "$(printf "%s" "$PROBE_DETAIL" | tr "\\r\\n" "  ")"',
+    'echo "SMOKE_OK=$SMOKE_OK"',
+    'printf "SMOKE_DETAIL=%s\\n" "$(printf "%s" "$SMOKE_DETAIL" | tr "\\r\\n" "  ")"',
+    'echo "ORPHANS=$ORPHANS"',
+    `echo ${shellQuote(BOOT_SMOKE_LOG)}`,
+    'tail -c 1000 "$LOG_FILE" 2>/dev/null || true',
+    'echo ""',
+    `echo ${shellQuote(BOOT_SMOKE_END)}`,
+  ].join("\n");
+}
+
+interface ParsedBootSmoke {
+  earlyExit: boolean;
+  earlyExitCode: number | null;
+  probeOk: boolean;
+  probeAttempts: number;
+  probeDetail: string;
+  smokeOk: boolean;
+  smokeDetail: string;
+  orphans: string[];
+  bootLogTail: string;
+}
+
+function parseBootSmokeOutput(output: string): ParsedBootSmoke | null {
+  const bIdx = output.lastIndexOf(BOOT_SMOKE_BEGIN);
+  const lIdx = output.lastIndexOf(BOOT_SMOKE_LOG);
+  const eIdx = output.lastIndexOf(BOOT_SMOKE_END);
+  if (bIdx === -1 || lIdx === -1 || eIdx === -1 || !(bIdx < lIdx && lIdx < eIdx)) return null;
+  const metaBlock = output.slice(bIdx + BOOT_SMOKE_BEGIN.length, lIdx);
+  const logBlock = output.slice(lIdx + BOOT_SMOKE_LOG.length, eIdx).trim();
+  const fields: Record<string, string> = {};
+  for (const line of metaBlock.split(/\r?\n/)) {
+    const eq = line.indexOf("=");
+    if (eq > 0) fields[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+  }
+  const earlyExitCodeRaw = fields.EARLY_CODE ?? "";
+  return {
+    earlyExit: fields.EARLY_EXIT === "1",
+    earlyExitCode: earlyExitCodeRaw !== "" && Number.isFinite(Number(earlyExitCodeRaw)) ? Number(earlyExitCodeRaw) : null,
+    probeOk: fields.PROBE_OK === "1",
+    probeAttempts: Number(fields.PROBE_ATTEMPTS ?? 0) || 0,
+    probeDetail: fields.PROBE_DETAIL || "probe did not run",
+    smokeOk: fields.SMOKE_OK === "1",
+    smokeDetail: fields.SMOKE_DETAIL || "not run",
+    orphans: (fields.ORPHANS ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+    bootLogTail: logBlock.slice(-1000),
+  };
+}
+
 export async function checkBootSmoke(input: BootSmokeInput): Promise<ServiceCheckReport> {
   const gate = checkArchetypeApplicability("service.boot_smoke", input.classification, Boolean(input.policy.readinessProbe));
   if (gate) return gate;
@@ -521,7 +765,97 @@ export async function checkBootSmoke(input: BootSmokeInput): Promise<ServiceChec
   }
 
   const t0 = Date.now();
-  const runEnv: Record<string, string> = { ...(process.env as Record<string, string>), ...(input.env ?? {}) };
+
+  // Sandboxed Executor mode (Docker --internal container or disposable VM with unshare -rn + scrubbedEnv):
+  // runs service start, readiness probe, smoke check, and teardown inside the isolated executor.
+  if (input.exec && !input.probeFn && !input.smokeFn) {
+    const script = buildBootSmokeScript(input.startCommand, probe, smoke);
+    const timeoutSec = Math.max(30, Math.round((probe.timeoutSec ?? 30) + 75));
+    const out = await input.exec(script, input.execCwd ?? ".", timeoutSec, input.env ? { env: input.env } : undefined);
+    const durationMs = Date.now() - t0;
+    const parsed = parseBootSmokeOutput(out.output);
+    const extraOrphans = input.extraOrphans ? input.extraOrphans() : [];
+    const orphans = [...new Set([...(parsed?.orphans ?? []), ...extraOrphans])];
+
+    if (out.timedOut || !parsed) {
+      return {
+        checkId: "service.boot_smoke",
+        component: input.classification.component,
+        outcome: "not_met",
+        summary: out.timedOut
+          ? `service boot & smoke timed out after ${timeoutSec}s inside isolated executor`
+          : `service boot & smoke runner exited abnormally (exit ${out.exitCode ?? "unknown"})`,
+        details: {
+          booted: false,
+          earlyExitCode: out.exitCode,
+          probePassed: false,
+          probeDetail: out.timedOut ? "timed out" : "runner exited abnormally",
+          probeAttempts: 0,
+          smokePassed: false,
+          smokeDetail: "not run",
+          zeroOrphans: orphans.length === 0,
+          orphans,
+          durationMs,
+          bootLogTail: out.output.slice(-1000),
+        },
+      };
+    }
+
+    const details = {
+      booted: !parsed.earlyExit || parsed.probeOk,
+      earlyExitCode: parsed.earlyExitCode,
+      probePassed: parsed.probeOk,
+      probeDetail: parsed.probeDetail,
+      probeAttempts: parsed.probeAttempts,
+      smokePassed: parsed.smokeOk,
+      smokeDetail: parsed.smokeDetail,
+      zeroOrphans: orphans.length === 0,
+      orphans,
+      durationMs,
+      bootLogTail: parsed.bootLogTail,
+    };
+
+    if (!parsed.probeOk) {
+      return {
+        checkId: "service.boot_smoke",
+        component: input.classification.component,
+        outcome: "not_met",
+        summary: parsed.earlyExit
+          ? `service exited early (code ${parsed.earlyExitCode}) before readiness probe passed`
+          : `service failed readiness probe: ${parsed.probeDetail}`,
+        details,
+      };
+    }
+    if (!parsed.smokeOk) {
+      return {
+        checkId: "service.boot_smoke",
+        component: input.classification.component,
+        outcome: "not_met",
+        summary: `service booted and passed readiness probe, but end-to-end smoke path failed: ${parsed.smokeDetail}`,
+        details,
+      };
+    }
+    if (orphans.length > 0) {
+      return {
+        checkId: "service.boot_smoke",
+        component: input.classification.component,
+        outcome: "not_met",
+        summary: `service boot & smoke passed, but teardown left ${orphans.length} orphan(s): ${orphans.join(", ")}`,
+        details,
+      };
+    }
+    return {
+      checkId: "service.boot_smoke",
+      component: input.classification.component,
+      outcome: "pass",
+      summary: `booted offline, passed readiness probe (${parsed.probeDetail}), verified E2E smoke (${parsed.smokeDetail}), and tore down with zero orphans`,
+      details,
+    };
+  }
+
+  // Direct loopback mode (unit tests or explicit host-loopback callers): NEVER forward raw host
+  // process.env into untrusted repo code; always scrub env with a throwaway HOME.
+  const runEnv = scrubbedEnv({ inheritEnv: false, extra: input.env ?? {} });
   const child = spawn("bash", ["-c", input.startCommand], {
     cwd: input.cwd,
     env: runEnv,
@@ -571,6 +905,7 @@ export async function checkBootSmoke(input: BootSmokeInput): Promise<ServiceChec
       });
     }
     orphanReport = verifyZeroOrphans(tracked, input.extraOrphans);
+    disposeHome(runEnv);
   }
 
   const durationMs = Date.now() - t0;

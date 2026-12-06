@@ -129,6 +129,43 @@ function componentLevel(input: ModelInput, report: ReportJson): Explanation[] {
   return out;
 }
 
+function serviceOutcomeWord(outcome: NonNullable<Audit["serviceChecks"]>[string][number]["outcome"]): string {
+  switch (outcome) {
+    case "pass":
+      return "passed";
+    case "not_met":
+      return "not met";
+    case "blocked":
+      return "blocked";
+    case "exempt":
+      return "exempt";
+    case "undetermined":
+      return "undetermined";
+    default: {
+      const never: never = outcome;
+      throw new Error(`unknown service check outcome ${String(never)}`);
+    }
+  }
+}
+
+function serviceCheckExplanation(input: ModelInput, compId: string, c: CondId): { ran: string; where: string } | null {
+  const { audit } = input;
+  const sc = audit.serviceChecks?.[compId]?.find((r) => r.checkId === c);
+  if (sc) {
+    const outcomeWord = serviceOutcomeWord(sc.outcome);
+    const isStatic = sc.outcome === "exempt" || c === "api.external_fidelity" || c === "api.breaking_diff";
+    const where = sc.outcome === "blocked" ? "not run" : isStatic ? STATIC_PLACE : environmentLine(input);
+    return { ran: `${sc.checkId} (${outcomeWord})`, where };
+  }
+  if (c === "service.emulated_deps" || c === "service.offline_stubs" || c === "service.boot_smoke" || c === "service.migrations_and_contracts") {
+    const arch = audit.archetypes?.[compId]?.archetype ?? audit.profile?.components.find((x) => x.id === compId)?.archetype;
+    if (arch === "library" || arch === "cli") {
+      return { ran: `archetype classification (${arch})`, where: STATIC_PLACE };
+    }
+  }
+  return null;
+}
+
 function conditions(input: ModelInput): Explanation[] {
   const { audit, rubric } = input;
   const out: Explanation[] = [];
@@ -144,9 +181,19 @@ function conditions(input: ModelInput): Explanation[] {
       if (repo && repoDone.has(c)) continue;
       if (repo) repoDone.add(c);
       const evs = evidenceFor(audit, d.evidence);
+      const scExplain = !evs.length && !repo ? serviceCheckExplanation(input, comp.id, c) : null;
       const offline = (c === "clean.test" || c === "clean.offline" || c === "faults") && evs.some((e) => e.where === "container" && e.result !== "not_run") ? ` ${OFFLINE_RULE}` : "";
       const canary = c === "commands" ? `${rubric.canary?.typecheck ? ` ${CANARY_RULE}` : ""}${rubric.canary?.lint ? ` ${LINT_CANARY_RULE}` : ""}` : "";
-      out.push({ kind: "condition", subject: repo ? `repo: ${rubric.conditions[c].label}` : `${comp.id}: ${rubric.conditions[c].label}`, result: stateWord(d.state), ran: ranOf(evs, rubric), where: evs.length ? places(audit, evs) : repo ? STATIC_PLACE : "not run", happened: d.reason, rule: conditionRule(input, c, d.state) + offline + canary, cite: citeOf(c) });
+      out.push({
+        kind: "condition",
+        subject: repo ? `repo: ${rubric.conditions[c].label}` : `${comp.id}: ${rubric.conditions[c].label}`,
+        result: stateWord(d.state),
+        ran: scExplain ? scExplain.ran : ranOf(evs, rubric),
+        where: evs.length ? places(audit, evs) : scExplain ? scExplain.where : repo ? STATIC_PLACE : "not run",
+        happened: d.reason,
+        rule: conditionRule(input, c, d.state) + offline + canary,
+        cite: citeOf(c),
+      });
     }
     const compRes = input.levels.get(comp.id);
     const o = audit.outcomes;

@@ -427,25 +427,52 @@ function serviceCheckState(
     }
   }
   const archetype = archetypeOf(audit, componentId);
-  if (archetype === "service" || archetype === "app") {
-    if (isLevel2 && cleanTest.state === "blocked") {
-      return { state: "blocked", reason: "not checked: the clean test run was blocked on this machine", evidence: cleanTest.evidence };
+  if (!archetype) {
+    if (!rubric.serviceGates) {
+      return { state: "met", reason: `exempt: library_component (${componentId} is a pure library)`, evidence: [] };
     }
     return isLevel2
-      ? { state: "unknown", reason: `${checkId} hasn't run for ${archetype} component ${componentId}`, evidence: [] }
-      : { state: "not_measured", reason: `${checkId} hasn't been verified for ${archetype} component ${componentId}`, evidence: [] };
+      ? {
+          state: "unknown",
+          reason: `${UNDETERMINED}${componentId} has no classified archetype; run readiness scan or declare components.${componentId}.archetype in .agent-readiness/policy.json`,
+          evidence: [],
+        }
+      : {
+          state: "not_measured",
+          reason: `${componentId} has no classified archetype; run readiness scan or declare components.${componentId}.archetype in .agent-readiness/policy.json`,
+          evidence: [],
+        };
   }
-  if (archetype === "undetermined") {
-    return {
-      state: "unknown",
-      reason: `${UNDETERMINED}${componentId} has an undetermined archetype; declare components.${componentId}.archetype in .agent-readiness/policy.json`,
-      evidence: [],
-    };
+  switch (archetype) {
+    case "service":
+    case "app":
+      if (isLevel2 && cleanTest.state === "blocked") {
+        return { state: "blocked", reason: "not checked: the clean test run was blocked on this machine", evidence: cleanTest.evidence };
+      }
+      return isLevel2
+        ? { state: "unknown", reason: `${checkId} hasn't run for ${archetype} component ${componentId}`, evidence: [] }
+        : { state: "not_measured", reason: `${checkId} hasn't been verified for ${archetype} component ${componentId}`, evidence: [] };
+    case "undetermined":
+      return isLevel2
+        ? {
+            state: "unknown",
+            reason: `${UNDETERMINED}${componentId} has an undetermined archetype; declare components.${componentId}.archetype in .agent-readiness/policy.json`,
+            evidence: [],
+          }
+        : {
+            state: "not_measured",
+            reason: `${componentId} has an undetermined archetype; declare components.${componentId}.archetype in .agent-readiness/policy.json`,
+            evidence: [],
+          };
+    case "cli":
+      return { state: "met", reason: `${componentId} is a CLI component (exempt from ${checkId})`, evidence: [] };
+    case "library":
+      return { state: "met", reason: `exempt: library_component (${componentId} is a pure library)`, evidence: [] };
+    default: {
+      const never: never = archetype;
+      throw new Error(`unknown archetype ${String(never)}`);
+    }
   }
-  if (archetype === "cli") {
-    return { state: "met", reason: `${componentId} is a CLI component (exempt from ${checkId})`, evidence: [] };
-  }
-  return { state: "met", reason: `exempt: library_component (${componentId} is a pure library)`, evidence: [] };
 }
 
 function heldOutState(audit: Audit, rubric: Rubric, evs: Evidence[], componentId: string): CondDetail {

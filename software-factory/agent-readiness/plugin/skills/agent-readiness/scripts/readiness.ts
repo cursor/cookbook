@@ -14,13 +14,13 @@ import { auditIds, loadSealedAudit, pushHistory, readHistory, readRoadmap, write
 import { foreignLockfiles } from "./lib/languages/index.ts";
 import { MAX_PRS, computeOutcomes, fetchPrs, loadPrsFile } from "./lib/outcomes.ts";
 import { PREVIEW } from "./lib/preview.ts";
-import { buildProfile } from "./lib/profile.ts";
+import { buildProfile, classifyProfileArchetypes } from "./lib/profile.ts";
 import { redact } from "./lib/redact.ts";
 import { MEMORY_ENV, memoryOverride } from "./lib/container.ts";
 import { ALLOW_HOST_ENV, HOST_NOT_ALLOWED, assertPlatformSupported, evidenceFromPhase, hostAllowed, hostExecutor, newBudget, reapOrphans, recordHostConsent, registryValuesOf, replay, runContract } from "./lib/replay.ts";
 import { renderRoadmapRisk } from "./lib/roadmap.ts";
 import { latestRubricVersion, loadRubric } from "./lib/rubric.ts";
-import { COMPONENTS_FILE, POLICY_FILE, loadDeclaredComponents, loadScopedPolicy } from "./lib/policy.ts";
+import { COMPONENTS_FILE, POLICY_FILE, loadDeclaredComponents, loadPolicy, loadScopedPolicy } from "./lib/policy.ts";
 import { SCAN_BOUND_MINUTES, applyDeclaredComponents, buildScopedProfile, capCutFolders, cleanTempComponentNames, continueSecretScanPastCap, excludeSubmodulesFromProfile, formatScopeList, inheritRootContract, normalizeScopePaths, runScopedCheck, sampledScope, sanitizeTopic, scanScopedSafety, scopeInstructions, scopeSafetyFindings } from "./lib/scope.ts";
 import { validateAgainst } from "./lib/schema.ts";
 import { componentStates, gatingInstruction, heldForReview, secretScanShort } from "./lib/score.ts";
@@ -355,6 +355,30 @@ function cmdScan(a: Args): void {
     if (compCmds.length > 0) {
       for (const line of applyCommandConfig(audit.contract, { digest: declaredLoaded.digest, entries: compCmds, rejected: [], ignored: null }, profile)) log(`${line}.`);
     }
+  }
+  const loadedPolicy =
+    activeScopes.length > 0
+      ? (scopedPolicy ?? loadPolicy(local.tree, profile, { policy: workingPolicy, config: workingConfig }))
+      : loadPolicy(local.tree, profile, { policy: workingPolicy, config: workingConfig });
+  const archetypes = classifyProfileArchetypes(local.tree, profile, scanTel.files, audit.contract, loadedPolicy);
+  audit.archetypes = {};
+  for (const c of profile.components) {
+    const cls = archetypes[c.id];
+    if (!cls) continue;
+    c.archetype = cls.archetype;
+    c.exempt = cls.exempt;
+    audit.archetypes[c.id] = {
+      component: cls.component,
+      path: cls.path,
+      archetype: cls.archetype,
+      source: cls.source,
+      exempt: cls.exempt,
+      requiresServiceGates: cls.requiresServiceGates,
+      signals: cls.signals,
+      backingStores: cls.backingStores,
+      externalApis: cls.externalApis,
+      settleBy: cls.settleBy,
+    };
   }
   audit.signals = staticSignals(local.tree, profile, audit.contract);
   saveDraft(p, audit);

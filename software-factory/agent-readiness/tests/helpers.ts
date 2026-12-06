@@ -42,7 +42,7 @@ export interface CompSpec {
   reason?: string;
   // The test files the scan counted; unset is uncounted, so a missing test command is undetermined.
   testFiles?: number;
-  archetype?: Component["archetype"];
+  archetype?: Component["archetype"] | null;
 }
 
 export interface AuditSpec {
@@ -95,7 +95,22 @@ export function makeAudit(spec: AuditSpec): Audit {
     const strength = where === "container" ? "clean_replay" : "executed";
     add({ checkId: "bootstrap.cold_replay", condition: "lockfile", component: "*", strength, where, result: "pass", summary: "lockfile pass" });
   }
-  const components: Component[] = spec.components.map((c) => ({ id: c.id, path: c.id, language: "js", manifest: `${c.id}/package.json`, scripts: {}, changes: Math.round(c.share * 100), changeShare: c.share, assessed: c.assessed ?? true, notAssessedReason: c.assessed === false ? "Terraform isn't supported yet" : undefined, ...(c.testFiles !== undefined ? { testFiles: c.testFiles } : {}), ...(c.archetype !== undefined ? { archetype: c.archetype } : {}) }));
+  const components: Component[] = spec.components.map((c) => {
+    const resolvedArchetype = c.archetype === null ? undefined : (c.archetype ?? "library");
+    return {
+      id: c.id,
+      path: c.id,
+      language: "js",
+      manifest: `${c.id}/package.json`,
+      scripts: {},
+      changes: Math.round(c.share * 100),
+      changeShare: c.share,
+      assessed: c.assessed ?? true,
+      notAssessedReason: c.assessed === false ? "Terraform isn't supported yet" : undefined,
+      ...(c.testFiles !== undefined ? { testFiles: c.testFiles } : {}),
+      ...(resolvedArchetype !== undefined ? { archetype: resolvedArchetype } : {}),
+    };
+  });
   return {
     schema: "agent-readiness/audit@1",
     id: spec.id ?? "aud-2026-10-27-abc1234-0001",
