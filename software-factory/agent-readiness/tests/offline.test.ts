@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { CAPS_ADDED, ContainerSession, freshOfflineStartArgs, freshOnlineStartArgs, limitsFor, postInstallImageTag, wipeOnlineCachesCommand } from "../skill/agent-readiness/scripts/lib/container.ts";
+import { CAPS_ADDED, ContainerSession, detectRuntime, freshOfflineStartArgs, freshOnlineStartArgs, hostUser, limitsFor, postInstallImageTag, wipeOnlineCachesCommand } from "../skill/agent-readiness/scripts/lib/container.ts";
 import { diagnose, registryFetch } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
 import { componentLevel, statesOf } from "../skill/agent-readiness/scripts/lib/levels.ts";
 import { restoreHomeCaches, snapshotHomeCaches, wipeOnlineCaches } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
-import { OFFLINE_CONFIRMED, checkExecutors, confirmationEvidence, evidenceFromPhase, newBudget, runContract, vmExecutor } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import { OFFLINE_CONFIRMED, checkExecutors, confirmationEvidence, containerExecutor, evidenceFromPhase, newBudget, runContract, vmExecutor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { Executor, Executors } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
@@ -439,5 +440,257 @@ describe("fresh-container and cache-wiped offline confirmation after an online r
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("B7: addTool() refreshes postInstallSnapshot before confirmInFreshContainer(), cleans up the superseded snapshot, and preserves --network none", () => {
+    const base = mkdtempSync(join(tmpdir(), "readiness-addtool-ok-"));
+    try {
+      const logFile = join(base, "calls.log");
+      const bin = join(base, "fake-docker");
+      writeFileSync(
+        bin,
+        [
+          "#!/usr/bin/env bash",
+          `printf '%s\\n' "$*" >> ${JSON.stringify(logFile)}`,
+          'if [ "$1" = "exec" ] && printf "%s" "$*" | grep -q "/sys/class/net"; then',
+          '  echo "lo unknown"',
+          "  exit 0",
+          "fi",
+          "exit 0",
+        ].join("\n") + "\n",
+      );
+      chmodSync(bin, 0o755);
+
+      const initialName = "readiness-aud-git-ok";
+      const initialTag = postInstallImageTag(initialName);
+      const session = new ContainerSession({ bin }, initialName, "ghcr.io/astral-sh/uv:python3.10-trixie-slim", base, [], null, limitsFor(4, 8 * 1024 ** 3));
+      session.offline = true;
+      session.cutFrom = ["bridge"];
+      const ex = containerExecutor(session, base, "audit");
+
+      assert.equal(ex.addTool!("git"), true, "addTool must succeed when install and snapshot refresh succeed");
+      assert.equal(session.offline, true, "session must return to offline after addTool");
+      assert.equal(session.freshConfirmUsed, true, "disconnectNetwork must still use confirmInFreshContainer()");
+      assert.equal(session.reconnectedOnline, false);
+      assert.equal(ex.networkOff, true);
+      assert.ok(session.postInstallSnapshot, "updated postInstallSnapshot must be set");
+      assert.notEqual(session.postInstallSnapshot, initialTag, "postInstallSnapshot must be refreshed to a new tag");
+      assert.match(session.name, /^readiness-aud-git-ok-confirm-[0-9a-f]+$/);
+
+      const updatedTag = session.postInstallSnapshot!;
+      const calls = readFileSync(logFile, "utf8").trim().split("\n");
+      const idxFirstCommit = calls.findIndex((c) => c === `commit ${initialName} ${initialTag}`);
+      const idxInstall = calls.findIndex((c) => c.startsWith("exec ") && c.includes("command -v git"));
+      const idxRefreshCommit = calls.findIndex((c) => c === `commit ${initialName} ${updatedTag}`);
+      const idxRmiOld = calls.findIndex((c) => c === `rmi -f ${initialTag}`);
+      const idxFreshRun = calls.findIndex((c) => c.startsWith("run -d --rm --network none --name readiness-aud-git-ok-confirm-") && c.includes(updatedTag));
+      const idxRmOnline = calls.findIndex((c) => c === `rm -f ${initialName}`);
+
+      assert.ok(idxFirstCommit >= 0, calls.join("\n"));
+      assert.ok(idxInstall > idxFirstCommit, calls.join("\n"));
+      assert.ok(idxRefreshCommit > idxInstall, "snapshot refresh must run after tool install");
+      assert.ok(idxRmiOld > idxRefreshCommit, "superseded snapshot must be removed after refreshed snapshot commits");
+      assert.ok(idxFreshRun > idxRefreshCommit, "fresh --network none container must start after refreshed snapshot commits");
+      assert.ok(idxRmOnline > idxFreshRun, "online container must be destroyed after fresh --network none container starts");
+      assert.ok(!calls.some((c) => c.startsWith("run -d --rm --network none") && c.includes(initialTag)), "must never boot confirm container from stale pre-addTool snapshot");
+
+      const confirmName = session.name;
+      session.remove();
+      const afterRemove = readFileSync(logFile, "utf8").trim().split("\n");
+      assert.equal(session.postInstallSnapshot, null);
+      assert.ok(afterRemove.includes(`rm -f ${confirmName}`), afterRemove.join("\n"));
+      assert.ok(afterRemove.includes(`rmi -f ${updatedTag}`), afterRemove.join("\n"));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("B7: failed addTool() or failed snapshot refresh never overwrites postInstallSnapshot and still swaps to a fresh --network none container", () => {
+    const base = mkdtempSync(join(tmpdir(), "readiness-addtool-fail-"));
+    try {
+      // Case 1: tool install command fails (ok: false).
+      const failLog = join(base, "fail-install.log");
+      const failBin = join(base, "fake-docker-fail-install");
+      writeFileSync(
+        failBin,
+        [
+          "#!/usr/bin/env bash",
+          `printf '%s\\n' "$*" >> ${JSON.stringify(failLog)}`,
+          'if [ "$1" = "exec" ] && printf "%s" "$*" | grep -q "apt-get install"; then exit 1; fi',
+          'if [ "$1" = "exec" ] && printf "%s" "$*" | grep -q "/sys/class/net"; then echo "lo unknown"; exit 0; fi',
+          "exit 0",
+        ].join("\n") + "\n",
+      );
+      chmodSync(failBin, 0o755);
+
+      const name1 = "readiness-aud-git-fail";
+      const tag1 = postInstallImageTag(name1);
+      const s1 = new ContainerSession({ bin: failBin }, name1, "ghcr.io/astral-sh/uv:python3.10-trixie-slim", base, [], null, limitsFor(4, 8 * 1024 ** 3));
+      s1.offline = true;
+      s1.cutFrom = ["bridge"];
+      const ex1 = containerExecutor(s1, base, "audit");
+
+      assert.equal(ex1.addTool!("git"), false, "failed tool install must return false");
+      assert.equal(s1.postInstallSnapshot, tag1, "failed addTool must not overwrite postInstallSnapshot");
+      assert.equal(s1.offline, true);
+      assert.equal(s1.freshConfirmUsed, true, "disconnectNetwork must still replace tainted online container with --network none");
+      const calls1 = readFileSync(failLog, "utf8").trim().split("\n");
+      assert.equal(calls1.filter((c) => c.startsWith("commit ")).length, 1, "must not re-commit snapshot when addTool fails");
+      assert.ok(!calls1.some((c) => c.startsWith("rmi ")), "must not remove valid pre-addTool snapshot when addTool fails");
+      assert.ok(calls1.some((c) => c.startsWith("run -d --rm --network none --name readiness-aud-git-fail-confirm-") && c.includes(tag1)), calls1.join("\n"));
+      assert.ok(calls1.includes(`rm -f ${name1}`), calls1.join("\n"));
+
+      // Case 2: tool install succeeds, but snapshot refresh commit fails.
+      const commitFailLog = join(base, "fail-commit.log");
+      const commitCount = join(base, "commit.count");
+      const commitFailBin = join(base, "fake-docker-fail-commit");
+      writeFileSync(commitCount, "0");
+      writeFileSync(
+        commitFailBin,
+        [
+          "#!/usr/bin/env bash",
+          `printf '%s\\n' "$*" >> ${JSON.stringify(commitFailLog)}`,
+          'if [ "$1" = "commit" ]; then',
+          `  n=$(cat ${JSON.stringify(commitCount)})`,
+          "  n=$((n + 1))",
+          `  printf '%s' "$n" > ${JSON.stringify(commitCount)}`,
+          '  if [ "$n" -ge 2 ]; then exit 1; fi',
+          "fi",
+          'if [ "$1" = "exec" ] && printf "%s" "$*" | grep -q "/sys/class/net"; then echo "lo unknown"; exit 0; fi',
+          "exit 0",
+        ].join("\n") + "\n",
+      );
+      chmodSync(commitFailBin, 0o755);
+
+      const name2 = "readiness-aud-git-commitfail";
+      const tag2 = postInstallImageTag(name2);
+      const s2 = new ContainerSession({ bin: commitFailBin }, name2, "ghcr.io/astral-sh/uv:python3.10-trixie-slim", base, [], null, limitsFor(4, 8 * 1024 ** 3));
+      s2.offline = true;
+      s2.cutFrom = ["bridge"];
+      const ex2 = containerExecutor(s2, base, "audit");
+
+      assert.equal(ex2.addTool!("git"), false, "addTool must return false when snapshot refresh fails and confirm container boots from stale snapshot");
+      assert.equal(s2.postInstallSnapshot, tag2, "prior snapshot stays intact when refresh commit fails");
+      assert.equal(s2.freshConfirmUsed, true);
+      const calls2 = readFileSync(commitFailLog, "utf8").trim().split("\n");
+      assert.ok(!calls2.some((c) => c.startsWith("rmi ")), "prior snapshot must not be deleted when refresh commit fails");
+      assert.ok(calls2.some((c) => c.startsWith("run -d --rm --network none --name readiness-aud-git-commitfail-confirm-") && c.includes(tag2)), calls2.join("\n"));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("B7: superseded snapshot rmi failure never crashes addTool() and deferred cleanup removes prior snapshot after container exit", () => {
+    const base = mkdtempSync(join(tmpdir(), "readiness-addtool-cleanup-"));
+    try {
+      // Part 1: rmi failure during refresh does not crash addTool() and is retried on remove().
+      const rmiFailLog = join(base, "rmi-fail.log");
+      const rmiFailBin = join(base, "fake-docker-rmi-fail");
+      writeFileSync(
+        rmiFailBin,
+        [
+          "#!/usr/bin/env bash",
+          `printf '%s\\n' "$*" >> ${JSON.stringify(rmiFailLog)}`,
+          'if [ "$1" = "rmi" ]; then exit 1; fi',
+          'if [ "$1" = "exec" ] && printf "%s" "$*" | grep -q "/sys/class/net"; then echo "lo unknown"; exit 0; fi',
+          "exit 0",
+        ].join("\n") + "\n",
+      );
+      chmodSync(rmiFailBin, 0o755);
+
+      const name1 = "readiness-aud-rmi";
+      const tag1 = postInstallImageTag(name1);
+      const s1 = new ContainerSession({ bin: rmiFailBin }, name1, "ghcr.io/astral-sh/uv:python3.10-trixie-slim", base, [], null, limitsFor(4, 8 * 1024 ** 3));
+      s1.offline = true;
+      s1.cutFrom = ["bridge"];
+      const ex1 = containerExecutor(s1, base, "audit");
+
+      assert.equal(ex1.addTool!("git"), true, "rmi failure must be best-effort and never crash addTool()");
+      const updated1 = s1.postInstallSnapshot!;
+      assert.notEqual(updated1, tag1);
+      s1.remove();
+      const calls1 = readFileSync(rmiFailLog, "utf8").trim().split("\n");
+      assert.ok(calls1.filter((c) => c === `rmi -f ${tag1}`).length >= 2, "failed rmi of superseded snapshot is retried on container swap / remove");
+      assert.ok(calls1.includes(`rmi -f ${updated1}`), "active snapshot is removed on session.remove()");
+
+      // Part 2: when online container was started from the prior snapshot (freshConfirmUsed=true),
+      // rmi of the prior snapshot waits until after that online container is destroyed.
+      const deferLog = join(base, "defer.log");
+      const deferBin = join(base, "fake-docker-defer");
+      writeFileSync(
+        deferBin,
+        [
+          "#!/usr/bin/env bash",
+          `printf '%s\\n' "$*" >> ${JSON.stringify(deferLog)}`,
+          'if [ "$1" = "exec" ] && printf "%s" "$*" | grep -q "/sys/class/net"; then echo "lo unknown"; exit 0; fi',
+          "exit 0",
+        ].join("\n") + "\n",
+      );
+      chmodSync(deferBin, 0o755);
+
+      const base2 = "readiness-aud-defer";
+      const priorTag = postInstallImageTag(base2);
+      const s2 = new ContainerSession({ bin: deferBin }, `${base2}-confirm-aaa`, "ghcr.io/astral-sh/uv:python3.10-trixie-slim", base, [], null, limitsFor(4, 8 * 1024 ** 3));
+      s2.offline = true;
+      s2.freshConfirmUsed = true;
+      s2.cutFrom = ["bridge"];
+      s2.postInstallSnapshot = priorTag;
+      const ex2 = containerExecutor(s2, base, "audit");
+
+      assert.equal(ex2.addTool!("git"), true);
+      const newTag = s2.postInstallSnapshot!;
+      assert.notEqual(newTag, priorTag);
+      const calls2 = readFileSync(deferLog, "utf8").trim().split("\n");
+      const onlineRun = calls2.find((c) => c.startsWith(`run -d --rm --name ${base2}-online-`) && c.includes(priorTag));
+      assert.ok(onlineRun, calls2.join("\n"));
+      const onlineName = onlineRun!.match(/--name (\S+)/)![1];
+      const idxRmOnline = calls2.indexOf(`rm -f ${onlineName}`);
+      const idxRmiPrior = calls2.indexOf(`rmi -f ${priorTag}`);
+      assert.ok(idxRmOnline >= 0 && idxRmiPrior > idxRmOnline, `prior snapshot rmi must run after online container removal:\n${calls2.join("\n")}`);
+      s2.remove();
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  const dockerRuntime = detectRuntime("auto");
+  test("B7 live Docker: addTool('git') preserves git across fresh --network none confirmation and cleans up snapshot images", { skip: dockerRuntime ? false : "no container runtime", timeout: 5 * 60 * 1000 }, async () => {
+    const work = mkdtempSync(join(tmpdir(), "readiness-b7-addtool-docker-"));
+    const initialName = `readiness-b7-git-${process.pid}-${Date.now()}`;
+    const initialTag = postInstallImageTag(initialName);
+    const session = new ContainerSession(dockerRuntime!, initialName, "python:3.12-slim", work, [], hostUser());
+    const ex = containerExecutor(session, work, "audit");
+    try {
+      const started = session.start();
+      assert.equal(started.ok, true, started.output);
+
+      const before = await ex.exec("command -v git", ".", 30);
+      assert.notEqual(before.exitCode, 0, "python:3.12-slim must start without git installed");
+
+      assert.equal(ex.offline(), true, "initial offline cut must succeed");
+      assert.equal(ex.addTool!("git"), true, "addTool('git') must install git and refresh snapshot");
+      assert.equal(session.offline, true);
+      assert.equal(session.freshConfirmUsed, true, "disconnectNetwork must still boot a fresh --network none container");
+      assert.notEqual(session.postInstallSnapshot, initialTag, "postInstallSnapshot must point to the refreshed image");
+
+      const netMode = spawnSync(dockerRuntime!.bin, ["inspect", "--format", "{{.HostConfig.NetworkMode}}", session.name], { encoding: "utf8", timeout: 30000 });
+      assert.equal(netMode.status, 0, netMode.stderr);
+      assert.equal(netMode.stdout.trim(), "none", "fresh confirmation container must run with --network none");
+
+      const after = await ex.exec("git --version", ".", 30);
+      assert.equal(after.exitCode, 0, after.output);
+      assert.match(after.output, /git version /);
+
+      const staleInspect = spawnSync(dockerRuntime!.bin, ["image", "inspect", initialTag], { encoding: "utf8", timeout: 30000 });
+      assert.notEqual(staleInspect.status, 0, "superseded initial snapshot image must be removed");
+    } finally {
+      ex.close();
+      rmSync(work, { recursive: true, force: true });
+    }
+
+    const leftoverImages = spawnSync(dockerRuntime!.bin, ["images", "-q", "--filter", `reference=readiness-postinstall-${initialName.toLowerCase()}*`], { encoding: "utf8", timeout: 30000 });
+    assert.equal((leftoverImages.stdout ?? "").trim(), "", "zero snapshot images may remain after session close");
+    const leftoverContainers = spawnSync(dockerRuntime!.bin, ["ps", "-a", "-q", "--filter", `name=${initialName}`], { encoding: "utf8", timeout: 30000 });
+    assert.equal((leftoverContainers.stdout ?? "").trim(), "", "zero containers may remain after session close");
   });
 });

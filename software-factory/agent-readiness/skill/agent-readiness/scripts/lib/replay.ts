@@ -349,9 +349,14 @@ export function containerExecutor(session: ContainerSession, root: string, image
     addTool: (tool) => {
       const back = session.offline && session.reconnectNetwork();
       try {
-        return session.asImageUser(addToolCommand(tool), 300000).ok;
+        const ok = session.asImageUser(addToolCommand(tool), 300000).ok;
+        if (ok && (back || session.postInstallSnapshot)) {
+          const refreshed = session.refreshPostInstallSnapshot();
+          if (back && !refreshed && session.postInstallSnapshot) return false;
+        }
+        return ok;
       } finally {
-        if (back) session.disconnectNetwork();
+        if (back) ex.networkOff = session.disconnectNetwork();
       }
     },
     networkOff: null,

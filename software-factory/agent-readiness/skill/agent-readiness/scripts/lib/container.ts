@@ -346,9 +346,10 @@ export function metadataBlockArgs(): string[] {
 
 // Tag for the throwaway post-install snapshot image used to run offline confirmation in a fresh
 // container after an online retry so online-warmed caches never mask a network dependency.
-export function postInstallImageTag(name: string): string {
+export function postInstallImageTag(name: string, revision = "latest"): string {
   const safe = name.toLowerCase().replace(/[^a-z0-9_.-]/g, "-");
-  return `readiness-postinstall-${safe}:latest`;
+  const rev = revision.toLowerCase().replace(/[^a-z0-9_.-]/g, "-") || "latest";
+  return `readiness-postinstall-${safe}:${rev}`;
 }
 
 // Deterministic UTF-8 locale inside audit containers, with safe fallback to C when the image
@@ -639,6 +640,8 @@ export class ContainerSession {
   reconnectedOnline = false;
   freshConfirmUsed = false;
   private onlineMarker: string | null = null;
+  private runningFromSnapshot: string | null = null;
+  private staleSnapshots: string[] = [];
   private dropTeardown: (() => void) | null = null;
 
   constructor(runtime: Runtime, name: string, image: string, hostDir: string, registryEnv: string[], user: string | null = hostUser(), limits: Limits | null = null, lifetimeSec = DEFAULT_LIFETIME_SEC) {
@@ -769,11 +772,36 @@ export class ContainerSession {
     this.asImageUser("command -v corepack >/dev/null && corepack enable >/dev/null 2>&1 || true", 60000);
   }
 
+  private baseName(): string {
+    return this.name.replace(/-(?:confirm|online)-[0-9a-f]+$/, "");
+  }
+
+  private removeSnapshotImage(tag: string): void {
+    const r = spawnSync(this.runtime.bin, ["rmi", "-f", tag], { encoding: "utf8", timeout: 60000 });
+    if (r.status !== 0 && !this.staleSnapshots.includes(tag)) {
+      this.staleSnapshots.push(tag);
+    }
+  }
+
+  private pruneStaleSnapshots(): void {
+    if (!this.staleSnapshots.length) return;
+    const remaining: string[] = [];
+    for (const tag of this.staleSnapshots) {
+      if (tag === this.postInstallSnapshot || tag === this.runningFromSnapshot) {
+        remaining.push(tag);
+        continue;
+      }
+      const r = spawnSync(this.runtime.bin, ["rmi", "-f", tag], { encoding: "utf8", timeout: 60000 });
+      if (r.status !== 0) remaining.push(tag);
+    }
+    this.staleSnapshots = remaining;
+  }
+
   // Captures the clean offline post-install container state right before an online retry so the
   // subsequent offline confirmation can boot a fresh --network none container from it.
   snapshotPostInstall(): boolean {
     if (!this.postInstallSnapshot) {
-      const tag = postInstallImageTag(this.name);
+      const tag = postInstallImageTag(this.baseName());
       const committed = spawnSync(this.runtime.bin, ["commit", this.name, tag], { encoding: "utf8", timeout: 120000 });
       if (committed.status === 0) this.postInstallSnapshot = tag;
     }
@@ -782,20 +810,46 @@ export class ContainerSession {
     return Boolean(this.postInstallSnapshot);
   }
 
+  // Re-commits the current container state as the active post-install snapshot (for example after
+  // adding a missing tool such as git) so fresh offline confirmations and reconnects keep the
+  // updated image. Keeps the prior snapshot intact if commit fails and cleans up the superseded
+  // snapshot image once no running container references it.
+  refreshPostInstallSnapshot(): boolean {
+    const prev = this.postInstallSnapshot;
+    const base = this.baseName();
+    let tag = postInstallImageTag(base, prev ? randomHex(4) : "latest");
+    while (tag === prev) tag = postInstallImageTag(base, randomHex(4));
+    const committed = spawnSync(this.runtime.bin, ["commit", this.name, tag], { encoding: "utf8", timeout: 120000 });
+    if (committed.status !== 0) return false;
+    this.postInstallSnapshot = tag;
+    if (prev && prev !== tag) {
+      if (this.runningFromSnapshot === prev) {
+        if (!this.staleSnapshots.includes(prev)) this.staleSnapshots.push(prev);
+      } else {
+        this.removeSnapshotImage(prev);
+      }
+    }
+    return true;
+  }
+
   // Replaces the online-tainted container with a fresh --network none container started from the
   // pre-online post-install snapshot so online-warmed caches never mask a real network dependency.
   confirmInFreshContainer(): boolean {
     if (!this.postInstallSnapshot) return false;
-    const freshName = `${this.name}-confirm-${randomHex(3)}`;
-    const args = freshOfflineStartArgs(freshName, this.postInstallSnapshot, this.hostDir, this.limits, this.lifetimeSec, this.locale);
+    const snapshot = this.postInstallSnapshot;
+    const freshName = `${this.baseName()}-confirm-${randomHex(3)}`;
+    const args = freshOfflineStartArgs(freshName, snapshot, this.hostDir, this.limits, this.lifetimeSec, this.locale);
     const started = spawnSync(this.runtime.bin, args, { encoding: "utf8", timeout: 120000 });
     if (started.status !== 0) return false;
     const oldName = this.name;
     this.name = freshName;
+    this.runningFromSnapshot = snapshot;
     spawnSync(this.runtime.bin, ["rm", "-f", oldName], { encoding: "utf8", timeout: 60000 });
+    this.pruneStaleSnapshots();
     const probe = this.asImageUser('for i in /sys/class/net/*; do [ -f "$i/operstate" ] && echo "$(basename "$i") $(cat "$i/operstate")"; done; true', 30000);
     this.offline = probe.ok && probe.output.trim().split("\n").every((l) => l.startsWith("lo ") || l.endsWith(" down"));
     this.freshConfirmUsed = this.offline;
+    if (this.offline) this.onlineMarker = null;
     return this.offline;
   }
 
@@ -861,9 +915,9 @@ export class ContainerSession {
   // `--network none` immutability rule.
   private reconnectInFreshContainer(): boolean {
     if (!this.postInstallSnapshot) return false;
-    const baseName = this.name.replace(/-(?:confirm|online)-[0-9a-f]+$/, "");
-    const freshName = `${baseName}-online-${randomHex(3)}`;
-    const args = freshOnlineStartArgs(freshName, this.postInstallSnapshot, this.hostDir, this.limits, this.lifetimeSec, this.locale);
+    const snapshot = this.postInstallSnapshot;
+    const freshName = `${this.baseName()}-online-${randomHex(3)}`;
+    const args = freshOnlineStartArgs(freshName, snapshot, this.hostDir, this.limits, this.lifetimeSec, this.locale);
     const started = spawnSync(this.runtime.bin, args, { encoding: "utf8", timeout: 120000 });
     if (started.status !== 0) return false;
     const oldName = this.name;
@@ -877,7 +931,9 @@ export class ContainerSession {
       this.name = oldName;
       return false;
     }
+    this.runningFromSnapshot = snapshot;
     spawnSync(this.runtime.bin, ["rm", "-f", oldName], { encoding: "utf8", timeout: 60000 });
+    this.pruneStaleSnapshots();
     this.offline = false;
     this.freshConfirmUsed = false;
     this.reconnectedOnline = true;
@@ -913,15 +969,20 @@ export class ContainerSession {
     this.remove();
   }
 
-  // Removes the container and any post-install confirmation snapshot image, leaving the work tree as it is.
+  // Removes the container and any post-install confirmation snapshot images, leaving the work tree as it is.
   remove(): void {
     this.dropTeardown?.();
     this.dropTeardown = null;
     spawnSync(this.runtime.bin, ["rm", "-f", this.name], { encoding: "utf8" });
+    this.runningFromSnapshot = null;
     if (this.postInstallSnapshot) {
       spawnSync(this.runtime.bin, ["rmi", "-f", this.postInstallSnapshot], { encoding: "utf8", timeout: 60000 });
       this.postInstallSnapshot = null;
     }
+    for (const tag of this.staleSnapshots) {
+      spawnSync(this.runtime.bin, ["rmi", "-f", tag], { encoding: "utf8", timeout: 60000 });
+    }
+    this.staleSnapshots = [];
   }
 }
 
