@@ -190,14 +190,21 @@ export const narrationGate: Gate = (ws) => {
 const SAME_CHECK = (condition: string) => (condition.startsWith("clean.") ? "clean" : condition);
 
 // Every condition that holds a component below its next level, and isn't just blocked on this
-// machine, has an open roadmap item the report shows. Level 3 outcomes are planned by "targets".
+// machine, has an open roadmap item the report shows. Level 3 outcomes are planned by "targets",
+// except 2027-01 safety.blast_radius cap reasons recorded under "outcomes" on components, which
+// must match an open safety.blast_radius fix item.
+function effectiveCondition(cr: { condition: string; reason: string }): string {
+  if (cr.condition === "outcomes" && /^safety\.blast_radius\b/.test(cr.reason)) return "safety.blast_radius";
+  return cr.condition;
+}
+
 export function conditionsWithoutAction(r: ReportJson, rm: { items: { id: string; status: string; fixes: { condition: string; component: string }[] }[] }): string[] {
   const shown = new Set([...r.actions.map((a) => a.itemId), ...r.roadmap.items.filter((i) => i.status !== "done").map((i) => i.id)]);
   const open = rm.items.filter((i) => i.status !== "done" && shown.has(i.id));
   const covers = (condition: string, component: string) =>
     condition === "outcomes" ? open.some((i) => i.id === "targets") : open.some((i) => i.fixes.some((f) => SAME_CHECK(f.condition) === SAME_CHECK(condition) && (f.component === component || f.component === "*")));
   const missing: string[] = [];
-  for (const c of r.components.included) for (const cr of c.capReasons) if (failedState(cr.state) && !covers(cr.condition, c.id)) missing.push(`${c.id} ${cr.condition} (${cr.reason.slice(0, 80)})`);
+  for (const c of r.components.included) for (const cr of c.capReasons) if (failedState(cr.state) && !covers(effectiveCondition(cr), c.id)) missing.push(`${c.id} ${cr.condition} (${cr.reason.slice(0, 80)})`);
   return missing;
 }
 

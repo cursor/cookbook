@@ -217,6 +217,35 @@ describe("narration and action checks", () => {
     assert.deepEqual(conditionsWithoutAction(loadBase("healthy-node"), { items: [{ id: "targets", status: "next", fixes: [] }] }), [], "Level 3 outcomes are planned by the targets item");
   });
 
+  test("outcomes blast-radius cap reasons match only open safety.blast_radius items, never masking other missing outcomes", () => {
+    const withBlastRadius = loadBase("healthy-node");
+    withBlastRadius.components.included[0].capReasons = [
+      { component: "healthy-node", condition: "outcomes", label: "Level 3", state: "not_met", reason: "safety.blast_radius not met: branch protection unknown; 2 sensitive path(s) uncovered", cite: null },
+    ];
+    withBlastRadius.actions = [{ ...withBlastRadius.actions[0], itemId: "safety.blast_radius:repo" }];
+    withBlastRadius.roadmap.items = [
+      { ...withBlastRadius.roadmap.items[0], id: "safety.blast_radius:repo", status: "next" },
+      { ...withBlastRadius.roadmap.items[2], id: "targets", status: "next" },
+    ];
+    const brItem = { id: "safety.blast_radius:repo", status: "next", fixes: [{ condition: "safety.blast_radius", component: "*" }] };
+    const targetsItem = { id: "targets", status: "next", fixes: [] };
+
+    assert.deepEqual(conditionsWithoutAction(withBlastRadius, { items: [brItem] }), [], "safety.blast_radius outcomes cap reason is covered by open safety.blast_radius:repo");
+    const missingBr = conditionsWithoutAction(withBlastRadius, { items: [targetsItem] });
+    assert.equal(missingBr.length, 1, "targets alone does not cover a safety.blast_radius outcomes cap reason");
+    assert.match(missingBr[0], /^healthy-node outcomes \(safety\.blast_radius not met/);
+
+    const withOtherOutcome = loadBase("healthy-node");
+    withOtherOutcome.components.included[0].capReasons = [
+      { component: "healthy-node", condition: "outcomes", label: "Level 3", state: "not_met", reason: "merge rate 40% is below the target 80%", cite: null },
+    ];
+    withOtherOutcome.actions = [{ ...withOtherOutcome.actions[0], itemId: "safety.blast_radius:repo" }];
+    withOtherOutcome.roadmap.items = [{ ...withOtherOutcome.roadmap.items[0], id: "safety.blast_radius:repo", status: "next" }];
+    const missingOutcome = conditionsWithoutAction(withOtherOutcome, { items: [brItem] });
+    assert.equal(missingOutcome.length, 1, "safety.blast_radius:repo must not mask a non-blast-radius outcomes cap reason");
+    assert.match(missingOutcome[0], /^healthy-node outcomes \(merge rate 40% is below the target 80%\)/);
+  });
+
   test("a not-yet-measured condition is graded as a limit of the audit, never as a failure", () => {
     assert.deepEqual(GRADED_STATES.filter(failedState), ["not_met"]);
     const notMeasured = (r: ReportJson, component: string, condition: string) => {

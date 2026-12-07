@@ -9,7 +9,8 @@
         "buyer-web": 2
       },
       "top": [
-        "faults:admin-web"
+        "faults:admin-web",
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:buyer-web",
       "noBlocker": false,
