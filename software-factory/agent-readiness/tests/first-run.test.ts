@@ -121,15 +121,17 @@ describe("first run", { concurrency: 4 }, () => {
 });
 
 describe("audit tree", { concurrency: 4 }, () => {
-  test("is a one-commit clone with .git, relative symlinks and export-ignored files, as CI checks it out", () => {
+  test("preserves source git history, relative symlinks and export-ignored files cleanly", () => {
     const repo = repoWith({ "package.json": "{}", "tests/fixtures/pm/index.js": "x\n", ".gitattributes": "tests/** export-ignore\n" });
+    const first = head(repo);
     symlinkSync("pm", join(repo, "tests/fixtures/pmlink"));
     commitAll(repo, "symlink");
     const dest = join(tmp(), "tree");
     const info = exportTree(repo, head(repo), dest);
     assert.equal(info.git, true);
     assert.equal(sh(dest, "rev-parse", "HEAD").trim(), head(repo));
-    assert.equal(isShallow(dest), true);
+    assert.equal(isShallow(dest), false);
+    assert.equal(sh(dest, "show", `${first}:package.json`).trim(), "{}");
     assert.equal(sh(dest, "status", "--porcelain"), "");
     assert.equal(readlinkSync(join(dest, "tests/fixtures/pmlink")), "pm");
     assert.ok(existsSync(join(dest, "tests/fixtures/pm/index.js")), "export-ignore doesn't drop files from the audit tree");

@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, linkSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ContainerSession, HOME_DIR, buildImage, detectRuntime, hostUser, probeLimits, reclaimCommand, removeOrphanedContainers, removeOrphanedNetworks } from "./container.ts";
@@ -64,7 +64,7 @@ import { SUPPORTED_DOC, notSupportedReason } from "./support.ts";
 import { HELD_OUT_NETWORK, heldOutBudget, heldOutCheck, scoredHeldOutBudget, scoredHeldOutCheck } from "./heldout.ts";
 import type { HeldOutInput } from "./heldout.ts";
 import { loadSealedAudit, readHistory } from "./history.ts";
-import { cleanTempPrefix, paths, plantSeed, refreshTree } from "./workspace.ts";
+import { cleanTempPrefix, gitObjectsBytes, paths, plantSeed, refreshTree } from "./workspace.ts";
 import type { ResumeState } from "./workspace.ts";
 import { GIT_IDENTITY_CONFIG, canCutNetwork, canaryFailure, detectDisposableVm, normalizedEnv, offlineCommand, provesIn, restoreHomeCaches, runCanary, runMetadataEgressCheck, snapshotHomeCaches, thisMachine, unclearMachineNote, wipeOnlineCaches } from "./proofenv.ts";
 import type { Canary, MetadataEgressCheck, ProofEnv, VmDetection } from "./proofenv.ts";
@@ -104,6 +104,8 @@ export interface Executor {
   runUser?: string | null;
   // Throwaway HOME directory for host / disposable VM executors.
   homeDir?: string;
+  // True on an auto-detected disposable Cursor Cloud Agent VM where sudo is allowed.
+  allowSudo?: boolean;
   // Result of probing cloud metadata IPs during online phases on disposable VMs.
   metadataEgress?: MetadataEgressCheck | null;
   blockedBy?: string | null;
@@ -183,11 +185,12 @@ export const assertHostFallbackSupported = assertPlatformSupported;
 
 // allowHost: the user's yes for this run; without it the opt-in variable decides. Refused otherwise,
 // so `readiness run` needs the same yes as a replay in host mode.
-export function hostExecutor(root: string, registryEnv: string[], inheritEnv: boolean, where: Where = "fresh_copy", allowHost?: boolean): Executor {
+export function hostExecutor(root: string, registryEnv: string[], inheritEnv: boolean, where: Where = "fresh_copy", allowHost?: boolean, hostOpts: { allowSudo?: boolean } = {}): Executor {
   assertPlatformSupported();
   if (!hostAllowed(allowHost)) fail(`This runs the repo's commands on this machine, outside a container, which needs the user's yes first: ${HOST_NOT_ALLOWED}. Ask the user, then rerun with --allow-host.`);
+  const allowSudo = Boolean(hostOpts.allowSudo);
   // --inherit-env is host mode's alone: a container never inherits this shell's variables.
-  const setupEnv = scrubbedEnv({ registryEnv, inheritEnv });
+  const setupEnv = scrubbedEnv({ registryEnv, inheritEnv, allowSudo });
   const gitConfig = join(setupEnv.HOME, "readiness-gitconfig");
   writeFileSync(gitConfig, GIT_IDENTITY_CONFIG);
   Object.assign(setupEnv, normalizedEnv(gitConfig));
@@ -203,7 +206,8 @@ export function hostExecutor(root: string, registryEnv: string[], inheritEnv: bo
     image: null,
     imageSource: null,
     root,
-    exec: (command, cwd, timeoutSec, opts) => (SUDO.test(command) ? Promise.resolve({ exitCode: null, timedOut: false, durationMs: 0, output: `readiness: ${SUDO_REFUSED}` }) : runCommand(command, join(root, cwd), { ...(opts?.registry ? setupEnv : env), ...opts?.env }, timeoutSec, groups)),
+    allowSudo,
+    exec: (command, cwd, timeoutSec, opts) => (!allowSudo && SUDO.test(command) ? Promise.resolve({ exitCode: null, timedOut: false, durationMs: 0, output: `readiness: ${SUDO_REFUSED}` }) : runCommand(command, join(root, cwd), { ...(opts?.registry ? setupEnv : env), ...opts?.env }, timeoutSec, groups)),
     offline: () => false,
     networkOff: null,
     close: () => {
@@ -225,6 +229,7 @@ export interface VmExecutorOptions {
   snapshotHome?: (homeDir: string, snapshotDir: string) => boolean;
   restoreHome?: (homeDir: string, snapshotDir: string) => boolean;
   wipeCaches?: (homeDir: string, sinceMs: number) => number;
+  allowSudo?: boolean;
 }
 
 // Host mode on a disposable cloud VM: the same scrubbed copy, which proves Level 1 when the rubric
@@ -232,7 +237,7 @@ export interface VmExecutorOptions {
 // Online phases verify cloud metadata IPs (169.254.169.254, fd00:ec2::254) are unreachable, and
 // offline confirmation after an online retry restores pre-online HOME caches cleanly.
 export function vmExecutor(root: string, registryEnv: string[], inheritEnv: boolean, proves: boolean, vmOpts: VmExecutorOptions = {}): Executor {
-  const ex = hostExecutor(root, registryEnv, inheritEnv, "disposable_vm", true);
+  const ex = hostExecutor(root, registryEnv, inheritEnv, "disposable_vm", true, { allowSudo: Boolean(vmOpts.allowSudo) });
   const raw = ex.exec;
   const rawClose = ex.close;
   const homeDir = ex.homeDir!;
@@ -631,8 +636,40 @@ export const REWROTE = "so it rewrites code instead of checking it";
 
 // The work copy keeps the repo's links as they are committed. Node's default rewrites a relative
 // link into an absolute path on this machine, which doesn't exist inside the container.
+// Immutable `.git/objects/pack/*` files are hardlinked when `from` and `to` share a filesystem
+// (falling back to regular copy across mounts) so large repos avoid duplicating packfiles while
+// staying 100% bind-mount safe inside Docker containers.
 export function copyWorkTree(from: string, to: string): void {
-  cpSync(from, to, { recursive: true, verbatimSymlinks: true });
+  const srcPack = join(from, ".git", "objects", "pack");
+  if (!exists(srcPack)) {
+    cpSync(from, to, { recursive: true, verbatimSymlinks: true });
+    return;
+  }
+  const packPrefix = `${srcPack}/`;
+  cpSync(from, to, {
+    recursive: true,
+    verbatimSymlinks: true,
+    filter: (src) => src !== srcPack && !src.startsWith(packPrefix),
+  });
+  const dstPack = join(to, ".git", "objects", "pack");
+  mkdirSync(dstPack, { recursive: true });
+  for (const name of readdirSync(srcPack)) {
+    const srcFile = join(srcPack, name);
+    const dstFile = join(dstPack, name);
+    try {
+      if (statSync(srcFile).isFile()) {
+        try {
+          linkSync(srcFile, dstFile);
+          continue;
+        } catch {
+          // Cross-device or unsupported filesystem: fall back to a regular copy.
+        }
+      }
+    } catch {
+      // Fall through to cpSync.
+    }
+    cpSync(srcFile, dstFile, { recursive: true, verbatimSymlinks: true });
+  }
 }
 
 export async function runContract(
@@ -707,7 +744,7 @@ export async function runContract(
       const blocked = blockedInstalls.has(cmd.component) || (blockedInstalls.has("*") && !failedInstalls.has(cmd.component));
       return { cmd, status: "not_run", outcome: null, diagnosis: null, note: blocked ? INSTALL_BLOCKED : "not run because the install failed", blocked: blocked ? "the install was blocked on this machine" : undefined };
     }
-    if (ex.where !== "container" && SUDO.test(cmd.command)) {
+    if (ex.where !== "container" && !ex.allowSudo && SUDO.test(cmd.command)) {
       if (cmd.kind === "install") {
         failedInstalls.add(cmd.component);
         blockedInstalls.add(cmd.component);
@@ -1961,7 +1998,7 @@ function hostModeExecutor(audit: Audit, copyDir: string, vm: VmDetection | null)
   hostModeSafety(audit, vm);
   audit.environment.hostMode = true;
   if (!vm) return hostExecutor(copyDir, audit.environment.registryEnv, audit.environment.inheritEnv, "fresh_copy", true);
-  return vmExecutor(copyDir, audit.environment.registryEnv, audit.environment.inheritEnv, provesIn(loadRubric(audit.rubric), "disposable_vm"));
+  return vmExecutor(copyDir, audit.environment.registryEnv, audit.environment.inheritEnv, provesIn(loadRubric(audit.rubric), "disposable_vm"), { allowSudo: vm.kind === "cursor_cloud_agent" });
 }
 
 // Auto-detected disposable cloud/container/CI VMs (never user-declared ones) are trusted as a
@@ -1970,8 +2007,8 @@ export function isTrustedDisposableVm(vm: VmDetection | null, rubric: Rubric): b
   return Boolean(vm && vm.kind !== "declared" && provesIn(rubric, "disposable_vm"));
 }
 
-function trustedVmExecutor(audit: Audit, copyDir: string): Executor {
-  return vmExecutor(copyDir, audit.environment.registryEnv, audit.environment.inheritEnv, provesIn(loadRubric(audit.rubric), "disposable_vm"));
+function trustedVmExecutor(audit: Audit, copyDir: string, vm?: VmDetection | null): Executor {
+  return vmExecutor(copyDir, audit.environment.registryEnv, audit.environment.inheritEnv, provesIn(loadRubric(audit.rubric), "disposable_vm"), { allowSudo: vm?.kind === "cursor_cloud_agent" });
 }
 
 const PENDING: Canary = { ok: true, checks: [] };
@@ -2150,7 +2187,7 @@ function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: 
     delete audit.environment.machineNote;
     audit.environment.containerRuntime = null;
     audit.environment.image = null;
-    const ex = trustedVmExecutor(audit, copyDir);
+    const ex = trustedVmExecutor(audit, copyDir, vm);
     log(`Testcontainers detected for ${[...nativeVmCompIds].join(", ")} on ${vm!.label} with Docker available: running natively on the VM against host Docker (no DinD or docker.sock mount).`);
     return executorSet([{ ex, components: [...nativeVmCompIds], repoWide: true }], profile);
   }
@@ -2226,7 +2263,7 @@ function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: 
       // host mode when the user allowed it (or on a detected disposable cloud VM).
       const groups = started.map((g): ExecutorGroup => {
         if ("ex" in g) return g;
-        if (trustedVm) return { ex: trustedVmExecutor(audit, g.dir), components: g.components, repoWide: g.repoWide };
+        if (trustedVm) return { ex: trustedVmExecutor(audit, g.dir, vm), components: g.components, repoWide: g.repoWide };
         if (hostAllowed(allowHost)) return { ex: hostModeExecutor(audit, g.dir, vm), components: g.components, repoWide: g.repoWide };
         return { ex: unavailableExecutor(g.dir, `${g.why}, and ${HOST_NOT_ALLOWED}`), components: g.components, repoWide: g.repoWide };
       });
@@ -2234,7 +2271,7 @@ function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: 
         const tcDir = join(dirname(copyDir), "work-tc");
         copyWorkTree(copyDir, tcDir);
         extraDirs.push(tcDir);
-        groups.push({ ex: trustedVmExecutor(audit, tcDir), components: [...nativeVmCompIds], repoWide: !groups.some((g) => g.repoWide) });
+        groups.push({ ex: trustedVmExecutor(audit, tcDir, vm), components: [...nativeVmCompIds], repoWide: !groups.some((g) => g.repoWide) });
         log(`Testcontainers detected for ${[...nativeVmCompIds].join(", ")} on ${vm!.label} with Docker available: routing those components to the native VM executor against host Docker (no DinD or docker.sock mount).`);
       }
       audit.environment.containerRuntime = runtime.bin;
@@ -2264,7 +2301,7 @@ function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: 
     audit.environment.containerRuntime = null;
     audit.environment.image = null;
     delete audit.environment.notRun;
-    const ex = trustedVmExecutor(audit, copyDir);
+    const ex = trustedVmExecutor(audit, copyDir, vm);
     log(`${notStarted ? "No container" : "No container runtime"}: detected ${vm!.label} (${vm!.signals.join(" and ")}), so the repo's commands run in a fresh copy on it as a clean environment.`);
     return executorSet([{ ex, components: allIds, repoWide: true }], profile);
   }
@@ -2360,7 +2397,15 @@ export async function replay(audit: Audit, repo: string, tree: string, rubric: R
   const before = new Map<string, string>();
   for (const f of lockfilesToCompare(profile, tree, activeContract)) before.set(f, sha256(readText(join(tree, f))));
   const bytes = treeBytes(repo, audit.repo.commit);
-  assertFreeSpace(tmpdir(), bytes === null ? null : 2 * bytes, "the replay's copy of the tree and the dependencies it installs there");
+  const objBytes = gitObjectsBytes(tree);
+  let sameMount = false;
+  try {
+    sameMount = statSync(tree).dev === statSync(tmpdir()).dev;
+  } catch {
+    sameMount = false;
+  }
+  const replayNeed = bytes === null ? null : sameMount ? 2 * bytes : bytes + Math.max(bytes, objBytes ?? 0);
+  assertFreeSpace(tmpdir(), replayNeed, "the replay's copy of the tree and the dependencies it installs there");
   const { exs, scratch, copyDir } = await openWithMountRetry(audit, tree, opts.log, (dir, hint) =>
     checkExecutors(audit, makeExecutors(audit, dir, opts.runtime, opts.log, opts.image ?? audit.environment.imageOverride, opts.allowHost, repoWideNeeded, opts.vm, opts.budgetTotalMinutes, isSubset && components.size > 0 ? components : undefined), profile, opts.log, hint),
   );

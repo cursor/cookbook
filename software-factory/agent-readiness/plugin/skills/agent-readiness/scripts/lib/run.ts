@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { mark } from "./marks.ts";
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants as fsConstants, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { SECRET_ENV_NAME, SUDO, insideString } from "./patterns.ts";
 import { onTeardown, tempDir } from "./teardown.ts";
 import type { TempDir } from "./teardown.ts";
@@ -21,6 +21,24 @@ export interface EnvOptions {
   registryEnv?: string[];
   inheritEnv?: boolean;
   extra?: Record<string, string>;
+  // Skip sudo stubbing/refusal on auto-detected disposable Cursor Cloud Agent VMs.
+  allowSudo?: boolean;
+  // Override PATH used when deciding whether to install corepack fallback shims (mainly for tests).
+  pathEnv?: string;
+}
+
+function hasExecutableOnPath(name: string, pathEnv: string | undefined): boolean {
+  for (const dir of (pathEnv ?? "/usr/bin:/bin").split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, name);
+    try {
+      accessSync(candidate, fsConstants.X_OK);
+      if (statSync(candidate).isFile()) return true;
+    } catch {
+      // Not executable here; continue searching PATH.
+    }
+  }
+  return false;
 }
 
 export const SUDO_SHIM_MARK = mark("sudo refused on the host");
@@ -52,9 +70,11 @@ export function strippedInheritedEnv(env: Record<string, string | undefined> = p
 // Each throwaway home by its path, so the executor that made one removes it when it closes. One
 // still open when the process stops is removed then.
 const homes = new Map<string, TempDir>();
+const sudoAllowedHomes = new Set<string>();
 
 export function disposeHome(env: Record<string, string>): void {
   const t = homes.get(env.HOME);
+  sudoAllowedHomes.delete(env.HOME);
   if (!t) return;
   homes.delete(env.HOME);
   t.dispose();
@@ -64,6 +84,7 @@ export function scrubbedEnv(opts: EnvOptions = {}): Record<string, string> {
   const t = tempDir("readiness-home-");
   const home = t.path;
   homes.set(home, t);
+  if (opts.allowSudo) sudoAllowedHomes.add(home);
   if (opts.inheritEnv) {
     const all: Record<string, string> = {};
     const named = new Set(opts.registryEnv ?? []);
@@ -74,10 +95,10 @@ export function scrubbedEnv(opts: EnvOptions = {}): Record<string, string> {
     }
     const bin = join(home, "bin");
     ensureDir(bin);
-    sudoShim(bin);
+    if (!opts.allowSudo) sudoShim(bin);
     // A throwaway home, so ~/.ssh, ~/.aws, ~/.npmrc and gh's login aren't where the repo looks.
     ensureDir(join(home, "tmp"));
-    return { ...all, ...homeEnv(home), PATH: `${bin}:${all.PATH ?? "/usr/bin:/bin"}`, ...(opts.extra ?? {}) };
+    return { ...all, ...homeEnv(home), PATH: `${bin}:${opts.pathEnv ?? all.PATH ?? "/usr/bin:/bin"}`, ...(opts.extra ?? {}) };
   }
   const env: Record<string, string> = {};
   for (const key of PASS_THROUGH) {
@@ -91,12 +112,19 @@ export function scrubbedEnv(opts: EnvOptions = {}): Record<string, string> {
   ensureDir(join(home, "cache"));
   const bin = join(home, "bin");
   ensureDir(bin);
-  for (const pm of ["pnpm", "yarn"]) {
-    writeFileSync(join(bin, pm), `#!/usr/bin/env bash\nexec corepack ${pm} "$@"\n`);
-    chmodSync(join(bin, pm), 0o755);
+  const basePath = opts.pathEnv ?? env.PATH ?? "/usr/bin:/bin";
+  // Only add corepack fallback shims when the package manager binary is not already preinstalled
+  // on PATH, so working global pnpm/yarn binaries on Cloud Agent VMs are never shadowed.
+  if (hasExecutableOnPath("corepack", basePath)) {
+    for (const pm of ["pnpm", "yarn"]) {
+      if (!hasExecutableOnPath(pm, basePath)) {
+        writeFileSync(join(bin, pm), `#!/usr/bin/env bash\nexec corepack ${pm} "$@"\n`);
+        chmodSync(join(bin, pm), 0o755);
+      }
+    }
   }
-  sudoShim(bin);
-  env.PATH = `${bin}:${env.PATH ?? "/usr/bin:/bin"}`;
+  if (!opts.allowSudo) sudoShim(bin);
+  env.PATH = `${bin}:${basePath}`;
   Object.assign(env, homeEnv(home), { CI: "1" });
   ensureDir(env.TMPDIR);
   return { ...env, ...(opts.extra ?? {}) };
@@ -301,7 +329,7 @@ export function endGroups(groups: Set<number>): void {
 
 // groups: where to note the command's process group, so its owner can end what it left running.
 export function runCommand(command: string, cwd: string, env: Record<string, string>, timeoutSec: number, groups?: Set<number>, opts?: { refuseSudo?: boolean }): Promise<RunOutcome> {
-  const refuseSudo = opts?.refuseSudo ?? homes.has(env.HOME);
+  const refuseSudo = opts?.refuseSudo ?? (homes.has(env.HOME) && !sudoAllowedHomes.has(env.HOME));
   if (refuseSudo) {
     const sudoHit = findSudoInCommand(command, cwd);
     if (sudoHit) {

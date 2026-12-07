@@ -372,8 +372,9 @@ export function compilerError(output: string): string | null {
   return null;
 }
 
-// A remote-tracking ref or remote the audit's clean copy doesn't have: it is one commit with no
-// remote, so "origin/v2/main", "upstream/main" and the like never resolve there.
+// A remote-tracking ref or remote the audit's clean copy doesn't have (no git remote is configured,
+// and non-default remote refs aren't fetched), so "origin/v2/main", "upstream/main" and the like
+// may not resolve there.
 const REF = String.raw`["'\`]?((?:origin|upstream)\/[\w.\/-]*[\w-]|[\w.-]+\/main|[\w.-]+\/master)["'\`]?`;
 const MISSING_REF: RegExp[] = [
   new RegExp(String.raw`(?:cannot resolve|could not resolve|can't resolve|unable to resolve)\s+${REF}`, "i"),
@@ -383,8 +384,8 @@ const MISSING_REF: RegExp[] = [
   new RegExp(String.raw`fatal: '(origin|upstream)' does not appear to be a git repository|fatal: No such remote '?(origin|upstream)'?`, "i"),
 ];
 
-// A historical commit SHA or ancestor revision absent from the audit's shallow one-commit clone
-// (e.g. `git show <sha>:<file>` or `git diff HEAD~1`).
+// A historical commit SHA or ancestor revision absent from a shallow checkout
+// (e.g. `git show <sha>:<file>` or `git diff HEAD~1` on a CI fetch-depth: 1 clone).
 const HISTORY_REF = String.raw`(?:[0-9a-f]{7,64}|HEAD(?:~\d+|\^+\d*|@\{\d+\}))`;
 const HISTORY_OBJ = String.raw`["'\`]?(${HISTORY_REF}(?:\.\.\.?(?:${HISTORY_REF}|HEAD))?|HEAD\.\.\.?${HISTORY_REF})(?::[^\s"'\`]+)?["'\`]?`;
 const MISSING_HISTORY: RegExp[] = [
@@ -397,11 +398,11 @@ const MISSING_HISTORY: RegExp[] = [
 export function missingRef(output: string): string | null {
   for (const re of MISSING_REF) {
     const m = output.match(re);
-    if (m) return `the clean copy has no ${m.slice(1).find(Boolean) ?? "remote"} ref; it is one commit with no remote`;
+    if (m) return `the clean copy has no ${m.slice(1).find(Boolean) ?? "remote"} ref; it has no configured git remote`;
   }
   for (const re of MISSING_HISTORY) {
     const m = output.match(re);
-    if (m) return `the clean copy does not have git object ${m.slice(1).find(Boolean) ?? "from history"}; it is a shallow one-commit clone`;
+    if (m) return `the clean copy does not have git object ${m.slice(1).find(Boolean) ?? "from history"}; the checkout has shallow git history`;
   }
   return null;
 }

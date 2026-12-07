@@ -1,13 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { readdirSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, realpathSync, statSync, statfsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { showFromBranch } from "./history.ts";
 import { removeTree, tempDir, tryRemoveTree } from "./teardown.ts";
 import { latestRubricVersion, loadRubric, rubricDigest } from "./rubric.ts";
 import { attachAudit, endSession, lease, renewSession } from "./session.ts";
 import type { Audit, ScenarioSpec, Tier } from "./types.ts";
-import { SKILL_ROOT, assertFreeSpace, ensureDir, ownSkillPath, treeBytes, exists, fail, git, gitOrThrow, isShallow, nowIso, randomHex, readJson, readText, sha256, stableStringify, today, writeJson, writeText } from "./util.ts";
+import { SKILL_ROOT, assertFreeSpace, ensureDir, freeSpaceProblem, ownSkillPath, treeBytes, exists, fail, git, gitOrThrow, isShallow, nowIso, randomHex, readJson, readText, sha256, stableStringify, today, writeJson, writeText } from "./util.ts";
 
 export interface Paths {
   repo: string;
@@ -244,7 +244,8 @@ export function isDirty(repo: string): boolean {
 }
 
 export interface TreeInfo {
-  // The tree is a one-commit clone with its own .git, as a CI checkout is; false when it fell back to git archive.
+  // The tree is a clean checkout with its own .git preserving the source checkout's history;
+  // false when it fell back to git archive.
   git: boolean;
   // Submodules the host checkout didn't have at the recorded commit, so the tree lacks them.
   submodulesMissing: string[];
@@ -253,6 +254,70 @@ export interface TreeInfo {
 }
 
 const LFS_POINTER = "version https://git-lfs.github.com/spec/v1";
+const INIT_TMP_BRANCH = "__readiness_init__";
+
+// Total bytes under a git repository's object store, for disk-space budgeting when preserving history.
+export function gitObjectsBytes(repo: string): number | null {
+  const common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo);
+  if (!common.ok || !common.stdout.trim()) return null;
+  const objDir = join(common.stdout.trim(), "objects");
+  if (!exists(objDir)) return null;
+  let total = 0;
+  const walk = (dir: string, depth: number) => {
+    if (depth > 3) return;
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of entries) {
+      const full = join(dir, name);
+      try {
+        const st = statSync(full);
+        if (st.isDirectory()) walk(full, depth + 1);
+        else if (st.isFile()) total += st.size;
+      } catch {
+        // Ignore transient or unreadable entries.
+      }
+    }
+  };
+  walk(objDir, 0);
+  return total;
+}
+
+// True when the source repository is a partial clone with a promisor remote (e.g. --filter=blob:none),
+// where fetching full history locally could trigger network lazy-fetches of historical blobs.
+export function isPartialClone(repo: string): boolean {
+  const promisor = git(["config", "--get-regexp", "^remote\\..*\\.promisor$"], repo);
+  if (promisor.ok && /\btrue\b/i.test(promisor.stdout)) return true;
+  const ext = git(["config", "--get", "extensions.partialClone"], repo);
+  return ext.ok && Boolean(ext.stdout.trim());
+}
+
+// Bounded local origin-tracking refs to preserve without copying `.git/config` or `[remote]` URLs.
+function boundedOriginRefs(repo: string): { refs: string[]; headTarget: string | null } {
+  const refs = new Set<string>();
+  let headTarget: string | null = null;
+  const listed = git(["for-each-ref", "--format=%(refname)", "refs/remotes/origin/main", "refs/remotes/origin/master"], repo);
+  if (listed.ok) {
+    for (const line of listed.stdout.split("\n").map((l) => l.trim()).filter(Boolean)) refs.add(line);
+  }
+  const symHead = git(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], repo);
+  if (symHead.ok) {
+    const target = symHead.stdout.trim();
+    if (target.startsWith("refs/remotes/origin/")) {
+      headTarget = target;
+      refs.add(target);
+    }
+  }
+  const upstream = git(["rev-parse", "--symbolic-full-name", "@{upstream}"], repo);
+  if (upstream.ok) {
+    const ref = upstream.stdout.trim();
+    if (ref.startsWith("refs/remotes/origin/")) refs.add(ref);
+  }
+  return { refs: [...refs], headTarget };
+}
 
 // The repo's and the user's git settings never run code here: no hooks, no fsmonitor, no LFS
 // download, and nothing inherited from a calling git process.
@@ -263,9 +328,58 @@ function treeGit(args: string[], cwd: string, hooks: string): { ok: boolean; std
   return { ok: r.status === 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
-function cloneCommit(repo: string, commit: string, dest: string, hooks: string): boolean {
-  if (!treeGit(["init", "-q", dest], repo, hooks).ok) return false;
-  if (treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, commit], dest, hooks).ok && treeGit(["checkout", "-q", "-f", "--detach", commit], dest, hooks).ok) return true;
+function cloneCommit(repo: string, commit: string, dest: string, hooks: string, opts: { shallowOnly?: boolean } = {}): boolean {
+  const initOk = treeGit(["init", "-q", "-b", INIT_TMP_BRANCH, dest], repo, hooks).ok || treeGit(["init", "-q", dest], repo, hooks).ok;
+  if (!initOk) return false;
+
+  let preservedHistory = !opts.shallowOnly;
+  let fetched = preservedHistory
+    ? treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, commit], dest, hooks).ok
+    : treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, commit], dest, hooks).ok;
+  if (!fetched && preservedHistory) {
+    preservedHistory = false;
+    fetched = treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, commit], dest, hooks).ok;
+  }
+
+  if (fetched) {
+    if (preservedHistory) {
+      // Best-effort preservation of tags, local branches, and bounded origin tracking refs without
+      // adding any `[remote]` section or copying `.git/config` from the source checkout.
+      treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, "+refs/tags/*:refs/tags/*"], dest, hooks);
+      treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, "+refs/heads/*:refs/heads/*"], dest, hooks);
+      const origin = boundedOriginRefs(repo);
+      if (origin.refs.length > 0) {
+        treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, ...origin.refs.map((r) => `+${r}:${r}`)], dest, hooks);
+        if (origin.headTarget && treeGit(["rev-parse", "--verify", "--quiet", `${origin.headTarget}^{commit}`], dest, hooks).ok) {
+          treeGit(["symbolic-ref", "refs/remotes/origin/HEAD", origin.headTarget], dest, hooks);
+        }
+      }
+      // Restore FETCH_HEAD pointing at the fetched commit from `<repo>` for downstream helpers.
+      treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, commit], dest, hooks);
+    }
+
+    // Check out the source's named local branch when auditing HEAD on that branch; otherwise detach.
+    let checkedOut = false;
+    if (preservedHistory) {
+      const sym = git(["symbolic-ref", "-q", "--short", "HEAD"], repo);
+      const srcHead = git(["rev-parse", "HEAD"], repo);
+      const branch = sym.ok ? sym.stdout.trim() : "";
+      if (branch && branch !== INIT_TMP_BRANCH && srcHead.ok && srcHead.stdout.trim() === commit) {
+        const destRef = treeGit(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`], dest, hooks);
+        if (destRef.ok && destRef.stdout.trim() === commit) {
+          checkedOut = treeGit(["checkout", "-q", "-f", branch], dest, hooks).ok;
+        }
+      }
+    }
+    if (!checkedOut) {
+      checkedOut = treeGit(["checkout", "-q", "-f", "--detach", commit], dest, hooks).ok;
+    }
+    if (checkedOut) {
+      treeGit(["update-ref", "-d", `refs/heads/${INIT_TMP_BRANCH}`], dest, hooks);
+      return true;
+    }
+  }
+
   removeTree(dest);
   ensureDir(dest);
   return false;
@@ -366,7 +480,7 @@ function copySubmodules(repo: string, commit: string, dest: string, info: TreeIn
     nextSeen.add(srcReal);
     try {
       removeTree(target);
-      const sub = exportTreeInternal(src, sha, target, nextSeen);
+      const sub = exportTreeInternal(src, sha, target, nextSeen, { shallowOnly: true });
       info.submodulesMissing.push(...sub.submodulesMissing.map((s) => `${prefix}${path}/${s}`));
       info.lfsPointers.push(...sub.lfsPointers.map((s) => `${prefix}${path}/${s}`));
     } catch {
@@ -393,15 +507,40 @@ function fillLfs(repo: string, dest: string, hooks: string, info: TreeInfo): voi
   info.lfsPointers.push(...pointers());
 }
 
-function exportTreeInternal(repo: string, commit: string, dest: string, seen: Set<string>): TreeInfo {
+function exportTreeInternal(repo: string, commit: string, dest: string, seen: Set<string>, opts: { shallowOnly?: boolean } = {}): TreeInfo {
   if (!/^[0-9a-f]{40,64}$/.test(commit)) fail(`Not a commit id: ${commit}`);
   ensureDir(dest);
   const bytes = treeBytes(repo, commit);
-  assertFreeSpace(dest, bytes === null ? null : 2 * bytes, `a clean checkout of ${commit.slice(0, 7)}, which keeps a one-commit git copy beside the files`);
+  const partial = isPartialClone(repo);
+  let shallowOnly = Boolean(opts.shallowOnly || partial);
+  const objBytes = !shallowOnly ? gitObjectsBytes(repo) : null;
+  const fullNeed = bytes === null ? null : bytes + Math.max(bytes, objBytes ?? 0);
+  const shallowNeed = bytes === null ? null : 2 * bytes;
+
+  // Fall back to a 1-commit shallow clone if full `.git/objects` will not fit on the target disk.
+  if (!shallowOnly && fullNeed !== null && shallowNeed !== null && fullNeed > shallowNeed) {
+    try {
+      const s = statfsSync(dest);
+      const free = s.bavail * s.bsize;
+      if (freeSpaceProblem(dest, free, fullNeed, "a clean checkout") && !freeSpaceProblem(dest, free, shallowNeed, "a clean checkout")) {
+        shallowOnly = true;
+      }
+    } catch {
+      // Ignore statfs errors; assertFreeSpace handles checking cleanly.
+    }
+  }
+
+  assertFreeSpace(
+    dest,
+    shallowOnly ? shallowNeed : fullNeed,
+    shallowOnly
+      ? `a clean checkout of ${commit.slice(0, 7)}, which keeps a one-commit git copy beside the files`
+      : `a clean checkout of ${commit.slice(0, 7)}, which preserves git history beside the files`,
+  );
   const hooksDir = tempDir(cleanTempPrefix("nohooks", commit.slice(0, 7)));
   const hooks = hooksDir.path;
   try {
-    const info: TreeInfo = { git: cloneCommit(repo, commit, dest, hooks), submodulesMissing: [], lfsPointers: [] };
+    const info: TreeInfo = { git: cloneCommit(repo, commit, dest, hooks, { shallowOnly }), submodulesMissing: [], lfsPointers: [] };
     if (!info.git) archiveCommit(repo, commit, dest);
     copySubmodules(repo, commit, dest, info, "", seen);
     if (info.git) fillLfs(repo, dest, hooks, info);
@@ -412,8 +551,9 @@ function exportTreeInternal(repo: string, commit: string, dest: string, seen: Se
 }
 
 // The commit comes from the draft, so it must be a full object id and never reaches a shell.
-// The tree is a clean checkout of that one commit with its .git, submodules and LFS files, as CI
-// would check it out, so tools and tests that read git see a repository.
+// The tree is a clean checkout of that commit with its own standalone `.git` preserving the source
+// checkout's history (plus submodules and LFS files), matching a Cursor Cloud Agent checkout
+// without leaking source `.git/config`, hooks, or untracked/dirty files.
 export function exportTree(repo: string, commit: string, dest: string): TreeInfo {
   const seen = new Set<string>();
   try {

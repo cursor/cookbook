@@ -68,7 +68,7 @@ describe("shallow-clone git history diagnosis, TAP output, and offline stubs", (
       assert.ok(missingRef(out), `expected missingRef to match: ${out}`);
       const d = diagnose(out, false, "test");
       assert.equal(d.cause, "missing_ref", out);
-      assert.match(d.detail, /shallow one-commit clone/);
+      assert.match(d.detail, /shallow git history/);
       assert.ok(environmentLimit(containerExec, testCmd, d, []), "environmentLimit blocks missing git history object");
       const attr = attribute({
         result: "fail",

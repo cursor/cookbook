@@ -336,7 +336,7 @@ export interface SecretFinding {
   line: number;
   // What the report may show of the value: the name it is assigned to and its length, or nothing.
   masked: string;
-  // Every file the scan reads comes from a one-commit clone of the audited commit, so it is tracked.
+  // Every file the scan reads comes from a clean git checkout of the audited commit, so it is tracked.
   tracked: true;
   // Null when shipped; otherwise the kind of file that isn't (test, generated, docs or example).
   notShipped: string | null;

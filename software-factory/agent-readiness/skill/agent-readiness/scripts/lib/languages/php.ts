@@ -51,8 +51,8 @@ const RELEASE_TAG = /^v?\d+(\.\d+)*$/;
 const CI_FILES = [".gitlab-ci.yml", ".travis.yml"];
 const CI_ROOT_VERSION = /\bCOMPOSER_ROOT_VERSION\s*[:=]\s*["']?(v?\d[\w.+-]*)["']?/;
 
-// The repo the audit tree was cloned from: the tree is a one-commit clone with no tags or branches,
-// and its FETCH_HEAD names the checkout it was fetched from.
+// The repo the audit tree was exported from, via FETCH_HEAD (used as fallback when the tree has no
+// tags, such as a shallow fallback export).
 function sourceRepo(tree: string): string | null {
   const fetchHead = join(tree, ".git", "FETCH_HEAD");
   const from = exists(fetchHead) ? readText(fetchHead).match(/ of (.+)$/m)?.[1]?.trim() : undefined;

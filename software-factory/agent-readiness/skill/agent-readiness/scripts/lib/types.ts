@@ -251,7 +251,7 @@ export interface Evidence {
 }
 
 export interface Diagnosis {
-  // missing_ref: a git ref or remote the audit's single-commit clean copy doesn't have, such as origin/main.
+  // missing_ref: a git ref, remote, or history object the audit's clean copy doesn't have (no remote or shallow source).
   // interactive: the command stopped at a prompt that wants a person's answer.
   // missing_library: a shared system library the code loads isn't in the image.
   // resource: the command ran out of memory or disk, a limit of this machine or the audit's container.

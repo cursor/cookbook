@@ -924,14 +924,14 @@ describe("the targeted-tests signal knows every scored toolchain's runner", () =
 describe("mcp-servers' instruction findings are explained on their merits", () => {
   const out = (name: string) => readFileSync(join(dirname(new URL(import.meta.url).pathname), "tool-outputs", `${name}.txt`), "utf8");
 
-  test("a ref the one-commit clean copy doesn't have is an environment limit, named", () => {
+  test("a ref the clean copy doesn't have is an environment limit, named", () => {
     for (const name of ["local-gate-missing-ref", "interface-diff-missing-ref", "verify-dco-missing-ref", "changeset-prompt"]) {
       const d = diagnose(out(name), false, "instruction");
       assert.equal(d.cause, "missing_ref", name);
-      assert.match(d.detail, /^the clean copy has no (origin\/v2\/main|v2\/main) ref; it is one commit with no remote$/, name);
+      assert.match(d.detail, /^the clean copy has no (origin\/v2\/main|v2\/main) ref; it has no configured git remote$/, name);
       assert.ok(environmentLimit(inContainer, install, d, []), "a contract command hitting it is blocked too");
     }
-    assert.equal(missingRef("fatal: ambiguous argument 'origin/main': unknown revision or path not in the working tree."), "the clean copy has no origin/main ref; it is one commit with no remote");
+    assert.equal(missingRef("fatal: ambiguous argument 'origin/main': unknown revision or path not in the working tree."), "the clean copy has no origin/main ref; it has no configured git remote");
   });
 
   test("a CLI a repo script can't find on PATH is a missing tool, named", () => {
