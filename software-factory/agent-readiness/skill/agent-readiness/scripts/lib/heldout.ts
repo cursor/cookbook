@@ -266,7 +266,18 @@ export function classifyProductionChanges(
   const candidates: Candidate[] = allProduction
     .filter((c) => c.hasTestChanges)
     .slice(0, maxCandidates)
-    .map(({ hasTestChanges: _h, ...rest }) => rest);
+    .map((c): Candidate => ({
+      commit: c.commit,
+      parent: c.parent,
+      date: c.date,
+      subject: c.subject,
+      author: c.author,
+      files: c.files,
+      source: c.source,
+      tests: c.tests,
+      addedTests: c.addedTests,
+      manifest: c.manifest,
+    }));
   const withoutTests = allProduction.filter((c) => !c.hasTestChanges);
   return { allProduction, candidates, withoutTests };
 }

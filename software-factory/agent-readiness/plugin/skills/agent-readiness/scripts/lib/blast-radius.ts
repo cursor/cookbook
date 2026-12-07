@@ -219,7 +219,7 @@ export function parseCodeowners(text: string): CodeownersRule[] {
 function globToRegex(pattern: string): RegExp {
   const anchored = pattern.startsWith("/");
   const dirOnly = pattern.endsWith("/");
-  let p = pattern.replace(/^\/+/, "").replace(/\/+$/, "");
+  const p = pattern.replace(/^\/+/, "").replace(/\/+$/, "");
   const hasSlash = p.includes("/");
 
   let re = "";

@@ -1,6 +1,6 @@
 import { cpSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { ContainerSession, HOME_DIR, buildImage, detectRuntime, hostUser, probeLimits, reclaimCommand, removeOrphanedContainers, removeOrphanedNetworks } from "./container.ts";
 import { NESTED_RUNTIME_UNAVAILABLE, SidecarCluster, detectTestcontainers, discoverEmulationPlan, evaluateSandboxSkips, isTestcontainersOutputFailure, parseSkippedTests, resolveTestcontainersPolicy, stopTrackedLoopbackProcesses, wrapLoopbackIsolatedCommand } from "./emulation.ts";
 import type { DetailedTestCounts, EmulationPlan, SandboxSkipEvaluation, TestcontainersPolicy } from "./emulation.ts";
@@ -14,7 +14,7 @@ import { serviceDefinition } from "./skill.ts";
 import { hooked, imagePlan, toolchainCopies, toolSetup } from "./contract.ts";
 import type { ImageGroup } from "./contract.ts";
 import { ALLOW_HOST_ENV } from "./guard.ts";
-import { BUNDLE_GAP, PYTHON_MISSING_MODULE, diagnose, missingModuleName, rootError, testCounts } from "./diagnose.ts";
+import { BUNDLE_GAP, PYTHON_MISSING_MODULE, diagnose, failingPart, failingTests, missingModuleName, rootError, testCounts } from "./diagnose.ts";
 import { addEvidence, registryValuesOf } from "./evidence.ts";
 import { attribute, networkVerdict, offlineVerdict, rerunsOnline } from "./attribute.ts";
 import type { GroundContext } from "./attribute.ts";
@@ -58,7 +58,7 @@ import { onTeardown, removeOrphanedTempDirs, tempDir, tryRemoveTree } from "./te
 import type { TempDir } from "./teardown.ts";
 import { addDays, assertFreeSpace, containedPath, exists, fail, treeBytes, listFiles, randomHex, readJson, readText, sha256, today, writeJson } from "./util.ts";
 import { commandsFor } from "./score.ts";
-import { BUDGET_OUT, CUT_OFF, completedReplayComponents, componentContract, componentInstructions, componentsContract, needsRepoWideExecutor, needsRepoWideExecutorFor } from "./scope.ts";
+import { BUDGET_OUT, CUT_OFF, completedReplayComponents, componentInstructions, componentsContract, needsRepoWideExecutor, needsRepoWideExecutorFor } from "./scope.ts";
 import { guideFolders, makeRecipe, ownPackageNames } from "./static.ts";
 import { SUPPORTED_DOC, notSupportedReason } from "./support.ts";
 import { HELD_OUT_NETWORK, heldOutBudget, heldOutCheck, scoredHeldOutBudget, scoredHeldOutCheck } from "./heldout.ts";
@@ -967,12 +967,24 @@ export function phaseRow(ex: Executor, r: PhaseResult, context?: GroundContext):
   };
 }
 
-// The output's last 4 KB, led by the build tool's root error when that falls outside them, as
-// Maven's does once its stack trace and resume hint fill the end.
+// The output's last 4 KB, led by the build tool's root error or failing test summary when those
+// fall outside the tail (such as Maven stack traces or long TAP runs ending in passing tests).
 export function outputTail(redacted: string): string {
   const kept = tail(redacted);
-  const root = kept === redacted ? null : rootError(redacted);
-  return root ? `${root}\n${kept}` : kept;
+  if (kept === redacted) return kept;
+  const root = rootError(redacted);
+  if (root) return `${root}\n${kept}`;
+  const failed = failingTests(redacted);
+  if (failed.length > 0 && failed.some((name) => !kept.includes(name))) {
+    const summary = `Failing tests (${failed.length}): ${failed.slice(0, 10).join(", ")}${failed.length > 10 ? `, and ${failed.length - 10} more` : ""}`;
+    const excerpt = failingPart(redacted).trim();
+    const budget = 1800;
+    const failureBlock = excerpt.length > budget ? `${excerpt.slice(0, budget)}\n... (truncated)` : excerpt;
+    const prefix = failureBlock ? `${summary}\n${failureBlock}` : summary;
+    const tailKeep = tail(redacted, Math.max(1000, 4000 - prefix.length));
+    return `${prefix}\n...\n${tailKeep}`;
+  }
+  return kept;
 }
 
 // What the replay knows about a failed run beyond its output. doctor: the toolchain check in the
@@ -2659,7 +2671,6 @@ function toServiceCheckRecord(r: ServiceCheckReport): AuditServiceCheckRecord {
 function classificationFor(
   audit: Audit,
   tree: string,
-  profile: Profile,
   comp: Component,
   treeFiles: string[],
   loadedPolicy: ReturnType<typeof loadPolicy>,
@@ -2709,7 +2720,7 @@ async function prepareServiceEmulation(
   for (const compId of components) {
     const comp = profile.components.find((c) => c.id === compId);
     if (!comp) continue;
-    const classification = classificationFor(audit, tree, profile, comp, treeFiles, loadedPolicy, allDirs);
+    const classification = classificationFor(audit, tree, comp, treeFiles, loadedPolicy, allDirs);
     if (classification.requiresServiceGates !== true) continue;
 
     const policy = componentPolicy(loadedPolicy, compId);
@@ -2930,6 +2941,8 @@ export async function runServiceChecks(
     }
 
     // 2. service.offline_stubs (with bounded sandboxSkipTags validation)
+    const blockedTest = testRuns.find((r) => Boolean(r.blocked))?.blocked ?? null;
+    const passedOnlineOnly = testRuns.some((r) => r.networkOn && r.status === "pass");
     const skipEval = offlineTestPassed ? validateOfflineSkips(tree, profile, compId, offlineTestOutput, compTestFiles) : null;
     const stubs = checkOfflineStubs({
       classification,
@@ -2938,10 +2951,12 @@ export async function runServiceChecks(
       files: treeFiles,
       networkOff,
       offlineTestOutput,
-      offlineTestPassed: offlineTestPassed && (skipEval ? skipEval.ok : true),
+      offlineTestPassed,
+      offlineTestBlocked: blockedTest,
+      offlineTestFailedOnlyOffline: passedOnlineOnly,
+      skipFailureReason: skipEval && !skipEval.ok ? skipEval.reason : null,
     });
-    if (offlineTestPassed && skipEval && !skipEval.ok && stubs.outcome === "not_met") {
-      stubs.summary = skipEval.reason;
+    if (skipEval && !skipEval.ok) {
       stubs.details = { ...stubs.details, skipCheck: skipEval };
     }
     records.push(stubs);

@@ -192,6 +192,14 @@ function drivers(tree: string, files: string[], profile: Profile): { path: strin
   return out;
 }
 
+// Matches CI test invocations (e.g. `npm test`, `pytest`, `go test`, `node --test`) while
+// excluding JS/TS RegExp `.test(...)` method calls and `.test.` filename suffixes.
+const CI_TEST_SIGNAL = /(?<![.\w$])(?:\b(?:pytest|vitest|jest|mocha|rspec|phpunit|unittest|nextest)\b|\btest\b(?!\s*\())/;
+
+export function ciMentionsTests(text: string): boolean {
+  return CI_TEST_SIGNAL.test(text);
+}
+
 export function staticSignals(
   tree: string,
   profile: Profile,
@@ -202,7 +210,7 @@ export function staticSignals(
   // The installed copy of this skill reads its own SA_READINESS_* settings; that is not the repo's code.
   const files = (providedFiles ?? listFiles(tree, { includeHidden: true })).filter((f) => !ownSkillPath(f));
   const ci: Signal = profile.ciFiles.length
-    ? { id: "ci", label: "CI config", found: true, detail: `${profile.ciFiles.slice(0, 3).join(", ")}${profile.ciFiles.length > 3 ? ` and ${profile.ciFiles.length - 3} more` : ""}${profile.ciFiles.some((f) => /\b(test|pytest)\b/.test(readText(join(tree, f)))) ? ", and it runs tests" : ", though none of it mentions tests"}` }
+    ? { id: "ci", label: "CI config", found: true, detail: `${profile.ciFiles.slice(0, 3).join(", ")}${profile.ciFiles.length > 3 ? ` and ${profile.ciFiles.length - 3} more` : ""}${profile.ciFiles.some((f) => ciMentionsTests(readText(join(tree, f)))) ? ", and it runs tests" : ", though none of it mentions tests"}` }
     : { id: "ci", label: "CI config", found: false, detail: "no GitHub Actions, GitLab CI, CircleCI or Buildkite config" };
   const agentsMd = files.find((f) => f === "AGENTS.md");
   const words = agentsMd ? wordCount(readText(join(tree, agentsMd))) : 0;

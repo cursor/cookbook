@@ -12,7 +12,7 @@ import { levelResult } from "./lib/format.ts";
 import { evaluateCiAtHeadGround, fetchBranchProtection, fetchCiAtHead, ghAvailable, ghJson, summarizeCiAtHead } from "./lib/gh.ts";
 import type { RawCheckRun, RawCommitStatus } from "./lib/gh.ts";
 import { HOOKS_FILE, guardInstalled, installGuard, probeGuard, uninstallGuard } from "./lib/guard.ts";
-import { auditIds, loadSealedAudit, pushHistory, readHistory, readRoadmap, writeRoadmap } from "./lib/history.ts";
+import { loadSealedAudit, pushHistory, readHistory, readRoadmap, writeRoadmap } from "./lib/history.ts";
 import { foreignLockfiles } from "./lib/languages/index.ts";
 import { rubricL4Thresholds } from "./lib/levels.ts";
 import { MAX_PRS, componentsTouched, computeOutcomes, evaluateLevel4Outcomes, fetchPrs, isAgentPr, loadPrsFile, resolveSealedTeamTargets, sealTeamTargets } from "./lib/outcomes.ts";
@@ -43,7 +43,7 @@ import { applyUniversalToolchainPins, instructionItems, safetyScan } from "./lib
 import type { NarrationChoices } from "./lib/model.ts";
 import { WORKS_LEAD, slotErrors } from "./lib/model.ts";
 import type { Audit, AuditServiceCheckRecord, CommandKind, CondId, Level, Narration, Result, Roadmap, ScanBound, ScenarioId, ScenarioSpec, Strength, Tier } from "./lib/types.ts";
-import { addDays, exists, fail, git, nowIso, randomHex, readJson, readText, sha256, today, windowStart, writeJson } from "./lib/util.ts";
+import { addDays, exists, fail, git, nowIso, randomHex, readJson, sha256, today, windowStart, writeJson } from "./lib/util.ts";
 import { WAIVER_FILE, applyWaivers, loadWaivers } from "./lib/waivers.ts";
 import { CONFIG_FILE, applyCommandConfig, isConfigCommand, loadCommandConfig } from "./lib/config.ts";
 import { assertDraft, commitReader, compareUpstreamRelease, currentDraftId, initAudit, listSubmodulePaths, loadDraft, loadResumeState, paths, recordCompletedComponent, refreshTree, releaseManifest, resolveRepo, saveDraft, saveLocal, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
@@ -354,7 +354,20 @@ function cmdScan(a: Args): void {
     for (const line of applyCommandConfig(audit.contract, config, profile)) log(`${line}.`);
     if (config.ignored) log(`Command config: ${config.ignored}.`);
     for (const r of config.rejected) log(`Command config ${r.at} refused: ${r.reason}`);
-    audit.commandConfig = { digest: config.digest, entries: config.entries.map(({ line: _line, ...e }) => e), rejected: config.rejected, ignored: config.ignored };
+    audit.commandConfig = {
+      digest: config.digest,
+      entries: config.entries.map((entry) => ({
+        component: entry.component,
+        kind: entry.kind,
+        cmd: entry.cmd,
+        cwd: entry.cwd,
+        reason: entry.reason,
+        by: entry.by,
+        ...(entry.sourceFile ? { sourceFile: entry.sourceFile } : {}),
+      })),
+      rejected: config.rejected,
+      ignored: config.ignored,
+    };
   } else delete audit.commandConfig;
   if (declaredLoaded?.commands.length) {
     const compCmds = declaredLoaded.commands.filter((c) => c.sourceFile === COMPONENTS_FILE && (c.component === "*" || assessedIds.has(c.component)));
@@ -442,7 +455,7 @@ function cmdScan(a: Args): void {
 
 function cmdContract(a: Args): void {
   const repo = repoOf(a);
-  const { audit, local, paths: p } = loadDraft(repo);
+  const { audit, paths: p } = loadDraft(repo);
   const sub = a.positional[1] ?? "list";
   if (sub === "add") {
     const cmd = addContractCommand(audit.contract, {
@@ -491,7 +504,7 @@ function cmdScenario(a: Args): void {
 
 async function cmdRun(a: Args): Promise<void> {
   const repo = repoOf(a);
-  const { audit, local, paths: p } = loadDraft(repo);
+  const { audit, paths: p } = loadDraft(repo);
   requireTier(audit, "local-exec", "run");
   if (!audit.profile) fail("Run `readiness scan` first.");
   const rubric = loadRubric(audit.rubric);

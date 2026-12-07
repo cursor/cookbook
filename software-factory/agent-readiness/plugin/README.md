@@ -22,7 +22,7 @@ mkdir -p ~/.cursor/plugins/local
 ln -s /path/to/cookbook/software-factory/agent-readiness/plugin ~/.cursor/plugins/local/agent-readiness
 ```
 
-Alternatively, copy `skills/agent-readiness/` into `.cursor/skills/`, `.claude/skills/`, or `.agents/skills/` inside a target repository.
+Alternatively, copy `skills/agent-readiness/` into `.cursor/skills/`, `.claude/skills/`, or `.agents/skills/` inside a target repository (if you copy into a repo, ignore `.cursor/**` or the chosen skills folder in host linters such as ESLint 9 flat config to avoid linter collisions and preserve `scriptsDigest`).
 
 ## Usage
 

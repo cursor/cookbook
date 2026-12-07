@@ -4,7 +4,7 @@ import type { LanguageDef } from "./languages/language.ts";
 import { NODE_LOCKFILES, readPackageJson, yarnBerry, yarnPath, yarnPinned } from "./languages/node.ts";
 import { PY_LOCKFILES, UV_WORKSPACE, pyproject, uvWorkspaceMembers } from "./languages/python.ts";
 import type { Rubric } from "./rubric.ts";
-import { STACKS, notSupportedReason, stack, supported } from "./support.ts";
+import { notSupportedReason, stack, supported } from "./support.ts";
 import type { Component, ContractCommand, Language, PackageManager, Profile, SettleBy, Unit } from "./types.ts";
 import { capCutReason } from "./scope.ts";
 import { MAX_FILES, containedPath, exists, listFilesScoped, ownSkillPath, readJson, readText, workspaceDirs } from "./util.ts";

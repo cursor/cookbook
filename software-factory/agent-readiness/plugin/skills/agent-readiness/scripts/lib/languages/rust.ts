@@ -261,8 +261,8 @@ export function rustQuoted(text: string): Set<number> {
       let nest = 1;
       for (i += 2; i < n && nest > 0; i++) {
         if (text[i] === "\n") line++;
-        else if (text.startsWith("/*", i)) (nest++, i++);
-        else if (text.startsWith("*/", i)) (nest--, i++);
+        else if (text.startsWith("/*", i)) { nest++; i++; }
+        else if (text.startsWith("*/", i)) { nest--; i++; }
       }
       i--;
       span(from, line);
@@ -367,8 +367,8 @@ function skipAttribute(text: string, start: number): { end: number; newlines: nu
       let nest = 1;
       for (i += 2; i < n && nest > 0; i++) {
         if (text[i] === "\n") newlines++;
-        else if (text.startsWith("/*", i)) (nest++, i++);
-        else if (text.startsWith("*/", i)) (nest--, i++);
+        else if (text.startsWith("/*", i)) { nest++; i++; }
+        else if (text.startsWith("*/", i)) { nest--; i++; }
       }
       i--;
     } else if (ch === '"') {
@@ -431,8 +431,8 @@ export function rustTestLines(text: string): Set<number> {
       let nest = 1;
       for (i += 2; i < n && nest > 0; i++) {
         if (text[i] === "\n") line++;
-        else if (text.startsWith("/*", i)) (nest++, i++);
-        else if (text.startsWith("*/", i)) (nest--, i++);
+        else if (text.startsWith("/*", i)) { nest++; i++; }
+        else if (text.startsWith("*/", i)) { nest--; i++; }
       }
       i--;
     } else if (ch === '"') {

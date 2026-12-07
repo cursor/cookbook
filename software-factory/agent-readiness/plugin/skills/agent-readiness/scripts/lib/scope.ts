@@ -5,7 +5,7 @@ import type { CheckFinding, CheckLayerSelection, CheckReport, CheckSeverity, Com
 import { CONFIG_FILE, applyCommandConfig, loadCommandConfig } from "./config.ts";
 import { checkOnlyCommand, discoverContract } from "./contract.ts";
 import { diagnose } from "./diagnose.ts";
-import { OUTPUT_SEGMENT, SKIP_SEGMENT, isUnderSubmodule } from "./discover/inventory.ts";
+import { SKIP_SEGMENT, isUnderSubmodule } from "./discover/inventory.ts";
 import { assignShares, changeCounts, normRelPath, shareUnder } from "./discover/ownership.ts";
 import type { ChangeCounts } from "./discover/ownership.ts";
 import { resolveMaxFiles, scanTreeFiles } from "./discover/scan.ts";
@@ -28,7 +28,7 @@ import { staticSignals } from "./signals.ts";
 import { instructionItems, safetyScan } from "./static.ts";
 import { notSupportedReason, stack, supported } from "./support.ts";
 import type { Audit, CommandKind, Component, ContractCommand, InstructionItem, Language, PackageManager, Profile, SafetyFinding, ScanBound, SecretClass } from "./types.ts";
-import { MAX_TOPIC_LENGTH, exists, fail, git, ownSkillPath, readText, sanitizeTopic, today } from "./util.ts";
+import { exists, fail, git, ownSkillPath, readText, sanitizeTopic, today } from "./util.ts";
 import { WAIVER_FILE, applyWaivers, loadWaivers } from "./waivers.ts";
 import { canonicalRepoSlug, listSubmodulePaths } from "./workspace.ts";
 import type { ResumeState } from "./workspace.ts";
@@ -1451,7 +1451,7 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
   const findings: CheckFinding[] = [];
   const l0Start = Date.now();
   const runLayer0 = layer === "0" || layer === "all";
-  let policy: LoadedPolicy | null = loadScopedPolicy(repo, scopePaths, profile);
+  const policy: LoadedPolicy | null = loadScopedPolicy(repo, scopePaths, profile);
   let safetyList: SafetyFinding[] = [];
   let staleCount = 0;
 

@@ -106,7 +106,9 @@ function revertsOf(rubric: Rubric, inWindow: PrRecord[], agent: PrRecord[], to: 
 }
 
 function withoutReverts(s: OutcomeStats): OutcomeStats {
-  const { reverted: _r, revertKnown: _k, ...rest } = s;
+  const rest: OutcomeStats = { ...s };
+  delete rest.reverted;
+  delete rest.revertKnown;
   return rest;
 }
 
@@ -987,7 +989,14 @@ export function evaluateLevel4Outcomes(input: Level4EvaluationInput): Level4Outc
 
   const teamTargets = input.sealedTeamTargets ? evaluateSealedTeamTargets(input.sealedTeamTargets, agent) : null;
 
-  const { prs: _prs, ...lookbackMeta } = windowed;
+  const lookbackMeta = {
+    requestedDays: windowed.requestedDays,
+    effectiveDays: windowed.effectiveDays,
+    from: windowed.from,
+    to: windowed.to,
+    widened: windowed.widened,
+    reason: windowed.reason,
+  };
 
   if (unmeasuredReasons.length > 0 || !revertGate.measured) {
     return {

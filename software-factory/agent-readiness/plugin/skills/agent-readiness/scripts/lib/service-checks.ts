@@ -164,6 +164,16 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
     const passed = out.exitCode === 0 && !out.timedOut && skipCheck.ok;
     if (!passed) {
       const diag = diagnose(out.output, out.timedOut, "test", out.exitCode);
+      if (skipCheck.ok && diag.cause === "missing_ref") {
+        return {
+          checkId: "service.emulated_deps",
+          component: input.classification.component,
+          outcome: "blocked",
+          blockedReason: "missing_ref",
+          summary: `emulated-dependency check blocked: ${diag.detail}`,
+          details: { runs, stateResetVerified: false, networkOff: true },
+        };
+      }
       const reason = !skipCheck.ok
         ? skipCheck.reason
         : idx === 2
@@ -245,7 +255,20 @@ export interface OfflineStubsCheckInput {
   networkOff: boolean;
   offlineTestOutput: string;
   offlineTestPassed: boolean;
+  offlineTestBlocked?: string | null;
+  offlineTestFailedOnlyOffline?: boolean;
+  skipFailureReason?: string | null;
 }
+
+const OFFLINE_TEST_ENV_CAUSES = new Set([
+  "missing_ref",
+  "missing_tool",
+  "permission",
+  "resource",
+  "interactive",
+  "registry",
+  "credential",
+]);
 
 export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckReport {
   const gate = checkArchetypeApplicability("service.offline_stubs", input.classification, input.classification.externalApis.length > 0);
@@ -273,9 +296,19 @@ export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckRe
     };
   }
 
+  if (input.skipFailureReason) {
+    return {
+      checkId: "service.offline_stubs",
+      component: input.classification.component,
+      outcome: "not_met",
+      summary: input.skipFailureReason,
+      details: { ...detected, networkOff: true },
+    };
+  }
+
   const contactedHost = input.offlineTestPassed ? null : externalHost(input.offlineTestOutput);
   const diag = input.offlineTestPassed ? null : diagnose(input.offlineTestOutput, false, "test");
-  if (!input.offlineTestPassed && (contactedHost || diag?.cause === "network")) {
+  if (!input.offlineTestPassed && (contactedHost || diag?.cause === "network" || input.offlineTestFailedOnlyOffline)) {
     return {
       checkId: "service.offline_stubs",
       component: input.classification.component,
@@ -299,12 +332,23 @@ export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckRe
   }
 
   if (!input.offlineTestPassed) {
+    if (input.offlineTestBlocked || (diag && OFFLINE_TEST_ENV_CAUSES.has(diag.cause))) {
+      const reason = input.offlineTestBlocked ?? diag!.detail;
+      return {
+        checkId: "service.offline_stubs",
+        component: input.classification.component,
+        outcome: "blocked",
+        blockedReason: diag && OFFLINE_TEST_ENV_CAUSES.has(diag.cause) ? diag.cause : "test_blocked",
+        summary: `offline stubs could not be verified because the test run was blocked (${reason})`,
+        details: { ...detected, networkOff: true, blockedBy: reason },
+      };
+    }
     return {
       checkId: "service.offline_stubs",
       component: input.classification.component,
-      outcome: "not_met",
-      summary: "offline test suite did not pass cleanly with zero public egress",
-      details: { ...detected, networkOff: true },
+      outcome: "undetermined",
+      summary: `offline stubs could not be verified because the test suite failed for a non-network reason (${diag?.detail ?? "non-zero exit"})`,
+      details: { ...detected, networkOff: true, testDiagnosis: diag?.detail ?? null },
     };
   }
 
@@ -1086,8 +1130,16 @@ export function validateApiSpecText(path: string, kind: SpecKind, text: string):
   return { path, kind, ok: errors.length === 0, errors, version };
 }
 
+const CANONICAL_MIGRATION_SCRIPT = /^(?:db:migrate|migrate(?::deploy|:up|:latest|:run|:apply)?|prisma:migrate|drizzle:migrate)$/i;
+const MIGRATION_TOKEN = /(?:^|[:_-])migrat(?:e|ions?)(?:$|[:_-])/i;
+const MIGRATION_NAMESPACE_OR_VERB = /^(?:db|prisma|drizzle|knex|typeorm|sequelize|mikro-orm):|^(?:migrate|migrations)(?:$|[:_-])|(?:^|[:_-])(?:run|exec|apply|up|deploy|latest)(?:$|[:_-])/i;
+const NON_APPLY_MIGRATION_SCRIPT = /(?:^|[:_-])(?:create|new|make|gen|generate|dev|down|rollback|revert|undo|reset|drop|status|diff|check|lint|test|seed|format|init|squash|dry)(?:$|[:_-])/i;
+
 export function detectMigrationCommand(tree: string, compPath: string, scripts: Record<string, string> = {}): string | null {
-  const migScript = Object.keys(scripts).find((k) => /^(?:db:migrate|migrate(?::deploy|:up|:latest)?|prisma:migrate)$/i.test(k));
+  const names = Object.keys(scripts);
+  const migScript =
+    names.find((k) => CANONICAL_MIGRATION_SCRIPT.test(k)) ??
+    names.find((k) => MIGRATION_TOKEN.test(k) && MIGRATION_NAMESPACE_OR_VERB.test(k) && !NON_APPLY_MIGRATION_SCRIPT.test(k));
   if (migScript) return `npm run ${migScript}`;
   const dir = compPath === "." ? tree : join(tree, compPath);
   if (exists(join(dir, "prisma", "schema.prisma"))) return "npx prisma migrate deploy";

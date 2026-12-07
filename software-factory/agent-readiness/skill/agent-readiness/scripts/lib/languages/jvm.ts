@@ -3,7 +3,7 @@ import type { Site } from "../mutate.ts";
 import type { CiCommand } from "../plan/ci.ts";
 import { clip, exists, listFiles, readText } from "../util.ts";
 import { ciForPath, ciMakeTest, isMakeTestInvocation, isNonHermeticCommand, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
-import { inComponent, namedAfter } from "./coverage.ts";
+import { namedAfter } from "./coverage.ts";
 import type { ContractContext, DraftCommand, Ecosystem, LanguageDef } from "./language.ts";
 import { universalToolchainPin } from "./toolchain-pins.ts";
 
