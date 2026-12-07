@@ -1,6 +1,6 @@
 # Agent readiness: monorepo-mixed
 
-> Preview: agent-readiness 0.2 is pre-1.0; results and scoring may change.
+> Preview: agent-readiness 0.3 is pre-1.0; results and scoring may change.
 
 ## 1. Where am I now
 
@@ -12,16 +12,16 @@
 
 Level ladder: **[0 Not bootable]** → 1 Bootable → 2 Verifiable → 3 Delegable → 4 Scalable
 
-Level 0 means: a clean checkout can't install, build and pass its tests. Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Levels 3 and 4 are experimental: they measure agent PR outcomes, and this version doesn't yet validate them end to end. Level 2 is the proven top of this version.
+Level 0 means: a clean checkout can't install, build and pass its tests. Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment.
 
 - **Components ready for agents:** 0 of 3. Level 2 needs 3 of 3.
-- **Agent PRs that pass CI the first time:** 33% (3 of 9). Other PRs: 71% (29 of 41), Sep 27 to Oct 27, 2026.
+- **Agent PRs that pass CI the first time:** 3 of 9 (too few for a rate). Other PRs: 71% (29 of 41), Sep 29 to Oct 27, 2026.
 - **Recent changes in components below Level 2:** 96%. Level 2 needs 0%, counting the last 90 days.
 
 | Component | Level | Ladder 0 to 4 | Share of changes | Trend | What holds it |
 |---|---|---|---|---|---|
 | `api` | Level 0 | ●○○○○ | 55% | first audit | passes every test in a clean environment: test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on (step 2) |
-| `worker` | Level 1 | ○●○○○ | 27% | first audit | tests catch planted faults: caught 0 of 5 planted faults (0%): weak, at most 35% with 95% confidence; a comment added to packages/worker/src/retry.js left the tests passing (step 5) |
+| `worker` | Level 1 | ○●○○○ | 27% | first audit | tests catch planted faults: caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; a comment added to packages/worker/src/retry.js left the tests passing (step 6) |
 | `shared` | Level 1 | ○●○○○ | 15% | first audit | agent instructions are accurate: 3 of 7 instruction items are wrong (step 3) |
 | `infra` | not assessed: Terraform isn't supported yet | | 2% | | |
 
@@ -29,13 +29,15 @@ Share of changes: the component's share of changed files over the last 90 days.
 
 - **Not assessed:** 2% of recent changes aren't assessed: infra (2%), because Terraform isn't supported yet. What the audit supports: [supported.md](../skill/agent-readiness/references/supported.md).
 
+- **Unowned changes:** 2% of recent changes sit outside any component or satellite (mostly .cursor/ and AGENTS.md).
+
 <details><summary>What this audit assumed</summary>
 
 - **Components:** `packages/api` (packages/api/package.json); `packages/shared` (packages/shared/package.json); `packages/worker` (packages/worker/package.json); `infra` (infra/main.tf), not assessed: Terraform isn't supported yet.
 - **Commands:** `npm ci` (install; from readiness); `npm run lint` (lint, api, in packages/api; from packages/api/package.json scripts.lint; from the manifest, declared); `npm run test` (test, api, in packages/api; from packages/api/package.json scripts.test; from the manifest, declared); `npm run lint` (lint, shared, in packages/shared; from packages/shared/package.json scripts.lint; from the manifest, declared); `npm run test` (test, shared, in packages/shared; from packages/shared/package.json scripts.test; from the manifest, declared); `npm run lint` (lint, worker, in packages/worker; from packages/worker/package.json scripts.lint; from the manifest, declared); `npm run test` (test, worker, in packages/worker; from packages/worker/package.json scripts.test; from the manifest, declared).
 - **Where they ran:** docker container, node:22-bookworm; the network is on for the install and build and switched off for tests, type-checks and planted faults, so a test that needs the internet fails here.
 - **Toolchains the doctor found:** node:22-bookworm: v22.23.5, 10.9.9.
-- **Reruns:** every step that ran has a command in part 5 that reruns it from a clean checkout of 7070f44.
+- **Reruns:** every step that ran has a command in part 5 that reruns it from a clean checkout of b246b91.
 
 </details>
 
@@ -58,6 +60,7 @@ Next: Level 1, bootable. Met: installs in a clean environment. Not yet: api pass
 - **How it moves the needle:** Takes api to Level 1, covering 55% of recent changes. Agents can run api's checks before they push, so fewer agent PRs fail CI the first time.
 - **Why it matters:** In a clean container, api's tests fail because nothing starts the service the tests expect on port 5432: the connection was refused.
 - **Effort and owner:** Small: setup scripts and environment config, no source changes. Repo maintainer.
+- **Risk:** high — Required local services do not start in a clean checkout (55% of recent changes), blocking agents from running tests.
 - **Decision needed:** Approve committing the setup files.
 - **Evidence:** `ev-015`
 
@@ -66,20 +69,22 @@ Next: Level 1, bootable. Met: installs in a clean environment. Not yet: api pass
 - **How it moves the needle:** Takes shared to Level 2, covering 15% of recent changes. Agents stop following stale steps, such as running pnpm in a repo that doesn't use it.
 - **Why it matters:** 3 instructions agents would follow are wrong: pnpm test (uses pnpm, but the repo uses npm), docs/architecture.md (docs/architecture.md doesn't exist).
 - **Effort and owner:** Small: 2 instruction files. Repo maintainer.
+- **Risk:** medium — Stale agent instructions mislead agents into failing commands or nonexistent paths on every task.
 - **False positives:** If a finding is a false positive, waive it in `.agent-readiness/waivers.json` instead of changing the repo; part 5 says how.
-- **Evidence:** `ev-001`, `ev-002`, `ev-003`
+- **Evidence:** `ev-003`
 
-### Step 5: Make worker's tests catch wrong behavior (then)
+### Step 6: Make worker's tests catch wrong behavior (then)
 
 - **How it moves the needle:** Takes shared to Level 2, worker to Level 2 together with Fix the stale agent instructions. Changes in worker get a real pass-or-fail signal, so reviewers catch less by hand.
-- **Why it matters:** The audit planted 5 faults in worker in a throwaway copy, and the tests caught 0.
+- **Why it matters:** The audit planted 10 faults in worker in a throwaway copy, and the tests caught 0.
 - **Effort and owner:** Medium: tests in worker only. Component owner.
+- **Risk:** high — Weak fault detection (27% of recent changes) lets regressions pass green CI without catching them.
 - **Decision needed:** What the untested behavior in packages/worker/src/retry.js should be.
-- **Evidence:** `ev-021`
+- **Evidence:** `ev-024`
 
 ## 4. Roadmap to the max level
 
-0 of 6 steps done. Kept in `.agent-readiness/roadmap.json`.
+0 of 7 steps done. Kept in `.agent-readiness/roadmap.json`.
 
 ### Level 1, bootable (next)
 
@@ -89,21 +94,22 @@ Level 1 needs: installs in a clean environment, builds in a clean environment an
 
 ### Level 2, verifiable (later)
 
-Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access.
+Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate, normal work needs no production access, a frozen install reproduces the lockfile, emulated backing services pass two consecutive resettable offline runs, external API calls use local offline stubs with zero public egress, the service boots offline, passes readiness, runs a smoke path, and exits cleanly and database migrations apply cleanly and API specs validate with zero drift.
 
 - [ ] Step 3: Fix the stale agent instructions: unlocks shared to Level 2 (next, alongside step 1)
-- [ ] Step 4: Check api's tests with planted faults: unlocks nothing on its own; first needs Set up the service the tests expect on port 5432 for agents in api (waiting on step 2)
-- [ ] Step 5: Make worker's tests catch wrong behavior: unlocks shared to Level 2, worker to Level 2 together with Fix the stale agent instructions (next, alongside step 1)
+- [ ] Step 5: Check api's tests with planted faults: unlocks nothing on its own; first needs Set up the service the tests expect on port 5432 for agents in api (waiting on step 2)
+- [ ] Step 6: Make worker's tests catch wrong behavior: unlocks shared to Level 2, worker to Level 2 together with Fix the stale agent instructions (next, alongside step 1)
 
-### Level 3, delegable (later, experimental)
+### Level 3, delegable (later)
 
-Level 3 means: agent PRs meet the outcome targets your team set, over at least 20 agent PRs in the window (never fewer than 10), and the repo has a recorded owner. Levels 3 and 4 are measured against the team's targets, which aren't recorded in this roadmap (`readiness roadmap targets` records them); agent PRs are the ones matched by head branch starting with cursor/.
+Level 3 means: level 2 plus scored held-out real-change verification (Q6, >= 10 tasks), Path A external-API contract fidelity, API breaking-change checks, programmatic blast-radius controls, CI-at-HEAD parity, a ci-attested seal, a recorded owner, and 14-day revert rate within ceiling. Level 3 is scored on held-out Q6 (>= 10 tasks), Path A API fidelity, breaking-change diffs, blast-radius controls, CI-at-HEAD parity, a ci-attested seal, a recorded owner and 14-day revert rate <= 5%; Level 4 adds two contiguous 28-day ci-attested ledger windows with weekly rechecks, >= 2x agent PR volume and Newcombe-Wilson control-group parity; agent PRs are the ones matched by head branch starting with cursor/.
 
-- [ ] Step 6: Set your Level 3 targets: unlocks a definition of Level 3 for this repo (later)
+- [ ] Step 4: Enforce branch protection, CODEOWNERS, and minimal CI permissions: unlocks nothing on its own; first needs Set up the service the tests expect on port 5432 for agents in api and Fix the stale agent instructions and Make worker's tests catch wrong behavior (waiting on step 2, 3 and 6)
+- [ ] Step 7: Bring agent PR 14-day revert rate within the Level 3 ceiling: unlocks nothing on its own; first needs Set up the service the tests expect on port 5432 for agents in api and Fix the stale agent instructions and Make worker's tests catch wrong behavior (waiting on step 2, 3 and 6)
 
-### Level 4, scalable (later, experimental)
+### Level 4, scalable (later)
 
-Level 4 means: those targets held over two back-to-back windows while agent PR volume at least doubled. Levels 3 and 4 are measured against the team's targets, which aren't recorded in this roadmap (`readiness roadmap targets` records them); agent PRs are the ones matched by head branch starting with cursor/.
+Level 4 means: level 3 held across two contiguous 28-day ci-attested ledger windows with weekly rechecks while agent PR volume at least doubled with Newcombe-Wilson control-group parity, review-capacity and revert guards, worktree/port isolation, and any optional sealed team targets met. Level 3 is scored on held-out Q6 (>= 10 tasks), Path A API fidelity, breaking-change diffs, blast-radius controls, CI-at-HEAD parity, a ci-attested seal, a recorded owner and 14-day revert rate <= 5%; Level 4 adds two contiguous 28-day ci-attested ledger windows with weekly rechecks, >= 2x agent PR volume and Newcombe-Wilson control-group parity; agent PRs are the ones matched by head branch starting with cursor/.
 
 Its steps are added once the level below it is reached.
 
@@ -118,7 +124,7 @@ Its steps are added once the level below it is reached.
 Confidence: high (every check that decides the level ran).
 
 - **Components ready for agents:** 0 of 3. Level 2 needs 3 of 3.
-- **Agent PRs that pass CI the first time:** 33% (3 of 9). Other PRs: 71% (29 of 41), Sep 27 to Oct 27, 2026.
+- **Agent PRs that pass CI the first time:** 3 of 9 (too few for a rate). Other PRs: 71% (29 of 41), Sep 29 to Oct 27, 2026.
 - **Recent changes in components below Level 2:** 96%. Level 2 needs 0%, counting the last 90 days.
 
 The level covers 3 components and ignores infra (2% of changes, Terraform isn't supported yet). Tests and planted faults ran in a clean container with the network switched off, so a test that needs the internet fails here. Agent PRs are matched by head branch starting with cursor/.
@@ -127,7 +133,7 @@ Effort against impact (impact is the share of recent changes an action unblocks)
 
 ### Steps for Set up the service the tests expect on port 5432 for agents in api (step 2)
 
-- **What to watch:** Share of agent PRs touching api that pass CI the first time. Now: 20% (1 of 5), Sep 27 to Oct 27, 2026.
+- **What to watch:** Share of agent PRs touching api that pass CI the first time. Now: 1 of 5 (too few for a rate), Sep 29 to Oct 27, 2026.
 - **Done when:** `readiness replay --component api` passes every test.
 
 1. **Ask the agent to fix it.** Say "fix the primary blocker". It drafts install and start scripts and a `.cursor/environment.json` with `readiness draft-env`.
@@ -138,16 +144,16 @@ Effort against impact (impact is the share of recent changes an action unblocks)
 
 ### Steps for Fix the stale agent instructions (step 3)
 
-- **What to watch:** Agent PRs that add a stray pnpm-lock.yaml. Now: 11% (1 of 9), Sep 27 to Oct 27, 2026.
+- **What to watch:** Agent PRs that add a stray pnpm-lock.yaml. Now: 1 of 9 (too few for a rate), Sep 29 to Oct 27, 2026.
 - **Done when:** A new audit replays every instruction command and checks every path, and each one passes.
 
 1. **Fix each listed item.** `AGENTS.md:7` `pnpm test`: uses pnpm, but the repo uses npm; `AGENTS.md:8` `docs/architecture.md`: docs/architecture.md doesn't exist; `.cursor/skills/release-notes/SKILL.md:8` `npm run changelog`: no "changelog" script in package.json
 2. **Prove it.** Run a new audit. It replays every instruction command and checks every path.
 3. **Waive a finding that is a false positive.** If a finding is wrong, don't change the repo to satisfy it: commit an entry to .agent-readiness/waivers.json with "check": "context.instructions_verified", "match" (the file or file:line), "reason" (why it is a false positive) and "by" (who reviewed it). The next audit reads the file from its commit and lists each waiver in part 5. A waiver can't cover a Level 1 check.
 
-### Steps for Make worker's tests catch wrong behavior (step 5)
+### Steps for Make worker's tests catch wrong behavior (step 6)
 
-- **What to watch:** Share of agent PRs touching worker where a reviewer requested changes. Now: 2 of 3 (too few for a rate), Sep 27 to Oct 27, 2026.
+- **What to watch:** Share of agent PRs touching worker where a reviewer requested changes. Now: 2 of 3 (too few for a rate), Sep 29 to Oct 27, 2026.
 - **Done when:** An audit after the change rates worker's tests strong: at least 60% of planted faults caught, over enough faults to be sure.
 
 1. **Decide the intended behavior.** For the files named here, write down what correct behavior is, including edge cases.
@@ -159,15 +165,24 @@ Effort against impact (impact is the share of recent changes an action unblocks)
 
 | Check | Why it matters | Result | Evidence |
 |---|---|---|---|
-| Components and where changes land (`scope.profile`) | Levels follow the work, so the audit finds each package and its share of recent changes. | 4 components found, 3 assessed |  |
+| Components and where changes land (`scope.profile`) | Levels follow the work, so the audit finds each package, its archetype, and its share of recent changes. | 4 components found, 3 assessed |  |
 | Agent assets in the repo (`scope.agent_assets`) | Shows what agent setup already exists and who maintains it. Not scored. | 3 assets, 3 authors |  |
 | Setup works from a clean checkout (`bootstrap.cold_replay`) | Every agent starts from a clean checkout, so setup that only works on a prepared machine breaks every agent run. In the BootstrapAgent study, a reusable, verified setup cut later agents' token use by 25.9% and build time by 22.3%. Measured on the study's benchmark repositories. ([source](https://arxiv.org/abs/2605.15815)) | **failed: api**; passed: shared and worker | `ev-005`, `ev-006`, `ev-007`, `ev-012`, `ev-013`, `ev-015` and 3 more |
-| Build, lint, type-check and test commands pass (`verify.canonical_interface`) | Agents need one known way to check their own work, and a type-check counts only once the audit has seen it fail on a type error it planted. | **failed: api**; passed: shared and worker | `ev-008`, `ev-009`, `ev-010`, `ev-012`, `ev-013`, `ev-015` |
-| Tests catch planted faults (`verify.behavioral_oracle`) | Green tests aren't proof that a change is right. OpenAI estimated about 30% of SWE-Bench Pro's 731 public tasks were broken, including low-coverage tests that let incomplete fixes pass. An audit of one benchmark, not of customer repositories. ([source](https://openai.com/index/separating-signal-from-noise-coding-evaluations)) | api: tests must pass before faults can be planted; shared: caught 5 of 5 planted faults; worker: caught 0 of 5 planted faults | `ev-019`, `ev-020`, `ev-021` |
-| Agent instructions are accurate (`context.instructions_verified`) | Agents follow AGENTS.md, rules and skills literally, so a stale command costs more than a missing one. No outcome study yet measures how much these files help. | 4 of 7 instruction items check out, 3 wrong | `ev-003`, `ev-022`, `ev-023` |
+| Build, lint, type-check and test commands pass (`verify.canonical_interface`) | Agents need one known way to check their own work; a type-check counts only once it fails on type errors planted across up to 3 directories, and lint counts only once it fails on a planted violation. | **failed: api**; passed: shared and worker | `ev-008`, `ev-009`, `ev-010`, `ev-012`, `ev-013`, `ev-015` and 3 more |
+| Tests catch planted faults (`verify.behavioral_oracle`) | Green tests aren't proof that a change is right; calibrated batch-only fault planting with a 25% fresh-salt slice and stratified sampling tests real behavioral catch rate. OpenAI estimated about 30% of SWE-Bench Pro's 731 public tasks were broken, including low-coverage tests that let incomplete fixes pass. An audit of one benchmark, not of customer repositories. ([source](https://openai.com/index/separating-signal-from-noise-coding-evaluations)) | api: tests must pass cleanly before faults can be planted; shared: caught 10 of 10 planted faults (faults planted in 1 of 1 source files); worker: caught 0 of 10 planted faults (faults planted in 0 of 1 source files) | `ev-022`, `ev-023`, `ev-024` |
+| Agent instructions are accurate (`context.instructions_verified`) | Agents follow AGENTS.md, rules and skills literally, so a stale command costs more than a missing one. No outcome study yet measures how much these files help. | 4 of 7 instruction items check out, 3 wrong | `ev-003`, `ev-025`, `ev-026` |
 | Normal work needs no production access (`safety.execution_boundary`) | Agents run with whatever access setup gives them, so normal work must never need production credentials. | passed | `ev-004` |
+| Emulated backing services are offline and resettable (`service.emulated_deps`) | Mocked-only unit tests let broken database, cache, and queue integrations pass; two consecutive clean offline runs against local emulated services prove resettable state. | passed: api, shared and worker |  |
+| External API calls use local offline stubs (`service.offline_stubs`) | Default test suites must stay 100% offline with zero public egress, using local stubs such as WireMock, Prism, MSW, or VCR. | passed: api, shared and worker |  |
+| Service boots offline and passes a live smoke check (`service.boot_smoke`) | Unit tests can pass while the service fails to start or serve requests; booting offline, passing readiness, running a smoke path, and tearing down cleanly proves runtime health. | passed: api, shared and worker |  |
+| Migrations and API contracts validate cleanly (`service.migrations_and_contracts`) | Applying migrations from an empty emulated database and validating OpenAPI, Protobuf, GraphQL, or JSON Schema specs catches schema drift before merge. | passed: api, shared and worker |  |
+| Tests catch faults on recent real changes (Q6) (`verify.held_out_changes`) | Synthetic faults alone cannot verify real-world change coverage; scored held-out Q6 checks at least 10 recent production changes with change-level bootstrap bounds and 5 clean HEAD runs. | not yet measured: api, shared and worker |  |
+| External API stubs match pinned upstream contracts (`api.external_fidelity`) | Local stubs drift from real upstream APIs over time; Path A contract-pinned emulation and spec-drift verification keep offline mocks honest. | passed: api, shared and worker |  |
+| Exposed APIs have no unannounced breaking changes (`api.breaking_diff`) | Autonomous edits can accidentally break API consumers unless OpenAPI, Protobuf, GraphQL, or JSON Schema diffs check backward compatibility. | passed: api, shared and worker |  |
+| Programmatic blast-radius controls are enforced (`safety.blast_radius`) | Delegated agent PRs require mechanical guardrails: branch protection, CODEOWNERS over sensitive paths, and minimal CI permissions with OIDC. | branch protection unknown; 3 sensitive path(s) uncovered in CODEOWNERS; CI permissions/OIDC not_met |  |
+| Local checks match GitHub CI at HEAD (`verify.ci_parity`) | When local checks pass while CI at HEAD fails (or vice versa), agents cannot trust their local signal before opening a PR. | CI-at-HEAD parity hasn't been verified |  |
 
-Not assessed by this rubric version, which is different from unknown: whether CI matches the local commands, flaky tests, the quality of error messages, how easily code can be found, outcome checks on held-out tasks and whether the lint command catches anything.
+Not assessed by this rubric version, which is different from unknown: the quality of error messages, how easily code can be found and controlled external-sandbox egress proxy for live third-party vendor APIs (planned for 0.4).
 
 ### Levels by component
 
@@ -182,28 +197,32 @@ Repo shape: monorepo. Each component gets one standard level; scenarios someone 
 
 Repo level: 0 Not bootable. The repo level is the lowest level among active components, the assessed components with at least 10% of changes over 90 days; a component joins or leaves that set only after two audits on the same side of the line, except that one the last audit didn't have joins at once; when no assessed component reaches 10%, the largest sets it; and components the audit can't assess never set it.
 
+Unowned code share: 2% of recent changes sit outside any component or satellite (mostly .cursor/ and AGENTS.md).
+
+Fault reach: shared: faults planted in 1 of 1 source file; worker: faults planted in 0 of 1 source file.
+
 What holds the repo at Level 0:
 
 - `api`: passes every test in a clean environment, not met (test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on).
 
-- **Standard level:** Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access.
+- **Standard level:** Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate, normal work needs no production access, a frozen install reproduces the lockfile, emulated backing services pass two consecutive resettable offline runs, external API calls use local offline stubs with zero public egress, the service boots offline, passes readiness, runs a smoke path, and exits cleanly and database migrations apply cleanly and API specs validate with zero drift.
 
 ### Agent PR outcomes
 
-Sep 27 to Oct 27, 2026. Agent PRs are matched by head branch starting with cursor/. Source: a recorded PR file.
+Sep 29 to Oct 27, 2026. Agent PRs are matched by head branch starting with cursor/. Source: a recorded PR file.
 
 | Measure | Agent PRs | Other PRs |
 |---|---|---|
 | Opened | 9 | 41 |
-| Merged | 78% (7 of 9) | 85% (35 of 41) |
-| Passed CI the first time | 33% (3 of 9) | 71% (29 of 41) |
-| Reviewer requested changes | 44% (4 of 9) | 17% (7 of 41) |
+| Merged | 7 of 9 (too few for a rate) | 85% (35 of 41) |
+| Passed CI the first time | 3 of 9 (too few for a rate) | 71% (29 of 41) |
+| Reviewer requested changes | 4 of 9 (too few for a rate) | 17% (7 of 41) |
 | Median days to merge | 2 | 2 |
-| Reverted within 14 days | 14% (1 of 7) | 3% (1 of 35) |
+| Reverted within 14 days | 1 of 7 (too few for a rate) | 3% (1 of 35) |
 
 | Component | Agent PRs | Passed CI the first time | Changes requested |
 |---|---|---|---|
-| `api` | 5 | 20% (1 of 5) | 40% (2 of 5) |
+| `api` | 5 | 1 of 5 (too few for a rate) | 2 of 5 (too few for a rate) |
 | `shared` | 2 | 2 of 2 (too few for a rate) | 0 of 2 (too few for a rate) |
 | `worker` | 3 | 1 of 3 (too few for a rate) | 2 of 3 (too few for a rate) |
 
@@ -211,7 +230,7 @@ Sep 27 to Oct 27, 2026. Agent PRs are matched by head branch starting with curso
 
 Matched PRs: #201, #203, #206, #209, #212, #214, #217, #219, #221.
 
-Reverted within 14 days counts merged PRs whose first revert landed within 14 days of the merge. A revert is a merged PR whose body says "Reverts #123" or whose title is Revert "<the PR's title>", or a commit on the default branch that says "This reverts commit <the merge commit>"; a revert squashed without that line isn't seen, so these are detected reverts. 3 of the merged agent PRs merged less than 14 days before the window ended, so they had less time to be reverted. Reported only: no level or target uses it yet. Reverted agent PRs: #203 (by #230).
+Reverted within 14 days counts merged PRs whose first revert landed within 14 days of the merge. A revert is a merged PR whose body says "Reverts #123" or whose title is Revert "<the PR's title>", or a commit on the default branch that says "This reverts commit <the merge commit>"; a revert squashed without that line isn't seen, so these are detected reverts. 3 of the merged agent PRs merged less than 14 days before the window ended, so they had less time to be reverted. Scored at Level 3 (ceiling 5%) and Level 4. Reverted agent PRs: #203 (by #230).
 
 ### Agent assets already in the repo
 
@@ -232,7 +251,8 @@ Missing: an environment setup and hooks.
 | Sample env file | n/a | the code reads no environment variables of its own |
 | Worktree and port isolation | yes | no fixed ports or machine-specific absolute paths in the setup and scripts |
 | AGENTS.md length | yes | 42 words |
-| A scripted way to drive the app | n/a | no app to drive: no component has a start, dev, serve or preview script, a start command or a web framework |
+| A scripted way to drive the app | n/a | no app to drive: every assessed component is an exempt pure library |
+| Flaky test reruns | no | no flaky test reruns observed during this audit |
 
 These don't set a level. Only the drive-the-app signal can add a roadmap step: a later one, for a component already at Level 2.
 
@@ -245,9 +265,9 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | Result for | Result | What ran | Where it ran | What happened | Rule |
 |---|---|---|---|---|---|
 | repo | Level 0 | the level rules over the active components, api, shared and worker | in a clean docker container (node:22-bookworm) | Set by api, held by api: passes every test in a clean environment, not met (test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on). | The repo level is the lowest level among active components, the assessed components with at least 10% of changes over 90 days; a component joins or leaves that set only after two audits on the same side of the line, except that one the last audit didn't have joins at once; when no assessed component reaches 10%, the largest sets it; and components the audit can't assess never set it. |
-| api | Level 0 | `node --version && npm --version` (pass), `npm ci` (pass), `npm run lint` in `packages/api` (pass) and `npm run test` in `packages/api` (fail) | in a clean docker container (node:22-bookworm) | Held at Level 0 by passes every test in a clean environment: not met (test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on) | Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. |
-| shared | Level 1 | `node --version && npm --version` (pass), `npm ci` (pass), `npm run lint` in `packages/shared` (pass) and `npm run test` in `packages/shared` (pass) | in a clean docker container (node:22-bookworm) | Held at Level 1 by agent instructions are accurate: not met (3 of 7 instruction items are wrong) | Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. |
-| worker | Level 1 | `node --version && npm --version` (pass), `npm ci` (pass), `npm run lint` in `packages/worker` (pass) and `npm run test` in `packages/worker` (pass) | in a clean docker container (node:22-bookworm) | Held at Level 1 by tests catch planted faults: not met (caught 0 of 5 planted faults (0%): weak, at most 35% with 95% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: boundary_flip at packages/worker/src/retry.js:9, boundary_flip at packages/worker/src/retry.js:2, change_constant at packages/worker/src/retry.js:5, boundary_flip at packages/worker/src/retry.js:12, swap_return at packages/worker/src/retry.js:10) and agent instructions are accurate: not met (3 of 7 instruction items are wrong) | Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. |
+| api | Level 0 | `node --version && npm --version` (pass), `npm ci` (pass), `npm run lint` in `packages/api` (pass) and `npm run test` in `packages/api` (fail) | in a clean docker container (node:22-bookworm) | Held at Level 0 by passes every test in a clean environment: not met (test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on) | Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate, normal work needs no production access, a frozen install reproduces the lockfile, emulated backing services pass two consecutive resettable offline runs, external API calls use local offline stubs with zero public egress, the service boots offline, passes readiness, runs a smoke path, and exits cleanly and database migrations apply cleanly and API specs validate with zero drift. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. |
+| shared | Level 1 | `node --version && npm --version` (pass), `npm ci` (pass), `npm run lint` in `packages/shared` (pass) and `npm run test` in `packages/shared` (pass) | in a clean docker container (node:22-bookworm) | Held at Level 1 by agent instructions are accurate: not met (3 of 7 instruction items are wrong) | Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate, normal work needs no production access, a frozen install reproduces the lockfile, emulated backing services pass two consecutive resettable offline runs, external API calls use local offline stubs with zero public egress, the service boots offline, passes readiness, runs a smoke path, and exits cleanly and database migrations apply cleanly and API specs validate with zero drift. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. |
+| worker | Level 1 | `node --version && npm --version` (pass), `npm ci` (pass), `npm run lint` in `packages/worker` (pass) and `npm run test` in `packages/worker` (pass) | in a clean docker container (node:22-bookworm) | Held at Level 1 by tests catch planted faults: not met (caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2) and agent instructions are accurate: not met (3 of 7 instruction items are wrong) | Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate, normal work needs no production access, a frozen install reproduces the lockfile, emulated backing services pass two consecutive resettable offline runs, external API calls use local offline stubs with zero public egress, the service boots offline, passes readiness, runs a smoke path, and exits cleanly and database migrations apply cleanly and API specs validate with zero drift. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. |
 | infra | not assessed | nothing: the audit runs commands only for assessed components | not run | Terraform isn't supported yet | Only components on a supported toolchain are assessed, up to the 10 most active by share of recent changes; the support list says which toolchains are supported. |
 
 #### Conditions
@@ -258,26 +278,51 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | api: builds in a clean environment | met | `npm ci` (pass) | in a clean docker container (node:22-bookworm) | no build step; follows the install | Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
 | api: passes every test in a clean environment | not met | `npm run test` in `packages/api` (fail) | in a clean docker container (node:22-bookworm) | test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on | Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Not met means it ran and failed, or the repo lacks what it needs. Tests run with the container's network switched off, so a test that needs the internet fails. |
 | api: tests pass with the network cut | not proven | `npm run test` in `packages/api` (fail) | in a clean docker container (node:22-bookworm) | not checked: the tests haven't passed in a clean environment | Level 2 needs it: tests pass with the network cut (Setup works from a clean checkout). Not proven means it didn't run, or ran below the strength the check requires. Tests run with the container's network switched off, so a test that needs the internet fails. |
-| api: build, lint, type-check and test commands pass | not met | `npm run lint` in `packages/api` (pass) and `npm run test` in `packages/api` (fail) | in a clean docker container (node:22-bookworm) | test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on | Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Not met means it ran and failed, or the repo lacks what it needs. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone. |
-| api: tests catch planted faults | not proven | tests must pass before faults can be planted | not run | tests must pass before faults can be planted | Level 2 needs it: tests catch planted faults (Tests catch planted faults). Not proven means it didn't run, or ran below the strength the check requires. |
+| api: build, lint, type-check and test commands pass | not met | `npm run lint` in `packages/api` (pass) and `npm run test` in `packages/api` (fail) | in a clean docker container (node:22-bookworm) | test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on | Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Not met means it ran and failed, or the repo lacks what it needs. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone. A lint command that passes counts only once it fails on a planted lint violation in a throwaway copy and passes again once the line is removed; a component with no eligible file counts on the exit code alone. |
+| api: tests catch planted faults | not proven | tests must pass cleanly before faults can be planted | not run | tests must pass cleanly before faults can be planted | Level 2 needs it: tests catch planted faults (Tests catch planted faults). Not proven means it didn't run, or ran below the strength the check requires. |
 | repo: agent instructions are accurate | not met | .cursor/skills/release-notes/SKILL.md:8 `npm run changelog`: no "changelog" script in package.json, `npm run lint -w api` (pass) and `npm run test -w shared` (pass) | read from the audited commit's files, nothing ran and in a clean docker container (node:22-bookworm) | 3 of 7 instruction items are wrong | Level 2 needs it: agent instructions are accurate (Agent instructions are accurate). Not met means it ran and failed, or the repo lacks what it needs. |
 | repo: normal work needs no production access | met | nothing ran for it | read from the audited commit's files, nothing ran | no blocking safety findings from 12 secret patterns over 33 files | Level 2 needs it: normal work needs no production access (Normal work needs no production access). Met means it ran at the strength the check requires and passed. |
+| api: a frozen install reproduces the lockfile | met | frozen install reproduced the lockfile | in a clean docker container (node:22-bookworm) | frozen install reproduced the lockfile | Level 2 needs it: a frozen install reproduces the lockfile (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
+| api: emulated backing services pass two consecutive resettable offline runs | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (api is a pure library) | Level 2 needs it: emulated backing services pass two consecutive resettable offline runs (Emulated backing services are offline and resettable). Met means it ran at the strength the check requires and passed. |
+| api: external API calls use local offline stubs with zero public egress | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (api is a pure library) | Level 2 needs it: external API calls use local offline stubs with zero public egress (External API calls use local offline stubs). Met means it ran at the strength the check requires and passed. |
+| api: the service boots offline, passes readiness, runs a smoke path, and exits cleanly | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (api is a pure library) | Level 2 needs it: the service boots offline, passes readiness, runs a smoke path, and exits cleanly (Service boots offline and passes a live smoke check). Met means it ran at the strength the check requires and passed. |
+| api: database migrations apply cleanly and API specs validate with zero drift | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (api is a pure library) | Level 2 needs it: database migrations apply cleanly and API specs validate with zero drift (Migrations and API contracts validate cleanly). Met means it ran at the strength the check requires and passed. |
+| api: tests catch faults on recent real changes (Q6) | not yet measured | nothing ran for it | not run | held-out Q6 real-change verification hasn't been measured | Level 3 needs it: tests catch faults on recent real changes (Q6) (Tests catch faults on recent real changes (Q6)). Not yet measured means the audit lacked an input the condition is measured from; that never counts against the repo. |
+| api: external API stubs match pinned upstream contracts (Path A) | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (api is a pure library) | Level 3 needs it: external API stubs match pinned upstream contracts (Path A) (External API stubs match pinned upstream contracts). Met means it ran at the strength the check requires and passed. |
+| api: exposed API specs pass breaking-change diff checks | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (api is a pure library) | Level 3 needs it: exposed API specs pass breaking-change diff checks (Exposed APIs have no unannounced breaking changes). Met means it ran at the strength the check requires and passed. |
+| repo: branch protection, CODEOWNERS, and minimal CI permissions are enforced | not met | safety.blast_radius (not_met) | read from the audited commit's files, nothing ran | branch protection unknown; 3 sensitive path(s) uncovered in CODEOWNERS; CI permissions/OIDC not_met | Level 3 needs it: branch protection, CODEOWNERS, and minimal CI permissions are enforced (Programmatic blast-radius controls are enforced). Not met means it ran and failed, or the repo lacks what it needs. |
+| repo: local checks agree with CI at HEAD | not yet measured | nothing ran for it | read from the audited commit's files, nothing ran | CI-at-HEAD parity hasn't been verified | Level 3 needs it: local checks agree with CI at HEAD (Local checks match GitHub CI at HEAD). Not yet measured means the audit lacked an input the condition is measured from; that never counts against the repo. |
+| repo: 14-day agent PR revert rate stays within ceiling | not met | 7 merged agent PRs checked for reverts | read from a recorded PR file | 14-day agent PR revert rate 14% (1 of 7) exceeds ceiling 5% | Level 3 needs it: 14-day agent PR revert rate stays within ceiling (Programmatic blast-radius controls are enforced). Not met means it ran and failed, or the repo lacks what it needs. |
+| repo: worktree and port isolation holds under concurrent runs | met | worktree and port isolation scan | read from the audited commit's files, nothing ran | no fixed ports or machine-specific absolute paths in the setup and scripts | Level 4 needs it: worktree and port isolation holds under concurrent runs (Programmatic blast-radius controls are enforced). Met means it ran at the strength the check requires and passed. |
 | repo: toolchain versions are pinned | met | nothing ran for it | read from the audited commit's files, nothing ran | pinned in .nvmrc | Reported with Level 1; no level waits on it alone: toolchain versions are pinned (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
-| api: a frozen install reproduces the lockfile | met | frozen install reproduced the lockfile | in a clean docker container (node:22-bookworm) | frozen install reproduced the lockfile | Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
 | shared: installs in a clean environment | met | `npm ci` (pass) | in a clean docker container (node:22-bookworm) | install passed | Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
 | shared: builds in a clean environment | met | `npm ci` (pass) | in a clean docker container (node:22-bookworm) | no build step; follows the install | Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
-| shared: passes every test in a clean environment | met | `npm run test` in `packages/shared` (pass) | in a clean docker container (node:22-bookworm) | test passed (3 of 3 tests) | Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails. |
+| shared: passes every test in a clean environment | met | `npm run test` in `packages/shared` (pass) | in a clean docker container (node:22-bookworm) | test passed (7 of 7 tests) | Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails. |
 | shared: tests pass with the network cut | met | `npm run test` in `packages/shared` (pass) | in a clean docker container (node:22-bookworm) | passed with the network cut | Level 2 needs it: tests pass with the network cut (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails. |
-| shared: build, lint, type-check and test commands pass | met | `npm run lint` in `packages/shared` (pass) and `npm run test` in `packages/shared` (pass) | in a clean docker container (node:22-bookworm) | 2 commands pass | Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Met means it ran at the strength the check requires and passed. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone. |
-| shared: tests catch planted faults | met | caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); a comment added to packages/shared/src/money.js left the tests passing | in a clean docker container (node:22-bookworm) | caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); a comment added to packages/shared/src/money.js left the tests passing | Level 2 needs it: tests catch planted faults (Tests catch planted faults). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails. |
-| shared: a frozen install reproduces the lockfile | met | frozen install reproduced the lockfile | in a clean docker container (node:22-bookworm) | frozen install reproduced the lockfile | Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
+| shared: build, lint, type-check and test commands pass | met | `npm run lint` in `packages/shared` (pass) and `npm run test` in `packages/shared` (pass) | in a clean docker container (node:22-bookworm) | 2 commands pass, and the lint command failed on a planted lint violation | Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Met means it ran at the strength the check requires and passed. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone. A lint command that passes counts only once it fails on a planted lint violation in a throwaway copy and passes again once the line is removed; a component with no eligible file counts on the exit code alone. |
+| shared: tests catch planted faults | met | caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); a comment added to packages/shared/src/money.js left the tests passing | in a clean docker container (node:22-bookworm) | caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); a comment added to packages/shared/src/money.js left the tests passing | Level 2 needs it: tests catch planted faults (Tests catch planted faults). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails. |
+| shared: a frozen install reproduces the lockfile | met | frozen install reproduced the lockfile | in a clean docker container (node:22-bookworm) | frozen install reproduced the lockfile | Level 2 needs it: a frozen install reproduces the lockfile (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
+| shared: emulated backing services pass two consecutive resettable offline runs | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (shared is a pure library) | Level 2 needs it: emulated backing services pass two consecutive resettable offline runs (Emulated backing services are offline and resettable). Met means it ran at the strength the check requires and passed. |
+| shared: external API calls use local offline stubs with zero public egress | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (shared is a pure library) | Level 2 needs it: external API calls use local offline stubs with zero public egress (External API calls use local offline stubs). Met means it ran at the strength the check requires and passed. |
+| shared: the service boots offline, passes readiness, runs a smoke path, and exits cleanly | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (shared is a pure library) | Level 2 needs it: the service boots offline, passes readiness, runs a smoke path, and exits cleanly (Service boots offline and passes a live smoke check). Met means it ran at the strength the check requires and passed. |
+| shared: database migrations apply cleanly and API specs validate with zero drift | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (shared is a pure library) | Level 2 needs it: database migrations apply cleanly and API specs validate with zero drift (Migrations and API contracts validate cleanly). Met means it ran at the strength the check requires and passed. |
+| shared: tests catch faults on recent real changes (Q6) | not yet measured | nothing ran for it | not run | held-out Q6 real-change verification hasn't been measured | Level 3 needs it: tests catch faults on recent real changes (Q6) (Tests catch faults on recent real changes (Q6)). Not yet measured means the audit lacked an input the condition is measured from; that never counts against the repo. |
+| shared: external API stubs match pinned upstream contracts (Path A) | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (shared is a pure library) | Level 3 needs it: external API stubs match pinned upstream contracts (Path A) (External API stubs match pinned upstream contracts). Met means it ran at the strength the check requires and passed. |
+| shared: exposed API specs pass breaking-change diff checks | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (shared is a pure library) | Level 3 needs it: exposed API specs pass breaking-change diff checks (Exposed APIs have no unannounced breaking changes). Met means it ran at the strength the check requires and passed. |
 | worker: installs in a clean environment | met | `npm ci` (pass) | in a clean docker container (node:22-bookworm) | install passed | Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
 | worker: builds in a clean environment | met | `npm ci` (pass) | in a clean docker container (node:22-bookworm) | no build step; follows the install | Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
-| worker: passes every test in a clean environment | met | `npm run test` in `packages/worker` (pass) | in a clean docker container (node:22-bookworm) | test passed (2 of 2 tests) | Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails. |
+| worker: passes every test in a clean environment | met | `npm run test` in `packages/worker` (pass) | in a clean docker container (node:22-bookworm) | test passed (3 of 3 tests) | Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails. |
 | worker: tests pass with the network cut | met | `npm run test` in `packages/worker` (pass) | in a clean docker container (node:22-bookworm) | passed with the network cut | Level 2 needs it: tests pass with the network cut (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails. |
-| worker: build, lint, type-check and test commands pass | met | `npm run lint` in `packages/worker` (pass) and `npm run test` in `packages/worker` (pass) | in a clean docker container (node:22-bookworm) | 2 commands pass | Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Met means it ran at the strength the check requires and passed. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone. |
-| worker: tests catch planted faults | not met | caught 0 of 5 planted faults (0%): weak, at most 35% with 95% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: boundary_flip at packages/worker/src/retry.js:9, boundary_flip at packages/worker/src/retry.js:2, change_constant at packages/worker/src/retry.js:5, boundary_flip at packages/worker/src/retry.js:12, swap_return at packages/worker/src/retry.js:10 | in a clean docker container (node:22-bookworm) | caught 0 of 5 planted faults (0%): weak, at most 35% with 95% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: boundary_flip at packages/worker/src/retry.js:9, boundary_flip at packages/worker/src/retry.js:2, change_constant at packages/worker/src/retry.js:5, boundary_flip at packages/worker/src/retry.js:12, swap_return at packages/worker/src/retry.js:10 | Level 2 needs it: tests catch planted faults (Tests catch planted faults). Not met means it ran and failed, or the repo lacks what it needs. Tests run with the container's network switched off, so a test that needs the internet fails. |
-| worker: a frozen install reproduces the lockfile | met | frozen install reproduced the lockfile | in a clean docker container (node:22-bookworm) | frozen install reproduced the lockfile | Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
+| worker: build, lint, type-check and test commands pass | met | `npm run lint` in `packages/worker` (pass) and `npm run test` in `packages/worker` (pass) | in a clean docker container (node:22-bookworm) | 2 commands pass, and the lint command failed on a planted lint violation | Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Met means it ran at the strength the check requires and passed. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone. A lint command that passes counts only once it fails on a planted lint violation in a throwaway copy and passes again once the line is removed; a component with no eligible file counts on the exit code alone. |
+| worker: tests catch planted faults | not met | caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2 | in a clean docker container (node:22-bookworm) | caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2 | Level 2 needs it: tests catch planted faults (Tests catch planted faults). Not met means it ran and failed, or the repo lacks what it needs. Tests run with the container's network switched off, so a test that needs the internet fails. |
+| worker: a frozen install reproduces the lockfile | met | frozen install reproduced the lockfile | in a clean docker container (node:22-bookworm) | frozen install reproduced the lockfile | Level 2 needs it: a frozen install reproduces the lockfile (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
+| worker: emulated backing services pass two consecutive resettable offline runs | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (worker is a pure library) | Level 2 needs it: emulated backing services pass two consecutive resettable offline runs (Emulated backing services are offline and resettable). Met means it ran at the strength the check requires and passed. |
+| worker: external API calls use local offline stubs with zero public egress | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (worker is a pure library) | Level 2 needs it: external API calls use local offline stubs with zero public egress (External API calls use local offline stubs). Met means it ran at the strength the check requires and passed. |
+| worker: the service boots offline, passes readiness, runs a smoke path, and exits cleanly | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (worker is a pure library) | Level 2 needs it: the service boots offline, passes readiness, runs a smoke path, and exits cleanly (Service boots offline and passes a live smoke check). Met means it ran at the strength the check requires and passed. |
+| worker: database migrations apply cleanly and API specs validate with zero drift | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (worker is a pure library) | Level 2 needs it: database migrations apply cleanly and API specs validate with zero drift (Migrations and API contracts validate cleanly). Met means it ran at the strength the check requires and passed. |
+| worker: tests catch faults on recent real changes (Q6) | not yet measured | nothing ran for it | not run | held-out Q6 real-change verification hasn't been measured | Level 3 needs it: tests catch faults on recent real changes (Q6) (Tests catch faults on recent real changes (Q6)). Not yet measured means the audit lacked an input the condition is measured from; that never counts against the repo. |
+| worker: external API stubs match pinned upstream contracts (Path A) | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (worker is a pure library) | Level 3 needs it: external API stubs match pinned upstream contracts (Path A) (External API stubs match pinned upstream contracts). Met means it ran at the strength the check requires and passed. |
+| worker: exposed API specs pass breaking-change diff checks | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (worker is a pure library) | Level 3 needs it: exposed API specs pass breaking-change diff checks (Exposed APIs have no unannounced breaking changes). Met means it ran at the strength the check requires and passed. |
 
 #### Agent instructions
 
@@ -311,21 +356,24 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | `ev-008` | `verify.canonical_interface` | api | npm run lint (ran in a clean container, under 1 s) | pass: lint passed |
 | `ev-009` | `verify.canonical_interface` | shared | npm run lint (ran in a clean container, under 1 s) | pass: lint passed |
 | `ev-010` | `verify.canonical_interface` | worker | npm run lint (ran in a clean container, under 1 s) | pass: lint passed |
-| `ev-012` | `bootstrap.cold_replay` | shared | npm run test (ran in a clean container, under 1 s) | pass: test passed (3 of 3 tests) |
-| `ev-013` | `bootstrap.cold_replay` | worker | npm run test (ran in a clean container, under 1 s) | pass: test passed (2 of 2 tests) |
+| `ev-012` | `bootstrap.cold_replay` | shared | npm run test (ran in a clean container, under 1 s) | pass: test passed (7 of 7 tests) |
+| `ev-013` | `bootstrap.cold_replay` | worker | npm run test (ran in a clean container, under 1 s) | pass: test passed (3 of 3 tests) |
 | `ev-015` | `bootstrap.cold_replay` | api | npm run test (ran in a clean container, under 1 s) | fail: test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on |
 | `ev-011` | `bootstrap.cold_replay` | api | npm run test (ran in a clean container, under 1 s) | superseded by `ev-014`; was fail: test failed: connection refused on port 5432 (1 of 1 tests failed) |
 | `ev-014` | `bootstrap.cold_replay` | api | npm run test (ran in a clean container, under 1 s) | superseded by `ev-015`; was fail: test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on |
 | `ev-016` | `bootstrap.cold_replay` | api | (ran in a clean container) | pass: frozen install reproduced the lockfile |
 | `ev-017` | `bootstrap.cold_replay` | shared | (ran in a clean container) | pass: frozen install reproduced the lockfile |
 | `ev-018` | `bootstrap.cold_replay` | worker | (ran in a clean container) | pass: frozen install reproduced the lockfile |
-| `ev-019` | `verify.behavioral_oracle` | api | (not run) | not_run: tests must pass before faults can be planted |
-| `ev-020` | `verify.behavioral_oracle` | shared | (ran in a clean container) | pass: caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); |
-| `ev-021` | `verify.behavioral_oracle` | worker | (ran in a clean container) | fail: caught 0 of 5 planted faults (0%): weak, at most 35% with 95% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: bounda |
-| `ev-022` | `context.instructions_verified` | repo | npm run lint -w api (ran in a clean container, under 1 s) | pass: .cursor/rules/style.mdc:6 `npm run lint -w api` replays |
-| `ev-023` | `context.instructions_verified` | repo | npm run test -w shared (ran in a clean container, under 1 s) | pass: AGENTS.md:6 `npm run test -w shared` replays |
+| `ev-019` | `verify.canonical_interface` | api | npm run lint (ran in a clean container) | pass: the lint command (`npm run lint`) failed on a lint violation planted in packages/api/src/orders.js and passed again once it was removed |
+| `ev-020` | `verify.canonical_interface` | shared | npm run lint (ran in a clean container) | pass: the lint command (`npm run lint`) failed on a lint violation planted in packages/shared/src/money.js and passed again once it was removed |
+| `ev-021` | `verify.canonical_interface` | worker | npm run lint (ran in a clean container) | pass: the lint command (`npm run lint`) failed on a lint violation planted in packages/worker/src/retry.js and passed again once it was removed |
+| `ev-022` | `verify.behavioral_oracle` | api | (not run) | not_run: tests must pass cleanly before faults can be planted |
+| `ev-023` | `verify.behavioral_oracle` | shared | (ran in a clean container) | pass: caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant |
+| `ev-024` | `verify.behavioral_oracle` | worker | (ran in a clean container) | fail: caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: cha |
+| `ev-025` | `context.instructions_verified` | repo | npm run lint -w api (ran in a clean container, under 1 s) | pass: .cursor/rules/style.mdc:6 `npm run lint -w api` replays |
+| `ev-026` | `context.instructions_verified` | repo | npm run test -w shared (ran in a clean container, under 1 s) | pass: AGENTS.md:6 `npm run test -w shared` replays |
 
-Rerun a step from a clean checkout of `7070f44`. Each command keeps the network on, where the audit ran tests and planted faults offline, and it writes into the folder it runs in: run it in a fresh clone, not your working checkout.
+Rerun a step from a clean checkout of `b246b91`. Each command keeps the network on, where the audit ran tests and planted faults offline, and it writes into the folder it runs in: run it in a fresh clone, not your working checkout.
 
 - `ev-006`: `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e CI=1 -v "$PWD":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH="$PATH" exec bash -lc '\''export PATH="$SA_READINESS_IMAGE_PATH:$PATH"; unset SA_READINESS_IMAGE_PATH; mkdir -p "$HOME" && node --version && npm --version'\'''`
 - `ev-007`: `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e CI=1 -v "$PWD":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH="$PATH" exec bash -lc '\''export PATH="$SA_READINESS_IMAGE_PATH:$PATH"; unset SA_READINESS_IMAGE_PATH; mkdir -p "$HOME" && npm ci'\'''`
@@ -335,8 +383,8 @@ Rerun a step from a clean checkout of `7070f44`. Each command keeps the network 
 - `ev-012`: `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e CI=1 -v "$PWD":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH="$PATH" exec bash -lc '\''export PATH="$SA_READINESS_IMAGE_PATH:$PATH"; unset SA_READINESS_IMAGE_PATH; mkdir -p "$HOME" && npm ci && (cd packages/shared && npm run test)'\'''`
 - `ev-013`: `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e CI=1 -v "$PWD":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH="$PATH" exec bash -lc '\''export PATH="$SA_READINESS_IMAGE_PATH:$PATH"; unset SA_READINESS_IMAGE_PATH; mkdir -p "$HOME" && npm ci && (cd packages/worker && npm run test)'\'''`
 - `ev-015`: `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e CI=1 -v "$PWD":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH="$PATH" exec bash -lc '\''export PATH="$SA_READINESS_IMAGE_PATH:$PATH"; unset SA_READINESS_IMAGE_PATH; mkdir -p "$HOME" && npm ci && (cd packages/api && npm run test)'\'''`
-- `ev-022`: `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e CI=1 -v "$PWD":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH="$PATH" exec bash -lc '\''export PATH="$SA_READINESS_IMAGE_PATH:$PATH"; unset SA_READINESS_IMAGE_PATH; mkdir -p "$HOME" && npm ci && npm run lint -w api'\'''`
-- `ev-023`: `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e CI=1 -v "$PWD":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH="$PATH" exec bash -lc '\''export PATH="$SA_READINESS_IMAGE_PATH:$PATH"; unset SA_READINESS_IMAGE_PATH; mkdir -p "$HOME" && npm ci && npm run test -w shared'\'''`
+- `ev-025`: `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e CI=1 -v "$PWD":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH="$PATH" exec bash -lc '\''export PATH="$SA_READINESS_IMAGE_PATH:$PATH"; unset SA_READINESS_IMAGE_PATH; mkdir -p "$HOME" && npm ci && npm run lint -w api'\'''`
+- `ev-026`: `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e CI=1 -v "$PWD":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH="$PATH" exec bash -lc '\''export PATH="$SA_READINESS_IMAGE_PATH:$PATH"; unset SA_READINESS_IMAGE_PATH; mkdir -p "$HOME" && npm ci && npm run test -w shared'\'''`
 
 </details>
 
@@ -344,19 +392,19 @@ Evidence strength, weakest to strongest: stated in docs, read from files, ran on
 
 ## About this report
 
-Audited Oct 27, 2026 at 7070f44. Eval run with a pinned seed; not a production result. Eval run with its clock set by SA_READINESS_NOW; not a production result. Outcomes come from a recorded PR file, not GitHub; not a production result. Scripts match the agent-readiness-v0.2.1 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it.
+Audited Oct 27, 2026 at b246b91. Eval run with a pinned seed; not a production result. Eval run with its clock set by SA_READINESS_NOW; not a production result. Outcomes come from a recorded PR file, not GitHub; not a production result. Scripts match the agent-readiness-v0.3.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it.
 
-- **Audit:** aud-2026-10-27-7070f44-e101
-- **Commit:** 7070f44 (clean tree)
-- **Rubric:** 2026-12-beta
+- **Audit:** aud-2026-10-27-b246b91-3534
+- **Commit:** b246b91 (clean tree)
+- **Rubric:** 2027-01
 - **Permission tier:** local-exec
-- **Seal:** Scripts match the agent-readiness-v0.2.1 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it
+- **Seal:** Scripts match the agent-readiness-v0.3.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** 677a788b26a2
+- **Skill digest:** 320b954ddbeb
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** docker container, node:22-bookworm; the network is on for the install and build and switched off for tests, type-checks and planted faults, so a test that needs the internet fails here
 - **Environment self-check:** passed: mount visible, mount writable, run user, git identity, network cut
-- **Stored in:** .agent-readiness/history/audits/aud-2026-10-27-7070f44-e101
+- **Stored in:** .agent-readiness/history/audits/aud-2026-10-27-b246b91-3534
 
 ---
 
