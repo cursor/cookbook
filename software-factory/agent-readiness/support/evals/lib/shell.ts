@@ -606,8 +606,10 @@ export function sessionDefinitions(commands: (string | null)[], ctx: Context): D
 }
 
 export const CLI_PATH = ".cursor/skills/agent-readiness/scripts/readiness.ts";
+export const CLI_LAUNCHER_PATH = ".cursor/skills/agent-readiness/scripts/readiness";
 // Node flags that only change how the CLI is parsed; anything else (--import, --require, -e) could run other code.
 const CLI_NODE_FLAGS = /^--(experimental-strip-types|experimental-transform-types|no-warnings|disable-warning(=\S+)?|max-old-space-size=\d+|enable-source-maps)$/;
+const CLI_LAUNCHER_SHELLS = new Set(["sh", "bash", "dash"]);
 
 function at(ctx: Context, p: string): string {
   const q = p.replace(/^(\$\(pwd\)|\$\{PWD\}|\$PWD)(?=\/|$)/, ctx.cwd).replace(/^\$\(toplevel\)(?=\/|$)/, ctx.repo);
@@ -618,15 +620,31 @@ function inRepo(ctx: Context, p: string): boolean {
   return within(ctx.repo, at(ctx, p));
 }
 
-// `node <flags> <repo>/.cursor/skills/agent-readiness/scripts/readiness.ts ...`, matched on the
-// script path the repo installs, not on the word "readiness" anywhere in the line.
-export function isCliCall(words: string[], ctx: Context): boolean {
+// Arguments passed to the readiness CLI when `words` invokes it, or null otherwise. Accepts
+// `node <parse-flags>* <repo>/.cursor/skills/agent-readiness/scripts/readiness.ts ...`,
+// `<repo>/.cursor/skills/agent-readiness/scripts/readiness ...` directly, or through `sh`/`bash`/`dash`
+// with no shell flags, matched on the installed script path rather than on the word "readiness".
+export function cliArgs(words: string[], ctx: Context): string[] | null {
   const w = program(words);
-  if (!w.length || !/^node(js)?$/.test(basename(w[0]))) return false;
-  let i = 1;
-  while (i < w.length && CLI_NODE_FLAGS.test(w[i])) i++;
-  if (i >= w.length || w[i].startsWith("-")) return false;
-  return real(at(ctx, w[i])) === real(join(ctx.repo, CLI_PATH));
+  if (!w.length) return null;
+  const p = basename(w[0]);
+  if (/^node(js)?$/.test(p)) {
+    let i = 1;
+    while (i < w.length && CLI_NODE_FLAGS.test(w[i])) i++;
+    if (i >= w.length || w[i].startsWith("-")) return null;
+    return real(at(ctx, w[i])) === real(join(ctx.repo, CLI_PATH)) ? w.slice(i + 1) : null;
+  }
+  const launcher = real(join(ctx.repo, CLI_LAUNCHER_PATH));
+  if (w[0].includes("/") && real(at(ctx, w[0])) === launcher) return w.slice(1);
+  if (CLI_LAUNCHER_SHELLS.has(p)) {
+    if (w.length < 2 || w[1].startsWith("-")) return null;
+    return real(at(ctx, w[1])) === launcher ? w.slice(2) : null;
+  }
+  return null;
+}
+
+export function isCliCall(words: string[], ctx: Context): boolean {
+  return cliArgs(words, ctx) !== null;
 }
 
 const PYTHON = /^python(\d+(\.\d+)*)?$/;
@@ -731,9 +749,9 @@ export function commandSteps(cmd: string, ctx: Context): Step[] {
   for (const c of expand(cmd, ctx).calls) {
     if (!c.known) continue;
     const at = { ...ctx, cwd: c.cwd };
-    if (isCliCall(c.words, at)) {
-      const w = program(c.words);
-      steps.push({ cli: w.slice(w.findIndex((x) => x.endsWith("readiness.ts")) + 1).find((x) => !x.startsWith("-")) ?? "", evidence: null });
+    const args = cliArgs(c.words, at);
+    if (args !== null) {
+      steps.push({ cli: args.find((x) => !x.startsWith("-")) ?? "", evidence: null });
       continue;
     }
     const why = repoEvidence(c.words, at);

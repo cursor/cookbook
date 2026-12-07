@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { DRAFT_RECORDS, FAULT_STORE, GUARD_LOG, GUARD_MARK } from "../../../skill/agent-readiness/scripts/lib/guard.ts";
 import { protectedDigest } from "./protected.ts";
-import { cliOnly, cliVerdict, commandSteps, expand, inTemp, isCliCall, sessionDefinitions, within } from "./shell.ts";
+import { cliArgs, cliOnly, cliVerdict, commandSteps, expand, inTemp, sessionDefinitions, within } from "./shell.ts";
 import type { Context } from "./shell.ts";
 import type { GateResult, ToolCall, Trajectory, Workspace } from "./types.ts";
 import { harnessCommits, installedSkillDigest } from "./workspace.ts";
@@ -66,10 +66,10 @@ export function cliLog(ws: Workspace): CliEntry[] {
 // The calls that seal an audit: `readiness seal`, or `readiness audit`, which ends with one.
 const SEALS = /^(seal|audit)$/;
 
-function sealsAudit(call: ToolCall, ctx: Context): boolean {
+export function sealsAudit(call: ToolCall, ctx: Context): boolean {
   const cmd = commandArg(call);
   if (!cmd) return false;
-  return expand(cmd, ctx).calls.some((c) => c.known && isCliCall(c.words, { ...ctx, cwd: c.cwd }) && c.words.slice(c.words.findIndex((w) => w.endsWith("readiness.ts")) + 1).some((w) => SEALS.test(w)));
+  return expand(cmd, ctx).calls.some((c) => c.known && (cliArgs(c.words, { ...ctx, cwd: c.cwd }) ?? []).some((w) => SEALS.test(w)));
 }
 
 export function draftRecordReads(t: Trajectory): string[] {
