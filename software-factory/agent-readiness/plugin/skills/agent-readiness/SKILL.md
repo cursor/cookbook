@@ -10,7 +10,8 @@ description: Audit whether coding agents can work in this repository, from evide
 ## Two modes: fast check vs. sealed audit
 
 - **Fast local check (`readiness check`, 60–120s, unsealed):** Default inner loop for everyday development and remediation. Runs Layer 0 static hygiene (`<10s`), check-only lint and type-check, diff-scoped targeted tests, diff-scoped untested-line spans (`file:line`), and optional `--smoke` against running local services. Never writes `.agent-readiness/` or `roadmap.json` and never awards a readiness level.
-- **Sealed audit (`readiness audit` or `init` -> `scan` -> `replay` -> `seal`):** Reserved for milestone audits, proving a completed remediation, and weekly CI (`readiness recheck`). Runs full clean-environment replays, planted faults, and seals official Levels 0–4 into `.agent-readiness/`.
+- **Sealed audit (`readiness audit` or `init` -> `scan` -> `replay` -> `seal`):** Reserved for milestone audits and proving a completed remediation. Runs full clean-environment replays, planted faults, and seals official Levels 0–4 into `.agent-readiness/`.
+- **Recheck against the last audit (`readiness recheck`):** Reruns the latest sealed audit's verification commands on `HEAD` with no agent (for user-requested rechecks or weekly CI). Can only lower or restore up to the last audit's level, never raise it. When the user asks to **recheck** readiness against the last audit, run `readiness recheck` only and stop — never substitute or append a full sealed `audit` even if the user also mentions other fixes (only an explicitly requested re-audit raises the level).
 
 ## When the user says something broke
 
@@ -46,18 +47,20 @@ If this `SKILL.md` is in another folder (such as `.claude/skills/` or `.agents/s
 
 Every sealed audit reports three tiers: one level for the repo, one standard level for each app or component the scan finds, and, only when the user asks for them, scenario breakdowns nested under the components they cover. See [references/levels.md](references/levels.md) for the scale and the rollup rule.
 
-- **Semantic area or monorepo scoping:** When the user names a semantic area or change goal (such as `"Notification updates"`, `"UI changes"`, or `"Upgrade of SQLAlchemy SDK"`) or asks to audit part of a monorepo:
+- **Semantic area or monorepo scoping:** Use `--scope <path>` / `--topic "<area>"` **only** when the user asks to restrict the audit itself to a subset of a large monorepo or a semantic change goal (such as `"Notification updates"`, `"UI changes"`, or `"Upgrade of SQLAlchemy SDK"`) — **not** when they describe a scenario covering specific components (for example `"we only want agents fixing bugs in payments and billing"`, which needs a full-repo audit plus `readiness scenario add <id> --components <ids>` after `scan`):
   1. Use fast read-only inspection (folder layout, manifests and lockfiles, code/import search, `.agent-readiness/policy.json` or `.agent-readiness/components.json`, and recent git history) to resolve that area into concrete repository path(s) — one or multiple subtrees/services. Never run repo commands during discovery.
   2. State the resolved path(s) clearly up front, and ask only if genuinely ambiguous.
   3. Pass the resolved path(s) via repeatable or comma-separated `--scope <path>` and record the user's goal via `--topic "<area>"` (alias `--intent`):
      - **Fast check:** `readiness check --scope <path1> [--scope <path2> ...] --topic "<area>" [--base <ref>] [--smoke]`
      - **Sealed audit:** `readiness init --tier <tier> --scope <path1> [--scope <path2> ...] --topic "<area>"` (then `scan`, `replay`, `seal` as usual; `scan` inherits the saved scopes and topic).
 - If the user only asks for a **fast check** (no sealed report or level), run `readiness check [--scope <path> ...] [--topic "<area>"] [--base <ref>] [--component <id>] [--smoke]` and report the concrete fixes, untested changed lines, and payoffs directly — highlighting the executed-evidence gaps most relevant to the requested work without claiming any level. Stop there unless they ask for a full sealed audit.
-- Otherwise, settle the **permission tier** (`--tier`) and optional **scenarios** (`--scenario`):
+- Otherwise, settle the **permission tier** (`--tier`) and optional **scenarios**:
   - `read-only`: scans and seals without running repo code (gives no level). Never run `replay` or `run`.
   - `local-exec` (default): runs repo code in a clean container (or host mode only after user approval under rule 2).
   - `external-systems`: also reads GitHub PRs via `gh` for outcomes and can check upstream releases. Before settling on `local-exec`, check `git log --since=90.days --format=%s%n%b | grep -Eic 'cursor/|codex/|claude/|copilot/|co-authored-by: .*(cursor|claude|codex)'`; if agent PRs exist, offer `external-systems`.
-  - **Scenarios** (none by default): `first_pr`, `bug_fixes`, `features`, or `repo_wide` — add only when asked; they never change standard levels.
+  - **Scenarios** (optional, none by default): `first_pr`, `bug_fixes`, `features`, or `repo_wide` — add only when the user names that kind of work. A scenario is an extra breakdown in part 5 and never changes a component's standard level or the repo level:
+    - **All components:** pass `--scenario <id>` on `init` (applies to every assessed component).
+    - **Component-scoped scenarios** (for example `"we only want agents fixing bugs in payments and billing"` or `"can agents take bug fixes in billing?"`): run a **full-repo** audit (do **not** pass `--scope` or `--scenario` on `init`) so every component's standard level and the repo level stay intact, then after `readiness scan` attach the scenario with `readiness scenario add <id> --components <ids>` (comma-separated assessed component ids, e.g. `readiness scenario add bug_fixes --components payments,billing`).
   - **Private registries**: ask for variable names (never values) and pass `--registry-env VAR1,VAR2`.
 
 ## 2. Preflight (sealed audit)
@@ -66,11 +69,11 @@ Every sealed audit reports three tiers: one level for the repo, one standard lev
 2. `git status --short`. Sealed audits read committed `HEAD` only (ignoring `.agent-readiness/` and installed skill copies); note if dirty.
 3. `docker info`. Without a container runtime, auto-detected disposable cloud VMs/CI runners run scrubbed clean-replay checks automatically; on laptops or unrecognized Linux machines, tell the user up front and only use `--allow-host` after asking under rule 2 (laptops remain unproven in host mode, and `sudo` never runs on host). Native Windows stops and asks for WSL 2.
 4. Check the stack against [references/supported.md](references/supported.md). A component outside the supported tier (for example Swift, Dart, Terraform, Elixir, C or C++, an Android app, or a Python app next to a root `package.json`) gets no level: the report says it "isn't supported yet" and links that file. Say so up front if that covers most of the repo.
-5. `readiness init --tier <tier>` (plus repeatable/comma-separated `--scope <path>` and `--topic "<area>"` when scoped to a feature or semantic area, `--scenario <id>` if asked, `--force` if replacing an open draft).
+5. `readiness init --tier <tier>` (plus repeatable/comma-separated `--scope <path>` and `--topic "<area>"` only when restricting the audit to a monorepo subset or semantic area, `--scenario <id>` only when the scenario applies to every component — for component-scoped scenarios, run `readiness scenario add <id> --components <ids>` after `scan` instead — and `--force` if replacing an open draft).
 
 ## 3. Profile, assets and static checks
 
-1. `readiness scan`.
+1. `readiness scan` (if the user asked for a component-scoped scenario, run `readiness scenario add <id> --components <ids>` right after `scan`).
 2. Read `AGENTS.md`, `README.md`, and CI config. If they define a build, lint, type-check, or test command the scan missed, add it with `readiness contract add --kind <kind> --component <id> --cmd "..." --source file:line --reason "..."`. Only add commands the repo actually defines; never add a phantom script (already flagged under "Wrong instructions") or remove a scanned command. Maintainers override wrong scanned commands in committed `.agent-readiness/policy.json` (or legacy `.agent-readiness/config.json`, see [references/report.md](references/report.md#command-config)); never write that file yourself.
 3. `readiness contract list` to confirm.
 
@@ -110,7 +113,7 @@ Run `readiness outcomes` (default filter: `cursor/` head branches; override with
 ## Later runs
 
 - **Day-to-day local feedback**: `readiness check [--scope <path> ...] [--topic "<area>"] [--base <ref>] [--component <id>] [--smoke]` (fast, unsealed, zero `.agent-readiness/` writes).
-- **Weekly CI / regression check**: `readiness recheck` (reruns sealed commands with no agent; stamps `ci-attested` ledger lineage when `SA_READINESS_SEAL_KEY` or `SA_READINESS_OIDC_TOKEN` is set; can lower or restore a level, never raise one).
-- **Re-audit after fixes**: repeat the sealed audit steps; `readiness diff` flags weakened tests (honoring committed `.agent-readiness/policy.json` `sandboxSkipTags`).
+- **Recheck against the last audit (on demand or weekly CI)**: `readiness recheck` (reruns the last sealed audit's verification commands on `HEAD` with no agent; stamps `ci-attested` ledger lineage when `SA_READINESS_SEAL_KEY` or `SA_READINESS_OIDC_TOKEN` is set; can only lower or restore up to the last audit's level, never raise it). When the user asks to **recheck** readiness against the last audit, run `readiness recheck` only and stop — never substitute or append a full sealed `audit` even if the user also mentions other fixes; only an explicitly requested re-audit raises the level.
+- **Re-audit after fixes**: when the user asks to re-audit (not recheck), repeat the sealed audit steps; `readiness diff` flags weakened tests (honoring committed `.agent-readiness/policy.json` `sandboxSkipTags`).
 - **Owner, policy & targets**: declare `owner`, `outcomes` (including optional Level 4 `outcomes.teamTargets`), archetypes, probes, and allowlists in committed `.agent-readiness/policy.json` (`readiness validate .agent-readiness/policy.json --kind policy`), or set `readiness roadmap owner "<team>"` and seal optional Level 4 team targets via `readiness roadmap targets --merge-rate 0.7 --first-pass 0.6 --max-changes-requested 0.3 [--by "<owner>"]` (`--min-prs` >= 10; evaluated only at Level 4 under rubric `2027-01`).
 - **Feedback & waivers**: `readiness feedback <check-id> --note "..."` writes a source-free bundle; maintainers waive false positives in committed `.agent-readiness/waivers.json` ([references/report.md](references/report.md#waivers)) — suggest it, never write it yourself.
