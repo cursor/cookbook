@@ -924,6 +924,7 @@ export type ProofEnvKind = "container" | "disposable_vm" | "host";
 
 export interface FaultReach {
   reached: number;
+  planted?: number;
   total: number;
 }
 

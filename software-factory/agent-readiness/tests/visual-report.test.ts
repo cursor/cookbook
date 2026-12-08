@@ -253,8 +253,8 @@ describe("report.html", () => {
     const beta = loadRubric("2026-12-beta");
     const r = reportFor(audit);
     assert.deepEqual(validateAgainst("report", r), []);
-    assert.deepEqual(r.components.included.find((c) => c.id === "api")!.faultReach, { reached: 2, total: 5 });
-    assert.match(renderMarkdown(r, beta), /Fault reach: api: faults planted in 2 of 5 source files\./);
-    assert.match(renderHtml(r), /Fault reach: api: faults planted in 2 of 5 source files\./);
+    assert.deepEqual(r.components.included.find((c) => c.id === "api")!.faultReach, { reached: 2, planted: 3, total: 5 });
+    assert.match(renderMarkdown(r, beta), /Fault reach: api: faults planted in 3 of 5 source files \(2 of 5 verified reached by caught faults\)\./);
+    assert.match(renderHtml(r), /Fault reach: api: faults planted in 3 of 5 source files \(2 of 5 verified reached by caught faults\)\./);
   });
 });

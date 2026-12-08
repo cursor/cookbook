@@ -45,8 +45,8 @@ import type { RubyRuntimeProbe } from "./languages/ruby.ts";
 export { RUBY_CONTAINER_DEFERRED };
 import { ciCommands } from "./plan/ci.ts";
 import { rubricQ6Thresholds } from "./levels.ts";
-import { LINT_CANARIES, TYPE_CANARIES, allSites, applySite, atLook, calibratedFaultEstimate, carriedCap, chooseSites, chooseSitesWithFreshSlice, estimateRule, faultEstimate, faultId, faultsVerdict, freshFaultSalt, keepPlanting, killRateOf, lintCanarySite, missedSitesFromMutants, reconcilePersistentMissedSites, runLintCanary, runTypeCanary, scopedCommand, sourceFileReach, sourceFiles, summarizeSaltSlices, targetFiles, testsReaching, typeCanarySite, typeCanarySites, withCanary, withControlComment } from "./mutate.ts";
-import type { CalibratedFaultEstimate, MissedFaultSite, Site } from "./mutate.ts";
+import { LINT_CANARIES, TYPE_CANARIES, allSites, applySite, atLook, calibratedFaultEstimate, carriedCap, chooseSites, chooseSitesWithFreshSlice, estimateRule, faultEstimate, faultId, faultsVerdict, freshFaultSalt, keepPlanting, killRateOf, lintCanarySite, runLintCanary, runTypeCanary, scopedCommand, sourceFileReach, sourceFiles, summarizeSaltSlices, targetFiles, testsReaching, typeCanarySite, typeCanarySites, withCanary, withControlComment } from "./mutate.ts";
+import type { CalibratedFaultEstimate, MissedFaultSite, PersistentMissedResult, Site } from "./mutate.ts";
 import { typecheckProbe } from "./languages/probes.ts";
 import { Progress, budgetSummary } from "./progress.ts";
 import { redact, tail } from "./redact.ts";
@@ -1314,10 +1314,201 @@ function faultRunSec(rubric: Rubric, comp: Component): number {
 // other fault a sealed report named as missed, which is never planted as new again, so tests aimed at
 // the named lines can't move the estimate. A fault an earlier audit caught stays in the pool: its
 // line was never named, and tests can't be aimed at catching what they already catch.
-function priorFaults(repo: string, componentId: string, cap: number): { carried: string[]; missed: string[] } {
+// Disambiguates identical line text within the same file using its 0-based occurrence index among
+// sites sharing (file, normalized before, operator) ordered by line number. Occurrence 0 keeps the
+// exact base faultId so single-occurrence sites and prior audits remain compatible, while
+// occurrences >= 1 get deterministic 16-hex ids that survive unrelated line shifts above them.
+export function disambiguatedFaultId(site: Pick<Site, "file" | "before" | "operator">, occurrenceIndex = 0): string {
+  if (occurrenceIndex <= 0) return faultId(site);
+  const norm = site.before.trim().replace(/\s+/g, " ");
+  return sha256(`${site.file}\n${norm}\n${site.operator}\n#${occurrenceIndex}`).slice(0, 16);
+}
+
+function siteLineKey(file: string, line: number, operator: string): string {
+  return `${file}:${line}:${operator}`;
+}
+
+function siteContentKey(file: string, before: string, operator: string): string {
+  return `${file}\n${before.trim().replace(/\s+/g, " ")}\n${operator}`;
+}
+
+// Maps each site (by "file:line:operator") to its occurrence-disambiguated faultId.
+export function siteFaultIdMap(sites: readonly Site[]): Map<string, string> {
+  const groups = new Map<string, Site[]>();
+  for (const s of sites) {
+    const key = siteContentKey(s.file, s.before, s.operator);
+    const list = groups.get(key);
+    if (list) list.push(s);
+    else groups.set(key, [s]);
+  }
+  const out = new Map<string, string>();
+  for (const list of groups.values()) {
+    list.sort((a, b) => a.line - b.line);
+    list.forEach((s, occ) => {
+      out.set(siteLineKey(s.file, s.line, s.operator), disambiguatedFaultId(s, occ));
+    });
+  }
+  return out;
+}
+
+function mutantFaultIdMap(
+  mutants: ReadonlyArray<Pick<Mutant, "faultId" | "file" | "line" | "operator" | "before">>,
+  siteIds?: ReadonlyMap<string, string>,
+): Map<Pick<Mutant, "faultId" | "file" | "line" | "operator" | "before">, string> {
+  const out = new Map<Pick<Mutant, "faultId" | "file" | "line" | "operator" | "before">, string>();
+  const unresolved: Array<Pick<Mutant, "faultId" | "file" | "line" | "operator" | "before">> = [];
+  for (const m of mutants) {
+    if (siteIds && m.file && m.operator && m.line !== undefined) {
+      const fromSite = siteIds.get(siteLineKey(m.file, m.line, m.operator));
+      if (fromSite) {
+        out.set(m, fromSite);
+        continue;
+      }
+    }
+    unresolved.push(m);
+  }
+  const groups = new Map<string, typeof unresolved>();
+  for (const m of unresolved) {
+    if (!m.file || !m.operator) {
+      if (m.faultId) out.set(m, m.faultId);
+      continue;
+    }
+    const base = m.before !== undefined ? faultId({ file: m.file, before: m.before, operator: m.operator }) : null;
+    if (m.faultId && (!base || m.faultId !== base)) {
+      out.set(m, m.faultId);
+      continue;
+    }
+    const key = m.before !== undefined ? siteContentKey(m.file, m.before, m.operator) : `${m.file}\n${m.faultId ?? m.line ?? ""}\n${m.operator}`;
+    const list = groups.get(key);
+    if (list) list.push(m);
+    else groups.set(key, [m]);
+  }
+  for (const list of groups.values()) {
+    const byLine = new Map<number, typeof unresolved>();
+    for (const m of list) {
+      const ln = m.line ?? 0;
+      const bucket = byLine.get(ln);
+      if (bucket) bucket.push(m);
+      else byLine.set(ln, [m]);
+    }
+    const sortedLines = [...byLine.keys()].sort((a, b) => a - b);
+    sortedLines.forEach((ln, occ) => {
+      for (const m of byLine.get(ln)!) {
+        const id =
+          m.before !== undefined && m.file && m.operator
+            ? disambiguatedFaultId({ file: m.file, before: m.before, operator: m.operator }, occ)
+            : occ === 0 && m.faultId
+              ? m.faultId
+              : sha256(`${m.file}\n${m.faultId ?? ln}\n${m.operator}\n#${occ}`).slice(0, 16);
+        out.set(m, id);
+      }
+    });
+  }
+  return out;
+}
+
+export function missedSitesFromMutantsDisambiguated(
+  mutants: ReadonlyArray<Pick<Mutant, "faultId" | "file" | "line" | "operator" | "before" | "result">>,
+  auditId?: string,
+  currentSites?: readonly Site[],
+): MissedFaultSite[] {
+  const siteIds = currentSites ? siteFaultIdMap(currentSites) : undefined;
+  const ids = mutantFaultIdMap(mutants, siteIds);
+  const seen = new Set<string>();
+  const out: MissedFaultSite[] = [];
+  for (const m of mutants) {
+    if (m.result !== "survived" || !m.file || !m.operator || m.line === undefined) continue;
+    const id = ids.get(m) ?? `${m.file}:${m.line}:${m.operator}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      faultId: id,
+      file: m.file,
+      line: m.line,
+      operator: m.operator,
+      ...(auditId ? { firstSeenAudit: auditId } : {}),
+      persistedAudits: 1,
+      status: "new_miss",
+    });
+  }
+  return out.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.operator.localeCompare(b.operator));
+}
+
+export function reconcilePersistentMissedSitesDisambiguated(opts: {
+  prior: readonly MissedFaultSite[];
+  currentMutants: ReadonlyArray<Pick<Mutant, "faultId" | "file" | "line" | "operator" | "before" | "result">>;
+  currentSites?: readonly Site[];
+  auditId?: string;
+}): PersistentMissedResult {
+  const siteIds = opts.currentSites ? siteFaultIdMap(opts.currentSites) : undefined;
+  const currentById = new Map<string, Site>();
+  if (opts.currentSites && siteIds) {
+    for (const s of opts.currentSites) {
+      const id = siteIds.get(siteLineKey(s.file, s.line, s.operator)) ?? faultId(s);
+      currentById.set(id, s);
+    }
+  }
+  const mutantIds = mutantFaultIdMap(opts.currentMutants, siteIds);
+  const caughtIds = new Set<string>();
+  const survivedIds = new Map<string, Pick<Mutant, "faultId" | "file" | "line" | "operator" | "before" | "result">>();
+  for (const m of opts.currentMutants) {
+    const id = mutantIds.get(m);
+    if (!id) continue;
+    if (m.result === "caught") caughtIds.add(id);
+    else if (m.result === "survived") survivedIds.set(id, m);
+  }
+
+  const persistent: MissedFaultSite[] = [];
+  const resolved: string[] = [];
+  const retired: string[] = [];
+  const handled = new Set<string>();
+
+  for (const prev of opts.prior) {
+    if (handled.has(prev.faultId)) continue;
+    handled.add(prev.faultId);
+    if (caughtIds.has(prev.faultId)) {
+      resolved.push(prev.faultId);
+      continue;
+    }
+    const stillPresent = opts.currentSites ? currentById.get(prev.faultId) : undefined;
+    if (opts.currentSites && !stillPresent && !survivedIds.has(prev.faultId)) {
+      retired.push(prev.faultId);
+      continue;
+    }
+    const survivedAgain = survivedIds.get(prev.faultId);
+    persistent.push({
+      faultId: prev.faultId,
+      file: stillPresent?.file ?? survivedAgain?.file ?? prev.file,
+      line: stillPresent?.line ?? survivedAgain?.line ?? prev.line,
+      operator: stillPresent?.operator ?? survivedAgain?.operator ?? prev.operator,
+      ...(prev.firstSeenAudit ? { firstSeenAudit: prev.firstSeenAudit } : {}),
+      persistedAudits: prev.persistedAudits + (survivedAgain ? 1 : 0),
+      status: "persisted",
+    });
+  }
+
+  for (const [id, m] of survivedIds) {
+    if (handled.has(id)) continue;
+    if (!m.file || !m.operator || m.line === undefined) continue;
+    handled.add(id);
+    persistent.push({
+      faultId: id,
+      file: m.file,
+      line: m.line,
+      operator: m.operator,
+      ...(opts.auditId ? { firstSeenAudit: opts.auditId } : {}),
+      persistedAudits: 1,
+      status: "new_miss",
+    });
+  }
+
+  persistent.sort((a, b) => b.persistedAudits - a.persistedAudits || a.file.localeCompare(b.file) || a.line - b.line || a.operator.localeCompare(b.operator));
+  return { persistent, resolved, retired };
+}
+
+function priorFaults(repo: string, componentId: string, cap: number): { carried: string[]; carriedBase: string[]; missed: string[] } {
   const p = paths(repo);
   const missedIn = (audit: Audit) => audit.mutants.filter((m) => m.component === componentId && m.file && m.operator && m.before && m.result === "survived");
-  const idOf = (m: Mutant) => m.faultId ?? faultId({ file: m.file!, before: m.before!, operator: m.operator! });
   const ids = readHistory(p).filter((h) => h.kind === "audit").map((h) => h.id);
   const audits = new Map<string, Audit>();
   for (const id of ids) {
@@ -1330,9 +1521,20 @@ function priorFaults(repo: string, componentId: string, cap: number): { carried:
   const last = audits.get(ids.at(-1) ?? "");
   const lastFaultEv = last ? [...(last.evidence ?? [])].reverse().find((e) => e.condition === "faults" && e.component === componentId) : undefined;
   const lastPersistent = (lastFaultEv?.estimate as CalibratedFaultEstimate | undefined)?.persistentMissed?.map((p) => p.faultId) ?? [];
-  const carried = last ? [...new Set([...missedIn(last).map(idOf), ...lastPersistent])].slice(0, cap) : [];
-  const missed = [...new Set([...audits.values()].flatMap((a) => missedIn(a).map(idOf)))].filter((id) => !carried.includes(id));
-  return { carried, missed };
+  const lastMissed = last ? missedIn(last) : [];
+  const lastMissedIds = mutantFaultIdMap(lastMissed);
+  const carried = last ? [...new Set([...lastMissed.map((m) => lastMissedIds.get(m)!), ...lastPersistent])].slice(0, cap) : [];
+  const carriedSet = new Set(carried);
+  const carriedBase = [...new Set([
+    ...carried,
+    ...lastMissed.filter((m) => carriedSet.has(lastMissedIds.get(m)!)).map((m) => faultId({ file: m.file!, before: m.before!, operator: m.operator! })),
+  ])];
+  const missed = [...new Set([...audits.values()].flatMap((a) => {
+    const ms = missedIn(a);
+    const map = mutantFaultIdMap(ms);
+    return ms.map((m) => map.get(m)!);
+  }))].filter((id) => !carriedSet.has(id));
+  return { carried, carriedBase, missed };
 }
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
@@ -1356,7 +1558,7 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   }
   const rule = estimateRule(rubric.mutation);
   const identity = rubric.mutation.identity;
-  const earlier = identity === "fault" ? priorFaults(repo, comp.id, rule ? carriedCap(rule) : rubric.mutation.perComponent) : { carried: [], missed: [] };
+  const earlier = identity === "fault" ? priorFaults(repo, comp.id, rule ? carriedCap(rule) : rubric.mutation.perComponent) : { carried: [], carriedBase: [], missed: [] };
   const prior = earlier.carried;
   const count = (rule ? rule.maxPlanted : rubric.mutation.perComponent) + (rule ? prior.length : 0);
   const seed = plantSeed(audit, { tree, createdAt: audit.createdAt });
@@ -1368,7 +1570,7 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
     const freshSalt = audit.seed.pinned ? sha256(`${seed}:fresh-salt`).slice(0, 32) : freshFaultSalt();
     const picked = chooseSitesWithFreshSlice(repo, tree, comp, seed, count, audit.repo.commit, {
       identity,
-      prior,
+      prior: earlier.carriedBase,
       exclude: earlier.missed,
       freshSalt,
       freshFraction,
@@ -1379,10 +1581,22 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   } else {
     sites = chooseSites(repo, tree, comp, seed, count, audit.repo.commit, {
       identity,
-      prior,
+      prior: earlier.carriedBase,
       exclude: earlier.missed,
       stratify,
     });
+  }
+  const siteIds = siteFaultIdMap(allSites(tree, [...new Set(sites.map((s) => s.file))], comp.language));
+  const siteIdOf = (s: Site) => siteIds.get(siteLineKey(s.file, s.line, s.operator)) ?? faultId(s);
+  if (earlier.missed.length > 0) {
+    const excludedSet = new Set(earlier.missed);
+    sites = sites.filter((s) => !excludedSet.has(siteIdOf(s)));
+  }
+  if (prior.length > 0) {
+    const priorOrder = new Map(prior.map((id, i) => [id, i]));
+    const carriedSites = sites.filter((s) => priorOrder.has(siteIdOf(s))).sort((a, b) => priorOrder.get(siteIdOf(a))! - priorOrder.get(siteIdOf(b))!);
+    const restSites = sites.filter((s) => !priorOrder.has(siteIdOf(s)));
+    sites = [...carriedSites, ...restSites];
   }
   if (sites.length === 0) {
     addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp.id, strength: ex.strength, where: ex.where, result: "not_run", summary: "no places to plant a fault were found in files the tests import" });
@@ -1445,7 +1659,7 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
       operator: site.operator,
       before: redact(site.before),
       after: redact(site.after),
-      faultId: faultId(site),
+      faultId: siteIdOf(site),
       ...(site.slice ? { slice: site.slice } : {}),
       ...(site.stratum ? { stratum: site.stratum } : {}),
     };
@@ -1818,13 +2032,13 @@ export function revealMutants(audit: Audit, tree: string, repo?: string): void {
     }
     if (rubric.mutation.persistMissedSites) {
       let priorPersistent: MissedFaultSite[] = [];
-          if (prevAudit) {
-            const prevFaultEv = [...(prevAudit.evidence ?? [])].reverse().find((e) => e.condition === "faults" && e.component === comp.id);
+      if (prevAudit) {
+        const prevFaultEv = [...(prevAudit.evidence ?? [])].reverse().find((e) => e.condition === "faults" && e.component === comp.id);
         const prevEst = prevFaultEv?.estimate as CalibratedFaultEstimate | undefined;
-        priorPersistent = prevEst?.persistentMissed ?? missedSitesFromMutants(prevAudit.mutants.filter((m) => m.component === comp.id), prevAudit.id);
+        priorPersistent = prevEst?.persistentMissed ?? missedSitesFromMutantsDisambiguated(prevAudit.mutants.filter((m) => m.component === comp.id), prevAudit.id);
       }
       const currentSites = exists(tree) && compSrc.length > 0 ? allSites(tree, compSrc, comp.language) : undefined;
-      const reconciled = reconcilePersistentMissedSites({
+      const reconciled = reconcilePersistentMissedSitesDisambiguated({
         prior: priorPersistent,
         currentMutants: compMutants,
         currentSites,

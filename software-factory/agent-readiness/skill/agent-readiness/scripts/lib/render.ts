@@ -1,6 +1,6 @@
 import type { Rubric } from "./rubric.ts";
 import type { Level, ReportJson } from "./types.ts";
-import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, notAssessedLine, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, unownedLine, waiverHint } from "./format.ts";
+import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, notAssessedLine, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, truncateSummary, unownedLine, waiverHint } from "./format.ts";
 
 export { scaleLine } from "./format.ts";
 
@@ -217,7 +217,11 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     if (r.progress.weakening) out.push(r.progress.weakening, "");
   }
   if (r.matrix.points.length) {
-    out.push(`Effort against impact (impact is the share of recent changes an action unblocks): ${r.matrix.points.map((p) => `${p.label} (${p.quadrant ? `${p.quadrant}: ` : ""}effort ${p.x <= 0.35 ? "small" : p.x <= 0.7 ? "medium" : "large"}, ${Math.round((p.impact ?? p.y) * 100)}%)`).join("; ")}.`, "");
+    out.push(`Effort against impact (impact is the share of recent changes an action unblocks): ${r.matrix.points.map((p) => {
+      const together = r.roadmap.items.find((i) => i.id === p.itemId)?.unlocks.includes(" together with ") ?? false;
+      const pctLabel = `${Math.round((p.impact ?? p.y) * 100)}%${together ? " shared" : ""}`;
+      return `${p.label} (${p.quadrant ? `${p.quadrant}: ` : ""}effort ${p.x <= 0.35 ? "small" : p.x <= 0.7 ? "medium" : "large"}, ${pctLabel})`;
+    }).join("; ")}.`, "");
   }
   for (const s of r.details.steps) {
     const a = r.actions.find((x) => x.itemId === s.itemId);
@@ -293,8 +297,8 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   out.push("### Evidence log", "", "<details><summary>All evidence</summary>", "", "| ID | Check | Component | What ran | Result |", "|---|---|---|---|---|");
   for (const { row: e, current } of evidenceLog(r)) {
     const where = `${e.where}${typeof e.durationMs === "number" ? `, ${fmtDuration(e.durationMs)}` : ""}`;
-    const ran = e.ran === e.summary ? `(${where})` : `${e.ran.replace(/\|/g, "\\|").slice(0, 120)} (${where})`;
-    const result = `${e.result}: ${e.summary.replace(/\|/g, "\\|").slice(0, 160)}`;
+    const ran = e.ran === e.summary ? `(${where})` : `${truncateSummary(e.ran, 120).replace(/\|/g, "\\|")} (${where})`;
+    const result = `${e.result}: ${truncateSummary(e.summary, 240).replace(/\|/g, "\\|")}`;
     out.push(`| \`${e.id}\` | \`${e.check}\` | ${e.component ?? "repo"} | ${ran} | ${current ? result : `superseded by \`${e.supersededBy}\`; was ${result}`} |`);
   }
   const reruns = r.details.evidence.filter((e) => e.repro && !e.supersededBy);

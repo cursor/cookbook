@@ -135,7 +135,7 @@ function action(item: RoadmapItem, rank: number, rubric: Rubric, roadmap: Roadma
     why: item.why,
     movesTheNeedle:
       item.kind === "fix"
-        ? `${item.impact > 0 ? `Takes ${item.unlocks}, covering ${pct(item.impact, 1)}% of recent changes` : item.unlocks.includes(" together with ") ? `Takes ${item.unlocks}` : `Changes no level on its own: ${item.unlocks}`}. ${item.expected.outcome}`
+        ? `${item.unlocks.includes(" together with ") ? `Takes ${item.unlocks}${item.impact > 0 ? `, covering ${pct(item.impact, 1)}% of recent changes` : ""}` : item.impact > 0 ? `Takes ${item.unlocks}, covering ${pct(item.impact, 1)}% of recent changes` : `Changes no level on its own: ${item.unlocks}`}. ${item.expected.outcome}`
         : `Unlocks ${item.unlocks}. ${item.expected.outcome}`,
     watch: watchLine(item, rubric, outcomes),
     research: researchFor(rubric, item),
@@ -875,7 +875,9 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
       if (!ev) return `${c.id}: not run`;
       const base = ev.summary.replace(/ \(.*$/, "").replace(/; missed.*$/, "");
       const reach = faultReachOf(ev);
-      const reachNote = reach && !/\bsource files?\b/i.test(base) ? ` (faults planted in ${reach.reached} of ${reach.total} source files)` : "";
+      const planted = reach ? (reach.planted ?? reach.reached) : 0;
+      const verifiedNote = reach && reach.planted !== undefined && reach.planted !== reach.reached ? `, ${reach.reached} verified reached` : "";
+      const reachNote = reach && !/\bsource files?\b/i.test(base) ? ` (faults planted in ${planted} of ${reach.total} source ${reach.total === 1 ? "file" : "files"}${verifiedNote})` : "";
       return `${c.id}: ${base}${reachNote}`;
     });
     const r = byComp(["faults"]);
@@ -1110,13 +1112,15 @@ export function buildReport(raw: ModelInput): ReportJson {
   // sits in the top half and is never filed under "Later" just because every share is small.
   const relative = rubric.matrixImpact === "relative";
   const clamp = (v: number) => Math.max(0, Math.min(1, v));
-  const maxImpact = Math.max(0, ...actions.map((a) => a.impact));
+  const soloImpactOf = (a: ReportAction) => (roadmap.items.find((i) => i.id === a.itemId)?.unlocks.includes(" together with ") ? 0 : a.impact);
+  const maxImpact = Math.max(0, ...actions.map(soloImpactOf));
   const points = actions.map((a, i) => {
     const x = Math.round(Math.min(0.95, rubric.effortX[a.effort] + i * (relative ? 0.02 : 0.04)) * 1000) / 1000;
     // With no action moving a level on its own, the actions only unblock together, so they share
     // the top half instead of all reading as no impact.
     const together = roadmap.items.find((i) => i.id === a.itemId)?.unlocks.includes(" together with ") ?? false;
-    const raw = relative ? Math.max(maxImpact > 0 ? a.impact / maxImpact : 0, together ? 0.75 : 0) : a.impact;
+    const solo = together ? 0 : a.impact;
+    const raw = relative ? Math.max(maxImpact > 0 ? solo / maxImpact : 0, together ? 0.75 : 0) : a.impact;
     const y = Math.round(clamp(raw) * 1000) / 1000;
     return { label: `${a.rank}. ${a.title}`, x, y, impact: clamp(a.impact), quadrant: quadrantOf(rubric, x, y), itemId: a.itemId };
   });
@@ -1640,21 +1644,32 @@ function missingList(assets: Asset[]): string[] {
 export function faultReachOf(ev: Evidence): FaultReach | null {
   const rec = ev as unknown as Record<string, unknown>;
   const est = ev.estimate as unknown as Record<string, unknown> | undefined;
-  const pickPair = (obj: unknown): FaultReach | null => {
+  const pickPair = (obj: unknown, readPlantedField: boolean): FaultReach | null => {
     if (!obj || typeof obj !== "object") return null;
     const o = obj as Record<string, unknown>;
     const reached = [o.reached, o.reachedFiles, o.filesReached, o.plantedFiles, o.sourceFilesReached].find((x) => typeof x === "number" && Number.isFinite(x)) as number | undefined;
+    const planted = (readPlantedField ? [o.planted, o.plantedFiles] : [o.plantedFiles]).find((x) => typeof x === "number" && Number.isFinite(x)) as number | undefined;
     const total = [o.total, o.totalFiles, o.sourceFiles, o.totalSourceFiles, o.candidateFiles].find((x) => typeof x === "number" && Number.isFinite(x)) as number | undefined;
-    if (typeof reached === "number" && typeof total === "number" && total > 0 && reached >= 0) return { reached: Math.floor(reached), total: Math.floor(total) };
+    if (typeof reached === "number" && typeof total === "number" && total > 0 && reached >= 0) {
+      return {
+        reached: Math.floor(reached),
+        ...(typeof planted === "number" && planted >= 0 ? { planted: Math.floor(planted) } : {}),
+        total: Math.floor(total),
+      };
+    }
     return null;
   };
-  const direct = pickPair(est?.reach) ?? pickPair(est?.sourceFileReach) ?? pickPair(est) ?? pickPair(rec.faultReach) ?? pickPair(rec.sourceFileReach);
+  const direct = pickPair(est?.reach, true) ?? pickPair(est?.sourceFileReach, true) ?? pickPair(est, false) ?? pickPair(rec.faultReach, true) ?? pickPair(rec.sourceFileReach, true);
   if (direct) return direct;
-  const m = ev.summary.match(/\bin (\d+) of (\d+) source files?\b/i);
+  const m = ev.summary.match(/\bfaults planted in (\d+) of (\d+) source files?(?: \((\d+) of \d+ verified reached\b)?/i) ?? ev.summary.match(/\bin (\d+) of (\d+) source files?\b/i);
   if (m) {
-    const reached = Number(m[1]);
+    const first = Number(m[1]);
     const total = Number(m[2]);
-    if (Number.isFinite(reached) && Number.isFinite(total) && total > 0 && reached >= 0) return { reached, total };
+    const verified = m[3] !== undefined ? Number(m[3]) : undefined;
+    if (Number.isFinite(first) && Number.isFinite(total) && total > 0 && first >= 0) {
+      if (verified !== undefined && Number.isFinite(verified) && verified >= 0) return { reached: verified, planted: first, total };
+      return { reached: first, total };
+    }
   }
   return null;
 }

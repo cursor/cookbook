@@ -180,15 +180,16 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
         out.push({ id: `${l3c}:${c.id}`, template: l3c, kind: "fix", component: c.id, fixes: [{ condition: l3c, component: c.id }], vars: { component: c.id, diagnosis: s[l3c].reason }, evidence: s[l3c].evidence });
       }
     }
+    const fallbackLocation = !c.path || c.path === "." ? (assessed.length > 1 ? `${c.id} (the repo root)` : "the repo root") : c.path;
     if (goalNeedsFaults && s.faults.state === "not_met") {
       const mine = audit.mutants.filter((m) => m.component === c.id && (m.result === "caught" || m.result === "survived"));
       const est = latestEvidence(audit, (e) => e.condition === "faults" && e.component === c.id)?.estimate as CalibratedFaultEstimate | undefined;
       const persistentFiles = (est?.persistentMissed ?? []).map((p) => p.file);
       const files = [...new Set([...audit.mutants.filter((m) => m.component === c.id && m.result === "survived").map((m) => m.file), ...persistentFiles])].filter((f): f is string => Boolean(f));
-      out.push({ id: `faults:${c.id}`, template: "faults", kind: "fix", component: c.id, fixes: [{ condition: "faults", component: c.id }], vars: { component: c.id, planted: mine.length, caught: mine.filter((m) => m.result === "caught").length, files: files.join(", ") || c.path }, evidence: s.faults.evidence });
+      out.push({ id: `faults:${c.id}`, template: "faults", kind: "fix", component: c.id, fixes: [{ condition: "faults", component: c.id }], vars: { component: c.id, planted: mine.length, caught: mine.filter((m) => m.result === "caught").length, files: files.join(", ") || fallbackLocation }, evidence: s.faults.evidence });
     }
     if (goalNeedsFaults && s.faults.state === "unknown" && s["clean.test"].state === "not_met") {
-      out.push({ id: `faults:${c.id}`, template: "faults", kind: "fix", component: c.id, fixes: [{ condition: "faults", component: c.id }], vars: { component: c.id, planted: 0, caught: 0, files: c.path }, evidence: [], title: `Check ${c.id}'s tests with planted faults` });
+      out.push({ id: `faults:${c.id}`, template: "faults", kind: "fix", component: c.id, fixes: [{ condition: "faults", component: c.id }], vars: { component: c.id, planted: 0, caught: 0, files: fallbackLocation }, evidence: [], title: `Check ${c.id}'s tests with planted faults` });
     }
   }
   if (anyRepo?.instructions.state === "not_met") {
@@ -563,7 +564,12 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
       const together = [item, ...[...coRequired].map((d) => byId.get(d)!)];
       let joint = maps;
       for (const t of together) joint = flipFor(t, open.filter((o) => !together.includes(o) || o === t), joint);
-      const jointText = unlocksText(levels, standardLevels(rubric, joint, audit, ctx.components), unproven, provingPlace(rubric));
+      const jointAfter = standardLevels(rubric, joint, audit, ctx.components);
+      const itemTargetsAll = item.fixes.some((f) => f.component === "*");
+      const itemComps = new Set(item.fixes.map((f) => f.component));
+      const jointRose = [...jointAfter.entries()].filter(([id, l]) => l > (levels.get(id) ?? 0) && ctx.active.has(id) && (itemTargetsAll || itemComps.has(id)));
+      item.impact = Math.min(1, Math.round(jointRose.reduce((s, [id]) => s + (shares.get(id) ?? 0), 0) * 1000) / 1000);
+      const jointText = unlocksText(levels, jointAfter, unproven, provingPlace(rubric));
       item.unlocks = `${jointText || "the next level"} together with ${[...coRequired].map((d) => byId.get(d)?.title ?? d).join(" and ")}`;
     } else item.unlocks = "no level change yet";
   }
@@ -575,10 +581,12 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
   }
   // A drive step follows the step that gives agents work in the same component.
   const rank = (i: RoadmapItem) => (i.kind === "fix" ? 0 : i.template === "owner" ? -1 : i.template === "drive" ? 2 : 1);
+  // Solo-unblocking actions rank ahead of co-blocking ones, which still sort by their shared impact.
+  const soloImpact = (i: RoadmapItem) => (i.unlocks.includes(" together with ") ? 0 : i.impact);
   for (const item of newOnes.sort((a, b) => {
     const la = rank(a);
     const lb = rank(b);
-    return la - lb || b.impact - a.impact || EFFORT_ORDER[a.effort] - EFFORT_ORDER[b.effort] || a.id.localeCompare(b.id);
+    return la - lb || soloImpact(b) - soloImpact(a) || b.impact - a.impact || EFFORT_ORDER[a.effort] - EFFORT_ORDER[b.effort] || a.id.localeCompare(b.id);
   })) {
     item.order = ++order;
   }
@@ -594,7 +602,7 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
   };
   const fixTier = (item: RoadmapItem) => (item.fixes.some((f) => l12Conds.has(f.condition)) ? 0 : item.fixes.some((f) => l3Conds.has(f.condition)) ? 1 : 2);
   const blocking = open.filter((item) => item.status !== "waiting" && item.fixes.some((f) => (f.component === "*" ? [...ctx.active] : [f.component]).some((cid) => ctx.active.has(cid) && neededFor(cid).includes(f.condition))));
-  blocking.sort((a, b) => fixTier(a) - fixTier(b) || b.impact - a.impact || EFFORT_ORDER[a.effort] - EFFORT_ORDER[b.effort] || a.order - b.order);
+  blocking.sort((a, b) => fixTier(a) - fixTier(b) || soloImpact(b) - soloImpact(a) || b.impact - a.impact || EFFORT_ORDER[a.effort] - EFFORT_ORDER[b.effort] || a.order - b.order);
   const top = blocking.slice(0, rubric.part1.maxGaps);
   for (const t of top) t.status = t.fixes.some((f) => unproven.has(f.component)) ? "start_now" : "next";
   const activeLevels = [...ctx.active].map((id) => ctx.computedLevels?.get(id) ?? provenLevels.get(id) ?? 0);
@@ -783,7 +791,8 @@ export function renderRoadmapRisk(roadmap: Roadmap, opts: { includeDone?: boolea
   const summary = `Roadmap risk: ${report.items.length} ${opts.includeDone ? "" : "open "}${report.items.length === 1 ? "item" : "items"} (${report.counts.critical} critical, ${report.counts.high} high, ${report.counts.medium} medium, ${report.counts.low} low)`;
   const lines = [summary, ...(report.owner ? [`Owner: ${report.owner}`] : []), ""];
   for (const item of report.items) {
-    const impact = item.impact > 0 ? `, impact ${Math.round(item.impact * 100)}%` : "";
+    const shared = item.unlocks.includes(" together with ") ? " (shared)" : "";
+    const impact = item.impact > 0 ? `, impact ${Math.round(item.impact * 100)}%${shared}` : "";
     lines.push(`[${riskTag(item.risk)}] Step ${item.order} (${item.status}, ${item.effort}${impact}): ${item.title}`);
     lines.push(`  Why: ${item.rationale}`);
     lines.push(`  Unlocks: ${item.unlocks}`);

@@ -8,7 +8,7 @@ import { compareAudits, weakeningFlags } from "./lib/diff.ts";
 import { changeCounts } from "./lib/discover/ownership.ts";
 import { DEFAULT_MAX_FILES, formatScanTelemetry, resolveMaxFiles, scanTreeFiles } from "./lib/discover/scan.ts";
 import { addEvidence, recordObservation } from "./lib/evidence.ts";
-import { levelResult } from "./lib/format.ts";
+import { levelResult, truncateSummary } from "./lib/format.ts";
 import { evaluateCiAtHeadGround, fetchBranchProtection, fetchCiAtHead, ghAvailable, ghJson, summarizeCiAtHead } from "./lib/gh.ts";
 import type { RawCheckRun, RawCommitStatus } from "./lib/gh.ts";
 import { HOOKS_FILE, guardInstalled, installGuard, probeGuard, uninstallGuard } from "./lib/guard.ts";
@@ -939,7 +939,7 @@ function cmdStatus(a: Args): void {
 function narrationText(ch: NarrationChoices): string {
   const lines = ["Narration choices (readiness narrate --lead <id> --cause <condition>=<evidence> --works <id,id> --ask <id>):"];
   lines.push(`  lead: ${ch.lead.join(", ") || "none"}`);
-  lines.push(ch.cause.length ? `  cause:\n${ch.cause.map((c) => `    ${c.condition}=${c.evidence} (${c.component}): ${c.summary.slice(0, 160)}`).join("\n")}` : "  cause: none");
+  lines.push(ch.cause.length ? `  cause:\n${ch.cause.map((c) => `    ${c.condition}=${c.evidence} (${c.component}): ${truncateSummary(c.summary, 240)}`).join("\n")}` : "  cause: none");
   lines.push(ch.works.length ? `  works:\n${ch.works.map((w) => `    ${w.evidence}: ${w.says}`).join("\n")}` : "  works: none");
   lines.push(ch.ask.length ? `  ask:\n${ch.ask.map((x) => `    ${x.id}: ${x.says}`).join("\n")}` : "  ask: none");
   return lines.join("\n");

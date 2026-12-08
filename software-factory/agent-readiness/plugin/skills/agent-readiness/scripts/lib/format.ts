@@ -316,9 +316,27 @@ export function notAssessedLine(r: ReportJson): string {
   return `Not assessed by this rubric version, which is different from unknown: ${list(items)}.`;
 }
 
+// Truncate text to at most `max` characters at a word boundary without splitting words or numbers,
+// appending "…" when clipped.
+export function truncateSummary(text: string, max: number): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  if (max <= 1) return "…";
+  const budget = max - 1;
+  const window = clean.slice(0, budget + 1);
+  const cut = window.lastIndexOf(" ");
+  const end = cut >= Math.floor(budget * 0.5) ? cut : budget;
+  return `${clean.slice(0, end).replace(/[\s,;:-]+$/, "")}…`;
+}
+
 // Summary of source-file fault reach across components, when recorded on report.json.
 export function faultReachLine(r: ReportJson): string | null {
   const reached = r.components.included.filter((c) => c.faultReach && c.faultReach.total > 0);
   if (!reached.length) return null;
-  return `Fault reach: ${reached.map((c) => `${c.id}: faults planted in ${c.faultReach!.reached} of ${c.faultReach!.total} source ${c.faultReach!.total === 1 ? "file" : "files"}`).join("; ")}.`;
+  return `Fault reach: ${reached.map((c) => {
+    const fr = c.faultReach!;
+    const planted = fr.planted ?? fr.reached;
+    const verified = fr.planted !== undefined && fr.planted !== fr.reached ? ` (${fr.reached} of ${fr.total} verified reached by caught faults)` : "";
+    return `${c.id}: faults planted in ${planted} of ${fr.total} source ${fr.total === 1 ? "file" : "files"}${verified}`;
+  }).join("; ")}.`;
 }
