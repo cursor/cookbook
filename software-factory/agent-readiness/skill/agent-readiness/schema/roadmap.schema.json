@@ -21,6 +21,31 @@
         }
       ]
     },
+    "sealedTeamTargets": {
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["level", "targets", "setBy", "setAt", "sealDigest"],
+          "properties": {
+            "level": { "const": 4 },
+            "targets": {
+              "type": "object",
+              "required": ["mergeRate", "firstPass", "maxChangesRequested", "minAgentPrs"],
+              "properties": {
+                "mergeRate": { "type": "number", "minimum": 0, "maximum": 1 },
+                "firstPass": { "type": "number", "minimum": 0, "maximum": 1 },
+                "maxChangesRequested": { "type": "number", "minimum": 0, "maximum": 1 },
+                "minAgentPrs": { "type": "integer", "minimum": 10 }
+              }
+            },
+            "setBy": { "type": "string", "minLength": 1 },
+            "setAt": { "type": "string", "minLength": 1 },
+            "sealDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        }
+      ]
+    },
     "items": {
       "type": "array",
       "items": {
@@ -31,6 +56,14 @@
           "kind": { "enum": ["fix", "decision", "rollout"] },
           "effort": { "enum": ["small", "medium", "large"] },
           "impact": { "type": "number", "minimum": 0, "maximum": 1 },
+          "risk": {
+            "type": "object",
+            "required": ["level", "rationale"],
+            "properties": {
+              "level": { "enum": ["critical", "high", "medium", "low"] },
+              "rationale": { "type": "string", "minLength": 1 }
+            }
+          },
           "expected": {
             "type": "object",
             "required": ["outcome", "watch"],

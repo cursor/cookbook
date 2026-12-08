@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "agent-readiness",
+  "version": "0.3.0",
+  "description": "Audit repositories for coding agent readiness with clean-container execution, planted faults, sealed rubric levels, and fast unsealed local checks.",
+  "author": {
+    "name": "Cursor"
+  },
+  "homepage": "https://github.com/cursor/cookbook/tree/main/software-factory/agent-readiness",
+  "repository": "https://github.com/cursor/cookbook",
+  "license": "MIT",
+  "keywords": [
+    "agent-readiness",
+    "audit",
+    "verification",
+    "testing",
+    "software-factory"
+  ],
+  "skills": "./skills/"
+}

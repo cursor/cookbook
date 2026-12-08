@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { scaleLine } from "../../../skill/agent-readiness/scripts/lib/render.ts";
@@ -175,11 +175,14 @@ export function parseJudge(text: string): JudgeResult {
 // rather than record a missing score as if the judge had given none.
 export async function judge(kind: JudgeKind, r: ReportJson | null, model: string, apiKey: string | undefined): Promise<JudgeResult> {
   if (!r || !apiKey) return { score: null, reasons: [apiKey ? "no report" : "no CURSOR_API_KEY, judge skipped"] };
+  const dir = mkdtempSync(join(tmpdir(), "judge-"));
   try {
-    return parseJudge(await askModel(PROMPTS[kind](r), model, apiKey, mkdtempSync(join(tmpdir(), "judge-"))));
+    return parseJudge(await askModel(PROMPTS[kind](r), model, apiKey, dir));
   } catch (e) {
     if (e instanceof ApiExhaustedError) throw e;
     return { score: null, reasons: [`judge call failed: ${(e as Error).message}`] };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 

@@ -9,7 +9,10 @@ import { chmodSync } from "node:fs";
 import { commandTimeout, discoverContract, imagePlan } from "../skill/agent-readiness/scripts/lib/contract.ts";
 import { IMAGE_DIGESTS } from "../skill/agent-readiness/scripts/lib/images.ts";
 import { inComponent, namedAfter, sameFolder, withInlineTests } from "../skill/agent-readiness/scripts/lib/languages/coverage.ts";
-import { ECOSYSTEMS, LANGUAGES, ecosystemOf, languageOf, notCheckedFor } from "../skill/agent-readiness/scripts/lib/languages/index.ts";
+import { ECOSYSTEMS, LANGUAGES, diffLockfileNames, ecosystemOf, isLanguageTestFile, languageOf, notCheckedFor } from "../skill/agent-readiness/scripts/lib/languages/index.ts";
+import { node } from "../skill/agent-readiness/scripts/lib/languages/node.ts";
+import { isNodeTestFile, isPythonTestFile } from "../skill/agent-readiness/scripts/lib/languages/test-paths.ts";
+import { componentTestFiles, isComponentTestFile } from "../skill/agent-readiness/scripts/lib/plan/test-files.ts";
 import type { CheckName } from "../skill/agent-readiness/scripts/lib/languages/index.ts";
 import type { ManifestScripts, MutationHooks, ReplayHooks } from "../skill/agent-readiness/scripts/lib/languages/language.ts";
 import { php } from "../skill/agent-readiness/scripts/lib/languages/php.ts";
@@ -209,11 +212,36 @@ describe("Level 1 per ecosystem: what counts as a reproducible install", () => {
     assert.equal(install("gradle", { "build.gradle.kts": 'dependencies { implementation("com.google.guava:guava:33.2.1-jre") }\n' }).frozen, true);
   });
 
-  test("NuGet: a packages.lock.json next to every project that references packages, restored in locked mode", () => {
-    const proj = '<Project><ItemGroup><PackageReference Include="Serilog" Version="4.0.0" /></ItemGroup></Project>';
-    assert.equal(install("nuget", { "src/Api/Api.csproj": proj, "src/Api/packages.lock.json": "{}" }).command, "dotnet restore --locked-mode");
-    assert.equal(install("nuget", { "src/Api/Api.csproj": proj, "src/Api/packages.lock.json": "{}", "tests/Api.Tests/Api.Tests.csproj": proj }).unpinned, "1 of 2 projects that reference packages have no packages.lock.json");
+  test("NuGet: packages.lock.json OR exact pinned PackageReference / Directory.Packages.props (D2 = A), rejecting floating *", () => {
+    const exact = '<Project><ItemGroup><PackageReference Include="Serilog" Version="4.0.0" /></ItemGroup></Project>';
+    const floating = '<Project><ItemGroup><PackageReference Include="Serilog" Version="4.*" /></ItemGroup></Project>';
+    assert.equal(install("nuget", { "src/Api/Api.csproj": exact, "src/Api/packages.lock.json": "{}" }).command, "dotnet restore --locked-mode");
+    assert.equal(install("nuget", { "src/Api/Api.csproj": exact, "src/Api/packages.lock.json": "{}", "tests/Api.Tests/Api.Tests.csproj": exact }).unpinned, null);
+    assert.match(install("nuget", { "src/Api/Api.csproj": exact, "src/Api/packages.lock.json": "{}", "tests/Api.Tests/Api.Tests.csproj": floating }).unpinned ?? "", /1 of 2 projects.*floating or unpinned/);
     assert.equal(install("nuget", { "Tool.csproj": "<Project></Project>" }).unpinned, null, "a project with no packages has nothing to lock");
+  });
+
+  test("Node uses one unified canonical test-file rule across mutation, weakening, and plan counting", () => {
+    assert.equal(node.checks.weakening.isTest, isNodeTestFile);
+    assert.equal(node.checks.countedTests, isNodeTestFile);
+    assert.equal(node.mutation!.isTest, isNodeTestFile);
+    for (const f of ["test.js", "test.ts", "tests.mts", "packages/a/test.mjs", "src/a.test.ts", "src/a.spec.jsx", "__tests__/App.tsx", "tests/b.cts"]) {
+      assert.equal(isNodeTestFile(f), true, f);
+      assert.equal(isComponentTestFile({ language: "ts" }, f), true, f);
+    }
+    for (const f of ["index.js", "src/testing-utils.ts", "contest.js", "node_modules/pkg/a.test.js", "src/a.test.d.ts", "tests/README.md"]) {
+      assert.equal(isNodeTestFile(f), false, f);
+    }
+    assert.equal(isPythonTestFile("tests/test_api.py"), true);
+    assert.equal(isPythonTestFile(".venv/lib/test_api.py"), false);
+    assert.equal(isLanguageTestFile("pkg/store_test.go", "go"), true);
+    assert.equal(isLanguageTestFile("src/foo_test.rs", "rust"), true);
+    assert.ok(diffLockfileNames().includes("Directory.Packages.props"));
+    assert.ok(diffLockfileNames().includes("go.work.sum"));
+    assert.ok(diffLockfileNames().includes("libs.versions.toml"));
+    assert.ok(diffLockfileNames().includes("pdm.lock"));
+    const comp = { id: "web", path: "web", language: "ts", manifest: null, scripts: {}, changes: 1, changeShare: 1, assessed: true } as never;
+    assert.deepEqual(componentTestFiles(["web/src/a.test.tsx", "web/src/a.ts", "web/node_modules/x/b.test.js"], { components: [comp], satellites: [] }, comp), ["web/src/a.test.tsx"]);
   });
 
   test("Composer: a committed composer.lock, unless only PHP and its extensions are required", () => {
@@ -318,30 +346,62 @@ const TOY_REPO = {
     "def tier(points):",
     "    if points >= 100:",
     "        return 2",
-    "    return 1",
+    "    if points >= 50:",
+    "        return 1",
+    "    return 0",
+    "",
+    "",
+    "def discount(total, vip):",
+    "    if vip and total >= 200:",
+    "        return total - 25",
+    "    if total >= 100:",
+    "        return total - 10",
+    "    return total",
     "",
     "",
     "def shipping(weight):",
     "    if weight > 20:",
     "        return 30",
+    "    if weight > 10:",
+    "        return 15",
     "    return weight + 1",
+    "",
+    "",
+    "def surcharge(zone):",
+    "    if zone >= 4:",
+    "        return 12",
+    "    if zone >= 2:",
+    "        return 6",
+    "    return 2",
     "",
   ].join("\n"),
   "tests/__init__.py": "",
   "tests/test_calc.py": [
     "import unittest",
-    "from calc import shipping, tier",
+    "from calc import discount, shipping, surcharge, tier",
     "",
     "",
     "class CalcTest(unittest.TestCase):",
     "    def test_tier(self):",
+    "        self.assertEqual(tier(49), 0)",
+    "        self.assertEqual(tier(50), 1)",
     "        self.assertEqual(tier(99), 1)",
     "        self.assertEqual(tier(100), 2)",
+    "        self.assertEqual(discount(99, False), 99)",
+    "        self.assertEqual(discount(100, False), 90)",
+    "        self.assertEqual(discount(199, True), 189)",
+    "        self.assertEqual(discount(200, True), 175)",
     "",
     "    def test_shipping(self):",
-    "        self.assertEqual(shipping(20), 21)",
-    "        self.assertEqual(shipping(21), 30)",
     "        self.assertEqual(shipping(2), 3)",
+    "        self.assertEqual(shipping(10), 11)",
+    "        self.assertEqual(shipping(11), 15)",
+    "        self.assertEqual(shipping(20), 15)",
+    "        self.assertEqual(shipping(21), 30)",
+    "        self.assertEqual(surcharge(1), 2)",
+    "        self.assertEqual(surcharge(2), 6)",
+    "        self.assertEqual(surcharge(3), 6)",
+    "        self.assertEqual(surcharge(4), 12)",
     "",
   ].join("\n"),
 };
@@ -407,7 +467,7 @@ describe("a language file's replay hooks", () => {
       const faults = byKind("faults");
       assert.equal(faults.image, TOY_IMAGE);
       assert.equal(faults.result, "pass", faults.summary);
-      assert.match(faults.summary, /^caught \d of \d planted faults/);
+      assert.match(faults.summary, /^caught \d+ of \d+ planted faults/);
       assert.equal(byKind("lockfile").result, "fail", "no ecosystem, so no frozen install: the lockfile condition says so");
     }));
 });
@@ -864,14 +924,14 @@ describe("the targeted-tests signal knows every scored toolchain's runner", () =
 describe("mcp-servers' instruction findings are explained on their merits", () => {
   const out = (name: string) => readFileSync(join(dirname(new URL(import.meta.url).pathname), "tool-outputs", `${name}.txt`), "utf8");
 
-  test("a ref the one-commit clean copy doesn't have is an environment limit, named", () => {
+  test("a ref the clean copy doesn't have is an environment limit, named", () => {
     for (const name of ["local-gate-missing-ref", "interface-diff-missing-ref", "verify-dco-missing-ref", "changeset-prompt"]) {
       const d = diagnose(out(name), false, "instruction");
       assert.equal(d.cause, "missing_ref", name);
-      assert.match(d.detail, /^the clean copy has no (origin\/v2\/main|v2\/main) ref; it is one commit with no remote$/, name);
+      assert.match(d.detail, /^the clean copy has no (origin\/v2\/main|v2\/main) ref; it has no configured git remote$/, name);
       assert.ok(environmentLimit(inContainer, install, d, []), "a contract command hitting it is blocked too");
     }
-    assert.equal(missingRef("fatal: ambiguous argument 'origin/main': unknown revision or path not in the working tree."), "the clean copy has no origin/main ref; it is one commit with no remote");
+    assert.equal(missingRef("fatal: ambiguous argument 'origin/main': unknown revision or path not in the working tree."), "the clean copy has no origin/main ref; it has no configured git remote");
   });
 
   test("a CLI a repo script can't find on PATH is a missing tool, named", () => {

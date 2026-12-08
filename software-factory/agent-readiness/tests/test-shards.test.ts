@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { sideOf } from "../support/tools/instrument-freeze.ts";
-import { shardProblems, summaryOf } from "../support/tools/test-shards.ts";
+import { DEFAULT_TEST_SHARDS, expectedShards, shardProblems, summaryOf } from "../support/tools/test-shards.ts";
 import type { Shard } from "../support/tools/test-shards.ts";
+import { FIXTURE_PARTS, fixturePartition, fixtureRuns } from "./fixtures-helpers.ts";
 
 const ciPath = join(import.meta.dirname, "..", "..", "..", ".github/workflows/agent-readiness.yml");
 const ci = existsSync(ciPath) ? readFileSync(ciPath, "utf8") : null;
@@ -64,5 +65,34 @@ describe("npm test shards", () => {
     assert.match(pkg.scripts.test, /\$\{SA_TEST_SHARD:\+--test-shard=\$SA_TEST_SHARD\}/);
     assert.match(pkg.scripts.test, /\$\{SA_TEST_COUNTS:\+--test-reporter=tap --test-reporter-destination=stdout --test-reporter=\.\/support\/tools\/shard-reporter\.ts --test-reporter-destination=\$SA_TEST_COUNTS\}/);
     assert.ok(pkg.scripts.test.endsWith(" tests/*.test.ts"));
+  });
+
+  test("five-shard layout splits tests/fixtures.test.ts across distinct shards and balances fixture runs", () => {
+    assert.equal(DEFAULT_TEST_SHARDS, 5);
+    const fiveFiles = ["tests/a.test.ts", "tests/b.test.ts", "tests/c.test.ts", "tests/d.test.ts", "tests/e.test.ts"];
+    const fiveShards = fiveFiles.map((f, i) => shard(`s${i + 1}`, { [f]: 1 }));
+    assert.deepEqual(shardProblems(fiveFiles, fiveShards, { expectedCount: DEFAULT_TEST_SHARDS }), []);
+    assert.deepEqual(shardProblems(fiveFiles.slice(0, 4), fiveShards.slice(0, 4), { expectedCount: DEFAULT_TEST_SHARDS }), ["expected 5 shards, got 4"]);
+
+    const testFiles = readdirSync(import.meta.dirname)
+      .filter((n) => n.endsWith(".test.ts"))
+      .map((n) => `tests/${n}`)
+      .sort();
+    const layout = expectedShards(testFiles, DEFAULT_TEST_SHARDS);
+    assert.equal(layout.length, DEFAULT_TEST_SHARDS);
+    for (const s of layout) assert.ok(s.length > 0, "every shard runs at least one test file");
+    assert.deepEqual(layout.flat().sort(), testFiles, "five shards cover every test file exactly once");
+    const fixturesShard = layout.findIndex((s) => s.includes("tests/fixtures.test.ts"));
+    const fixtures2Shard = layout.findIndex((s) => s.includes("tests/fixtures-2.test.ts"));
+    assert.ok(fixturesShard >= 0 && fixtures2Shard >= 0, "both split fixture files are in tests/");
+    assert.notEqual(fixturesShard, fixtures2Shard, "split fixture files land in different shards");
+
+    const stdRuns = fixtureRuns(false);
+    const p0 = fixturePartition(stdRuns, 0, FIXTURE_PARTS);
+    const p1 = fixturePartition(stdRuns, 1, FIXTURE_PARTS);
+    assert.equal(p0.length + p1.length, stdRuns.length);
+    assert.ok(Math.abs(p0.length - p1.length) <= 1, `fixture partitions stay balanced (${p0.length} vs ${p1.length})`);
+    const keys = (xs: typeof stdRuns) => xs.map((x) => `${x.name}:${x.run.name}`).sort();
+    assert.deepEqual(keys([...p0, ...p1]), keys(stdRuns), "partitions cover every standard fixture run once");
   });
 });

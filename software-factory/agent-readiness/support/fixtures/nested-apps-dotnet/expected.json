@@ -12,7 +12,8 @@
       },
       "top": [
         "faults:admin-web",
-        "clean.test:commerce-core"
+        "clean.test:commerce-core",
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:buyer-web",
       "noBlocker": false,

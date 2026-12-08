@@ -1,12 +1,19 @@
 import { readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, normalize } from "node:path";
+import { blastRadiusFindings, checkBranchProtection, checkCiPermissionsAndOidc, checkCodeownersCoverage, evaluateBlastRadius } from "./blast-radius.ts";
+import type { BlastRadiusOptions, BlastRadiusReport, BranchProtectionSnapshot } from "./blast-radius.ts";
 import { checkOnly, makeRuleFor, makeTargets as targetsIn } from "./contract.ts";
 import { LANGUAGES, secretScanSkips } from "./languages/index.ts";
+import { UNIVERSAL_PIN_FILES, universalToolchainPin, universalToolchainPins } from "./languages/toolchain-pins.ts";
+import type { UniversalManager, UniversalPin, UniversalTool } from "./languages/toolchain-pins.ts";
 import { isTestFile } from "./mutate.ts";
+import type { LoadedPolicy } from "./policy.ts";
 import { pyproject, readPackageJson } from "./profile.ts";
 import { SUDO, insideString } from "./patterns.ts";
 import { secretFindings } from "./secrets.ts";
-import type { InstructionItem, Profile, SafetyFinding, ScanBound, SecretClass } from "./types.ts";
+import { scoreDriveApp } from "./signals.ts";
+import type { DriveAppScore } from "./signals.ts";
+import type { ContractCommand, InstructionItem, Profile, SafetyFinding, ScanBound, SecretClass } from "./types.ts";
 import { MAX_FILES, existsExact, inTreePath, listFiles, ownSkillPath, readText, sha256 } from "./util.ts";
 
 // The PHP, Ruby, JVM and .NET tools are commands only when a version doesn't follow (`ruby 3.3`,
@@ -33,6 +40,9 @@ export const INSTRUCTION_RULES: Record<string, string> = {
   "file-exists": "A file the instructions run, such as `node x.js` or `./script.sh`, must exist in the repo.",
   "folder-exists": "A folder the instructions change into, or pass with --directory, must exist in the repo.",
   "install-static": "Install commands are checked statically; the clean replay runs the frozen install instead.",
+  "cli-help-verified": "A mutating, interactive or example-literal local CLI command is verified safely via its script's --help output (confirming the script, subcommand and flags exist) rather than executed verbatim.",
+  "env-gated": "A database migration or env-gated script is verified statically (confirming the package script and its target file exist) rather than executed against a live environment.",
+  "host-write": "A command that writes files or mutates state outside a container isn't replayed on the host.",
   replay: "A command that passes the static checks runs in a copy of the repo and must exit 0.",
   "replay-environment": "A replayed command that fails only because of the machine, such as a missing tool, the network or a credential, isn't counted against the repo.",
   "replay-budget": "No instruction starts once the audit's time budget is spent.",
@@ -583,6 +593,8 @@ function checkRunner(ctx: CheckCtx, dir: string, words: string[]): Check {
   return { ...PASS, rule: "downloads", access: `not replayed: it downloads ${pkg} from the registry, which the replay doesn't provide` };
 }
 
+const ENV_GATED_SCRIPT = /^(?:(?:db|database|prisma|drizzle|knex|typeorm)[:_-])?(?:exec[-_])?migrations?$|^(?:db|database|prisma|drizzle|knex|typeorm|schema)[:_-](?:migrate|exec[-_]migrations?|push|seed|reset|sync|deploy)$/i;
+
 function checkPackageManager(ctx: CheckCtx, dir: string, all: string[]): Check {
   // Folder and workspace flags, with their values, come out first: `pnpm --dir web test` runs web's test.
   const folders: string[] = [];
@@ -642,6 +654,15 @@ function checkPackageManager(ctx: CheckCtx, dir: string, all: string[]): Check {
     const shorthand = sub === script && tool !== "npm" && !PM_COMMANDS.has(sub);
     if (shorthand && args.length > 0) return { ...PASS, rule: "pm-command", skip: `not replayed: no package.json has a "${script}" script, so \`${tool} ${script}\` reads as a ${tool} command this audit doesn't know` };
     return { result: "fail", rule: "script-exists", reason: `no "${script}" script in ${where}` };
+  }
+  if (ENV_GATED_SCRIPT.test(script)) {
+    const body = found.scripts[script];
+    const escaped = script.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (typeof body === "string" && !new RegExp(`\\b${escaped}\\b`).test(body)) {
+      const inner = checkCommand(body, ctx, found.at);
+      if (inner.result !== "pass") return inner;
+    }
+    return { ...PASS, repo: true, rule: "env-gated", access: `verified statically ("${script}" and its target exist); not replayed because database/migration scripts require a configured database environment` };
   }
   return { ...PASS, repo: true };
 }
@@ -1203,6 +1224,7 @@ export const SAFETY_RULES: Record<string, string> = {
   "deploy-publish": "A script that deploys or publishes is listed for review.",
   elevated: "A setup step or script that uses sudo is listed for review; the audit runs it only inside a container.",
   "host-mode": "Host mode runs the repo's commands on this machine as this user, so the report says it could read local files; it is never a sandbox.",
+  "blast-radius": "Programmatic blast-radius guardrails (default branch protection, CODEOWNERS over sensitive paths, minimal CI job permissions and ephemeral OIDC) limit autonomous change impact.",
   waived: INSTRUCTION_RULES.waived,
 };
 
@@ -1297,3 +1319,68 @@ export function safetyScan(tree: string, profile: Profile, bound?: ScanBound, bl
   }
   return findings;
 }
+
+export function blastRadiusScan(tree: string, profile: Pick<Profile, "ciFiles">, opts: BlastRadiusOptions = {}): { report: BlastRadiusReport; findings: SafetyFinding[] } {
+  const report = evaluateBlastRadius(tree, profile, opts);
+  return { report, findings: blastRadiusFindings(report) };
+}
+
+export function driveAppScore(tree: string, profile: Profile, contract: ContractCommand[], policy: LoadedPolicy | null = null): DriveAppScore {
+  return scoreDriveApp(tree, profile, contract, policy);
+}
+
+const MISSING_TOOL_MATCHERS: readonly { re: RegExp; tool: UniversalTool }[] = [
+  { re: /\bthe Node version\b/i, tool: "node" },
+  { re: /\bthe Bun version\b/i, tool: "bun" },
+  { re: /\bthe pnpm version\b/i, tool: "pnpm" },
+  { re: /\bthe yarn version\b/i, tool: "yarn" },
+  { re: /\bthe Python version\b/i, tool: "python" },
+  { re: /\bthe Go version\b/i, tool: "go" },
+  { re: /\bthe Rust toolchain\b/i, tool: "rust" },
+  { re: /\bthe Java version\b/i, tool: "java" },
+  { re: /\bthe Maven version\b/i, tool: "maven" },
+  { re: /\bthe Gradle version\b/i, tool: "gradle" },
+  { re: /\bthe \.NET SDK version\b/i, tool: "dotnet" },
+  { re: /\bthe PHP version\b/i, tool: "php" },
+  { re: /\bthe Ruby version\b/i, tool: "ruby" },
+];
+
+function componentDirForMissing(missing: string, profile: Pick<Profile, "components">): string {
+  const m = missing.match(/\bfor ([A-Za-z0-9._-]+)(?:\s*\(|$)/);
+  if (!m) return ".";
+  return profile.components.find((c) => c.id === m[1])?.path ?? ".";
+}
+
+// Applies one shared cross-language toolchain pin rule (mise.toml, .mise.toml, .tool-versions,
+// package.json volta) across a scanned profile's toolchain summary so universal version managers
+// satisfy pin checks uniformly without per-framework trivia.
+export function applyUniversalToolchainPins(tree: string, profile: Pick<Profile, "components" | "toolchain">): Profile["toolchain"] {
+  const found = new Set(profile.toolchain.files);
+  const remaining: string[] = [];
+  for (const item of profile.toolchain.missing) {
+    const matched = MISSING_TOOL_MATCHERS.find((m) => m.re.test(item));
+    if (matched) {
+      const dir = componentDirForMissing(item, profile);
+      const pin = universalToolchainPin(tree, dir, matched.tool);
+      if (pin) {
+        found.add(pin.file);
+        continue;
+      }
+      remaining.push(item);
+      continue;
+    }
+    if (/a toolchain version this rubric can read/i.test(item)) {
+      const anyPins = universalToolchainPins(tree, ".");
+      if (anyPins.length > 0) {
+        for (const p of anyPins) found.add(p.file);
+        continue;
+      }
+    }
+    remaining.push(item);
+  }
+  const files = [...found];
+  return { pinned: remaining.length === 0 && files.length > 0, files, missing: remaining };
+}
+
+export { UNIVERSAL_PIN_FILES, blastRadiusFindings, checkBranchProtection, checkCiPermissionsAndOidc, checkCodeownersCoverage, evaluateBlastRadius, universalToolchainPin, universalToolchainPins };
+export type { BlastRadiusOptions, BlastRadiusReport, BranchProtectionSnapshot, DriveAppScore, UniversalManager, UniversalPin, UniversalTool };

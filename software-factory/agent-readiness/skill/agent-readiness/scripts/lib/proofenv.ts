@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
-import { fail, nowIso } from "./util.ts";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { fail, nowIso, shellQuote } from "./util.ts";
 import type { Executor } from "./replay.ts";
 import type { Rubric } from "./rubric.ts";
 
@@ -182,14 +183,201 @@ export function provesIn(rubric: Rubric, kind: ProofKind): boolean {
 }
 
 // What the audit sets itself rather than inheriting: a git identity, so tests that commit work,
-// and the time zone. The locale stays as it was (the image's default in a container, this
-// machine's on the host): the diagnosis reads tool output in the plain quotes the C locale prints.
+// and the time zone. Containers additionally normalize LANG/LC_ALL in container.ts; on the host
+// the locale stays as the machine set it so macOS and non-C.UTF-8 hosts keep working.
 // The identity is a git config file at system scope, git's lowest, so an identity a test sets in its
 // own repo or home config wins, as on CI. GIT_AUTHOR_* variables would override it there.
 export const GIT_IDENTITY = { name: "Agent Readiness", email: "readiness@audit.invalid" };
 export const GIT_IDENTITY_CONFIG = `[user]\n\tname = ${GIT_IDENTITY.name}\n\temail = ${GIT_IDENTITY.email}\n`;
 export function normalizedEnv(gitConfig: string): Record<string, string> {
-  return { GIT_CONFIG_SYSTEM: gitConfig, TZ: "UTC" };
+  const base: Record<string, string> = { GIT_CONFIG_SYSTEM: gitConfig, TZ: "UTC" };
+  // In host/VM mode (not a container's fixed GIT_CONFIG path), forward validated registry-file
+  // config env vars (NPM_CONFIG_USERCONFIG, PIP_CONFIG_FILE, UV_CONFIG_FILE) directly.
+  if (gitConfig !== "/tmp/readiness-gitconfig" && process.env[REGISTRY_FILES_ENV]) {
+    for (const mount of registryFileMounts(process.env)) {
+      if (mount.hostEnv) Object.assign(base, mount.hostEnv);
+    }
+  }
+  return base;
+}
+
+// Private dependency registry configuration files passed via `--registry-file <path>`, mounted
+// read-only inside audit containers (never copied into the repo and never logged by content).
+export const REGISTRY_FILES_ENV = "SA_READINESS_REGISTRY_FILES";
+export const REGISTRY_MOUNT_DIR = "/tmp/readiness-registry";
+const DEFAULT_CONTAINER_HOME = "/tmp/home";
+
+export type RegistryFileKind =
+  | "npmrc"
+  | "yarnrc"
+  | "pip_conf"
+  | "uv_toml"
+  | "netrc"
+  | "maven_settings"
+  | "gradle_properties"
+  | "nuget_config"
+  | "cargo_config"
+  | "composer_auth"
+  | "gemrc"
+  | "custom";
+
+export interface RegistryFileMount {
+  hostPath: string;
+  containerPath: string;
+  kind: RegistryFileKind;
+  env?: Record<string, string>;
+  hostEnv?: Record<string, string>;
+}
+
+const FORBIDDEN_REGISTRY_FILE = [
+  { re: /(?:^|\/)(?:docker|podman|containerd)\.sock$/i, why: "mounting container runtime sockets is forbidden" },
+  { re: /\/var\/run\/docker\.sock/i, why: "mounting /var/run/docker.sock is forbidden" },
+  { re: /(?:^|\/)\.ssh(?:\/|$)/i, why: "SSH directory files cannot be mounted via --registry-file" },
+  { re: /(?:^|\/)id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?$/i, why: "SSH keys cannot be mounted via --registry-file" },
+  { re: /^\/etc\/g?shadow$/i, why: "system credential databases cannot be mounted via --registry-file" },
+  { re: /(?:^|\/)\.agent-readiness(?:\/|$)/i, why: "audit records under .agent-readiness/ cannot be mounted via --registry-file" },
+] as const;
+
+function classifyRegistryFile(fullPath: string): RegistryFileKind {
+  const name = basename(fullPath);
+  const lower = name.toLowerCase();
+  const parent = basename(dirname(fullPath)).toLowerCase();
+  if (lower === ".npmrc" || lower === "npmrc") return "npmrc";
+  if (lower === ".yarnrc.yml" || lower === ".yarnrc") return "yarnrc";
+  if (lower === "pip.conf" || lower === "pip.ini") return "pip_conf";
+  if (lower === "uv.toml") return "uv_toml";
+  if (lower === ".netrc" || lower === "netrc") return "netrc";
+  if (lower === "settings.xml") return "maven_settings";
+  if (lower === "gradle.properties") return "gradle_properties";
+  if (lower === "nuget.config") return "nuget_config";
+  if (lower === "credentials.toml" || lower === "cargo-config.toml" || ((lower === "config.toml" || lower === "credentials") && parent === ".cargo")) return "cargo_config";
+  if (lower === "auth.json") return "composer_auth";
+  if (lower === ".gemrc" || lower === "gemrc") return "gemrc";
+  return "custom";
+}
+
+function mountSpecFor(kind: RegistryFileKind, hostPath: string, homeDir: string): Pick<RegistryFileMount, "containerPath" | "env" | "hostEnv"> {
+  const name = basename(hostPath);
+  switch (kind) {
+    case "npmrc": {
+      const containerPath = `${homeDir}/.npmrc`;
+      return {
+        containerPath,
+        env: { NPM_CONFIG_USERCONFIG: containerPath, npm_config_userconfig: containerPath },
+        hostEnv: { NPM_CONFIG_USERCONFIG: hostPath, npm_config_userconfig: hostPath },
+      };
+    }
+    case "yarnrc":
+      return { containerPath: `${homeDir}/${name.toLowerCase() === ".yarnrc" ? ".yarnrc" : ".yarnrc.yml"}` };
+    case "pip_conf": {
+      const containerPath = `${homeDir}/.config/pip/pip.conf`;
+      return {
+        containerPath,
+        env: { PIP_CONFIG_FILE: containerPath },
+        hostEnv: { PIP_CONFIG_FILE: hostPath },
+      };
+    }
+    case "uv_toml": {
+      const containerPath = `${homeDir}/.config/uv/uv.toml`;
+      return {
+        containerPath,
+        env: { UV_CONFIG_FILE: containerPath },
+        hostEnv: { UV_CONFIG_FILE: hostPath },
+      };
+    }
+    case "netrc":
+      return { containerPath: `${homeDir}/.netrc` };
+    case "maven_settings":
+      return { containerPath: `${homeDir}/.m2/settings.xml` };
+    case "gradle_properties":
+      return { containerPath: `${homeDir}/.gradle/gradle.properties` };
+    case "nuget_config":
+      return { containerPath: `${homeDir}/.nuget/NuGet/NuGet.Config` };
+    case "cargo_config": {
+      const targetName = name.toLowerCase() === "cargo-config.toml" ? "config.toml" : name;
+      return { containerPath: `${homeDir}/.cargo/${targetName}` };
+    }
+    case "composer_auth":
+      return { containerPath: `${homeDir}/.composer/auth.json` };
+    case "gemrc":
+      return { containerPath: `${homeDir}/.gemrc` };
+    case "custom": {
+      const safeName = name.replace(/[^A-Za-z0-9._-]/g, "_") || "registry.conf";
+      return { containerPath: `${REGISTRY_MOUNT_DIR}/${safeName}` };
+    }
+    default: {
+      const _exhaustive: never = kind;
+      throw new Error(`Unhandled registry file kind: ${String(_exhaustive)}`);
+    }
+  }
+}
+
+function assertSafeRegistryPath(p: string): void {
+  const norm = p.replace(/\\/g, "/");
+  for (const rule of FORBIDDEN_REGISTRY_FILE) {
+    if (rule.re.test(norm)) fail(`--registry-file refused (${p}): ${rule.why}.`);
+  }
+}
+
+export function parseRegistryFileSpec(raw: string | readonly string[] | undefined): string[] {
+  if (!raw) return [];
+  const items: readonly string[] = typeof raw === "string" ? (raw.includes("\n") ? raw.split("\n") : raw.split(",")) : raw;
+  return items.map((s) => s.trim()).filter(Boolean);
+}
+
+export function formatRegistryFilesEnv(files: readonly string[]): string {
+  return files.join("\n");
+}
+
+export interface ResolveRegistryFileOptions {
+  homeDir?: string;
+  cwd?: string;
+  env?: Record<string, string | undefined>;
+}
+
+export function resolveRegistryFile(inputPath: string, opts: ResolveRegistryFileOptions = {}): RegistryFileMount {
+  const trimmed = inputPath.trim();
+  if (!trimmed) fail("--registry-file takes a file path.");
+  const hostHome = (opts.env ?? process.env).HOME ?? "";
+  const expanded = trimmed.startsWith("~/") && hostHome ? join(hostHome, trimmed.slice(2)) : trimmed;
+  const candidate = resolve(opts.cwd ?? process.cwd(), expanded);
+  assertSafeRegistryPath(candidate);
+  if (!existsSync(candidate)) fail(`--registry-file path does not exist: ${trimmed}`);
+  const real = realpathSync(candidate);
+  assertSafeRegistryPath(real);
+  let st;
+  try {
+    st = statSync(real);
+  } catch {
+    fail(`--registry-file path cannot be read: ${trimmed}`);
+  }
+  if (!st.isFile()) fail(`--registry-file must be a regular file, not a directory or special file: ${trimmed}`);
+  const kind = classifyRegistryFile(real);
+  const spec = mountSpecFor(kind, real, opts.homeDir ?? DEFAULT_CONTAINER_HOME);
+  return { hostPath: real, kind, ...spec };
+}
+
+export function registryFileMounts(
+  env: Record<string, string | undefined> = process.env,
+  opts: ResolveRegistryFileOptions = {},
+): RegistryFileMount[] {
+  const raw = env[REGISTRY_FILES_ENV];
+  if (!raw?.trim()) return [];
+  const entries = parseRegistryFileSpec(raw);
+  const mounts: RegistryFileMount[] = [];
+  const byTarget = new Map<string, string>();
+  for (const entry of entries) {
+    const mount = resolveRegistryFile(entry, { ...opts, env });
+    const prev = byTarget.get(mount.containerPath);
+    if (prev && prev !== mount.hostPath) {
+      fail(`--registry-file mounts ${prev} and ${mount.hostPath} to the same container path (${mount.containerPath}); pass only one file for that registry.`);
+    }
+    if (!prev) {
+      byTarget.set(mount.containerPath, mount.hostPath);
+      mounts.push(mount);
+    }
+  }
+  return mounts;
 }
 
 const MARK = "readiness-canary";
@@ -250,4 +438,225 @@ export function canCutNetwork(platform: string = process.platform): boolean {
   const probe = `python3 -c ${quote("import socket;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();socket.create_connection(s.getsockname())")} && ! python3 -c ${quote("import socket;socket.create_connection(('1.1.1.1',53),2)")} 2>/dev/null`;
   const r = spawnSync("bash", ["-c", offlineCommand(probe)], { encoding: "utf8", timeout: 20000 });
   return r.status === 0;
+}
+
+// Cloud instance metadata endpoints (AWS/GCP/Azure/DigitalOcean IPv4 link-local and AWS IPv6 IMDS).
+// Online setup phases (install, build, start) must not expose these endpoints to untrusted repo code.
+export const METADATA_IPS = ["169.254.169.254", "fd00:ec2::254"] as const;
+export const METADATA_HOSTS = ["metadata.google.internal", "metadata.goog", "metadata"] as const;
+
+export interface MetadataEgressCheck {
+  ok: boolean;
+  blockedIps: string[];
+  reachableIps: string[];
+  blocked_by: string | null;
+  detail: string;
+}
+
+const METADATA_IPV6_RE = /^fd00:(?:0*ec2):(?:0+:){0,5}(?:0*)254$/i;
+
+// Recognizes cloud metadata IPs and hostnames in bare, bracketed, host:port, or URL forms.
+export function isMetadataAddress(target: string): boolean {
+  let raw = target.trim().toLowerCase();
+  if (!raw) return false;
+  if (/^[a-z][a-z0-9+.-]*:\/\//.test(raw)) {
+    try {
+      raw = new URL(raw).hostname.toLowerCase();
+    } catch {
+      return false;
+    }
+  }
+  if (raw.startsWith("[")) {
+    const close = raw.indexOf("]");
+    raw = close >= 0 ? raw.slice(1, close) : raw.slice(1);
+  } else if (raw.includes(":") && !raw.includes("::")) {
+    // Strip IPv4/hostname :port, keeping full IPv6 literals intact.
+    const parts = raw.split(":");
+    if (parts.length === 2 && /^\d+$/.test(parts[1])) raw = parts[0];
+  }
+  raw = raw.replace(/\.$/, "");
+  if (raw === "169.254.169.254" || raw === "::ffff:169.254.169.254" || raw === "fd00:ec2::254") return true;
+  if (METADATA_IPV6_RE.test(raw)) return true;
+  if ((METADATA_HOSTS as readonly string[]).includes(raw)) return true;
+  // CIDR or subnet containing 169.254.169.254 (e.g. 169.254.0.0/16 or 169.254.169.254/32).
+  if (/^169\.254\.(?:169\.254(?:\/32)?|0\.0\/16)$/.test(raw)) return true;
+  return false;
+}
+
+// Removes cloud metadata IPs/hosts from a comma-separated NO_PROXY value so an explicit proxy
+// cannot be bypassed for metadata endpoints.
+export function stripMetadataFromNoProxy(noProxy: string): string {
+  return noProxy
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0 && !isMetadataAddress(entry))
+    .join(",");
+}
+
+const METADATA_MARK = "readiness-metadata";
+
+// Best-effort in-namespace route/firewall blackhole for cloud metadata IPs when the environment
+// permits network route/rule edits; harmless no-op when unprivileged.
+export function metadataBlockScript(): string {
+  return [
+    "if command -v ip >/dev/null 2>&1; then",
+    "  ip route replace blackhole 169.254.169.254/32 2>/dev/null || true",
+    "  ip -6 route replace blackhole fd00:ec2::254/128 2>/dev/null || true",
+    "fi",
+    "if command -v iptables >/dev/null 2>&1; then",
+    "  iptables -C OUTPUT -d 169.254.169.254/32 -j REJECT 2>/dev/null || iptables -I OUTPUT 1 -d 169.254.169.254/32 -j REJECT 2>/dev/null || true",
+    "fi",
+    "if command -v ip6tables >/dev/null 2>&1; then",
+    "  ip6tables -C OUTPUT -d fd00:ec2::254/128 -j REJECT 2>/dev/null || ip6tables -I OUTPUT 1 -d fd00:ec2::254/128 -j REJECT 2>/dev/null || true",
+    "fi",
+    "true",
+  ].join("\n");
+}
+
+// Fast TCP connect probe against cloud metadata IPs (169.254.169.254 and fd00:ec2::254) using
+// python3, node, or bash /dev/tcp fallback so it works in any Linux container image.
+export function metadataProbeScript(timeoutMs = 500): string {
+  const sec = Math.max(0.2, Math.min(5, timeoutMs / 1000));
+  const py = [
+    "import concurrent.futures, socket",
+    `TARGETS = [('169.254.169.254', socket.AF_INET), ('fd00:ec2::254', socket.AF_INET6)]`,
+    "def probe(item):",
+    "  ip, fam = item",
+    "  s = None",
+    "  try:",
+    "    s = socket.socket(fam, socket.SOCK_STREAM)",
+    `    s.settimeout(${sec})`,
+    "    s.connect((ip, 80))",
+    `    return f'${METADATA_MARK} {ip} reachable'`,
+    "  except Exception:",
+    `    return f'${METADATA_MARK} {ip} blocked'`,
+    "  finally:",
+    "    if s: s.close()",
+    "with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:",
+    "  for line in pool.map(probe, TARGETS): print(line)",
+  ].join("\n");
+  const js = [
+    "const net = require('node:net');",
+    `const ms = ${Math.max(200, Math.round(timeoutMs))};`,
+    "const probe = (host, family) => new Promise((resolve) => {",
+    "  let done = false;",
+    "  const finish = (state) => { if (done) return; done = true; try { sock.destroy(); } catch {} console.log('" + METADATA_MARK + " ' + host + ' ' + state); resolve(); };",
+    "  const sock = net.createConnection({ host, port: 80, family });",
+    "  sock.setTimeout(ms, () => finish('blocked'));",
+    "  sock.once('connect', () => finish('reachable'));",
+    "  sock.once('error', () => finish('blocked'));",
+    "});",
+    "Promise.all([probe('169.254.169.254', 4), probe('fd00:ec2::254', 6)]);",
+  ].join(" ");
+  const bashFallback = [
+    `if timeout 1 bash -c 'exec 3<>/dev/tcp/169.254.169.254/80' 2>/dev/null; then echo "${METADATA_MARK} 169.254.169.254 reachable"; else echo "${METADATA_MARK} 169.254.169.254 blocked"; fi`,
+    `if timeout 1 bash -c 'exec 3<>/dev/tcp/fd00:ec2::254/80' 2>/dev/null; then echo "${METADATA_MARK} fd00:ec2::254 reachable"; else echo "${METADATA_MARK} fd00:ec2::254 blocked"; fi`,
+  ].join("; ");
+  return `if command -v python3 >/dev/null 2>&1; then python3 -c ${shellQuote(py)}; elif command -v node >/dev/null 2>&1; then node -e ${shellQuote(js)}; else ${bashFallback}; fi`;
+}
+
+export function parseMetadataProbe(output: string): MetadataEgressCheck {
+  const states = new Map<string, "blocked" | "reachable">();
+  for (const m of output.matchAll(new RegExp(`^${METADATA_MARK} (\\S+) (blocked|reachable)$`, "gm"))) {
+    states.set(m[1], m[2] as "blocked" | "reachable");
+  }
+  const reachableIps = METADATA_IPS.filter((ip) => states.get(ip) === "reachable");
+  const blockedIps = METADATA_IPS.filter((ip) => states.get(ip) === "blocked");
+  if (reachableIps.length > 0) {
+    const list = reachableIps.join(", ");
+    return {
+      ok: false,
+      blockedIps,
+      reachableIps,
+      blocked_by: `cloud metadata IP reachable during online phase (${list})`,
+      detail: `cloud metadata endpoint (${list}) is reachable from the online setup environment; block egress to 169.254.169.254 and fd00:ec2::254 before running untrusted repo setup`,
+    };
+  }
+  if (blockedIps.length === METADATA_IPS.length) {
+    return {
+      ok: true,
+      blockedIps,
+      reachableIps: [],
+      blocked_by: null,
+      detail: `cloud metadata IPs blocked (${blockedIps.join(", ")})`,
+    };
+  }
+  return {
+    ok: false,
+    blockedIps,
+    reachableIps,
+    blocked_by: "cloud metadata egress probe did not answer",
+    detail: "the audit could not verify that cloud metadata IPs (169.254.169.254, fd00:ec2::254) are blocked during online setup",
+  };
+}
+
+export async function runMetadataEgressCheck(ex: Executor, timeoutMs = 500): Promise<MetadataEgressCheck> {
+  if (ex.unavailable) return { ok: true, blockedIps: [], reachableIps: [], blocked_by: null, detail: "skipped (executor unavailable)" };
+  const out = await ex.exec(`${metadataBlockScript()}\n${metadataProbeScript(timeoutMs)}`, ".", 15);
+  return parseMetadataProbe(out.output);
+}
+
+export function checkHostMetadataEgress(timeoutMs = 500): MetadataEgressCheck {
+  const r = spawnSync("bash", ["-c", metadataProbeScript(timeoutMs)], { encoding: "utf8", timeout: 15000 });
+  return parseMetadataProbe((r.stdout ?? "") + (r.stderr ?? ""));
+}
+
+// Snapshots a throwaway home's post-install cache state before an online retry on a Docker-less VM,
+// so offline confirmation can restore the clean post-install state instead of reusing online-warmed caches.
+export function snapshotHomeCaches(homeDir: string, snapshotDir: string): boolean {
+  if (!existsSync(homeDir)) return false;
+  try {
+    rmSync(snapshotDir, { recursive: true, force: true });
+    mkdirSync(snapshotDir, { recursive: true });
+    cpSync(homeDir, snapshotDir, { recursive: true, verbatimSymlinks: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function restoreHomeCaches(homeDir: string, snapshotDir: string): boolean {
+  if (!existsSync(snapshotDir)) return false;
+  try {
+    for (const entry of readdirSync(homeDir)) rmSync(join(homeDir, entry), { recursive: true, force: true });
+    cpSync(snapshotDir, homeDir, { recursive: true, verbatimSymlinks: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Removes files written inside a home/cache directory after `sinceMs` (fallback when no snapshot exists).
+export function wipeOnlineCaches(homeDir: string, sinceMs: number): number {
+  if (!existsSync(homeDir)) return 0;
+  let removed = 0;
+  const walk = (dir: string) => {
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of entries) {
+      const full = join(dir, name);
+      let st;
+      try {
+        st = statSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) {
+        walk(full);
+      } else if (st.mtimeMs > sinceMs) {
+        try {
+          rmSync(full, { force: true });
+          removed++;
+        } catch {
+          // Best-effort cleanup of online-created cache entries.
+        }
+      }
+    }
+  };
+  walk(homeDir);
+  return removed;
 }

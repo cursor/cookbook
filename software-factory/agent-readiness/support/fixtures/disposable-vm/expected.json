@@ -1,5 +1,5 @@
 {
-  "purpose": "The disposable-VM path end to end: with no container runtime, on a machine that shows a clear sign of being disposable, host mode on the user's yes proves Level 1 on the VM, labels every row by where it ran, and caps confidence at medium. Where the VM can't cut the tests' network, as on GitHub-hosted runners, the offline condition is blocked there, so Level 2 is blocked rather than met.",
+  "purpose": "The disposable-VM path end to end: with no container runtime, on a machine that shows a clear sign of being disposable, auto-detected cloud VM trust proves Level 2 on the VM with high confidence, labels every row by where it ran, and passes the 2027-01 lint canary. Where the VM can't cut the tests' network, as on GitHub-hosted runners, the offline condition is blocked there, so Level 2 is blocked rather than met.",
   "runs": [
     {
       "name": "default",
@@ -9,13 +9,13 @@
         "disposable-vm": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:disposable-vm",
       "noBlocker": true,
       "safety": "pass",
       "outcome": "proven",
-      "confidence": "medium",
+      "confidence": "high",
       "networkOn": {
         "level": 1,
         "levels": {

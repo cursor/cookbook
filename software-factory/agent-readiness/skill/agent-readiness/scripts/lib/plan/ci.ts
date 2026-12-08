@@ -20,6 +20,18 @@ export interface CiCommand {
   job?: string;
 }
 
+// CI configuration files recognized by the scan, including GitHub Actions, GitLab CI,
+// CircleCI, Buildkite, and Origin CI (`origin.ci.ts`).
+export function isCiFile(file: string): boolean {
+  return (
+    /^\.github\/workflows\/.+\.ya?ml$/.test(file) ||
+    file === ".gitlab-ci.yml" ||
+    file === ".circleci/config.yml" ||
+    file.startsWith(".buildkite/") ||
+    /(^|\/)origin\.ci\.ts$/.test(file)
+  );
+}
+
 // Every command the workflows' run steps run, split at `&&` and `;`, with `cd dir` applied.
 export function ciCommands(tree: string, ciFiles: string[]): CiCommand[] {
   const files = [...ciFiles].filter((f) => f.startsWith(".github/workflows/")).sort();

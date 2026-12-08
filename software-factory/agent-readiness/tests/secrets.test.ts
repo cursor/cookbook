@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
-import { removalAdvice, scanText, secretFindings } from "../skill/agent-readiness/scripts/lib/secrets.ts";
+import { removalAdvice, scanText, secretFindings, secretValueDigest, secretValuesAt } from "../skill/agent-readiness/scripts/lib/secrets.ts";
 import { notShipped, safetyScan } from "../skill/agent-readiness/scripts/lib/static.ts";
 import type { SecretClass } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { FIXTURES, commitAll, materialize, readiness } from "../support/tools/fixture.ts";
@@ -75,6 +75,54 @@ describe("secret classes on the labelled corpus", () => {
     const value = ["b3f1c9a7d2e84f6a", "9c0d1e2f3a4b5c6d"].join("");
     assert.equal(loadRubric("2026-11-beta").safety, undefined);
     assert.equal(secretFindings("src/movies.py", `API_KEY = '${value}'`, null, undefined)[0].blocking, true);
+  });
+
+  test("cleo false positive: lexer/syntax token constants and style descriptors never hold Level 2", () => {
+    const REVIEW = rubric.safety!.reviewSecretClasses!;
+    const cleoTheme = [
+      "class Highlighter:",
+      "    DEFAULT_THEME = {",
+      '        TOKEN_STRING: "fg=yellow;options=bold",',
+      '        TOKEN_NUMBER: "fg=blue;options=bold",',
+      '        TOKEN_COMMENT: "fg=default;options=dark,italic",',
+      '        TOKEN_KEYWORD: "fg=magenta;options=bold",',
+      '        TOKEN_BUILTIN: "fg=default;options=bold",',
+      '        TOKEN_DEFAULT: "fg=default",',
+      '        TOKEN_OP: "fg=default;options=dark",',
+      "    }",
+    ].join("\n");
+    const hits = secretFindings("src/cleo/ui/exception_trace/component.py", cleoTheme, null, BLOCKING, REVIEW);
+    assert.deepEqual(hits, []);
+  });
+
+  test("documented example and trivial placeholder generic assignments do not hold Level 2 while real generic secrets still do", () => {
+    const REVIEW = rubric.safety!.reviewSecretClasses!;
+    const examples = [
+      'API_KEY = "0000000000000000"',
+      'SECRET_KEY = "1234567890123456"',
+      'API_TOKEN = "abcdefghijklmnop"',
+      'API_KEY = "abcdabcdabcdabcd"',
+      'SESSION_SECRET = "local_dev_secret_123"',
+    ];
+    for (const line of examples) {
+      const hits = secretFindings("src/config.py", line, null, BLOCKING, REVIEW);
+      assert.ok(hits.every((h) => !h.blocking && !h.review), `${line} should not hold Level 2: ${JSON.stringify(hits)}`);
+    }
+    const realValue = ["b3f1c9a7d2e84f6a", "9c0d1e2f3a4b5c6d"].join("");
+    const [realHit] = secretFindings("src/config.py", `API_KEY = "${realValue}"`, null, BLOCKING, REVIEW);
+    assert.equal(realHit.review, true);
+    assert.equal(realHit.blocking, false);
+  });
+
+  test("secretValueDigest and secretValuesAt extract and hash secret literals deterministically with salt", () => {
+    const token = ["ghp_", "Zq8mN2pL7vX4kR9tHw3sJ9dK2mQ7xV5cAb12"].join("");
+    const text = `const a = 1;\nconst t = "${token}";\n`;
+    assert.deepEqual(secretValuesAt(text, 2), [token]);
+    const d1 = secretValueDigest(token, "repo-salt-1");
+    const d2 = secretValueDigest(token, "repo-salt-2");
+    assert.match(d1, /^sha256:[0-9a-f]{64}$/);
+    assert.notEqual(d1, d2);
+    assert.equal(d1, secretValueDigest(token, "repo-salt-1"));
   });
 });
 

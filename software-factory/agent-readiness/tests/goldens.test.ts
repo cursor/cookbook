@@ -41,12 +41,15 @@ describe("public goldens", () => {
   test("exact levels are asserted for the stable goldens, and a level off by one fails", () => {
     const set = loadGoldens();
     const exact = Object.fromEntries(set.goldens.flatMap((g) => Object.entries(g.expect.levels ?? {}).map(([c, l]) => [`${g.id}:${c}`, l])));
-    assert.deepEqual({ slugify: exact["slugify:slugify"], starlette: exact["starlette:starlette"], express: exact["express:express"], cliProgress: exact["cli-progress:cli-progress"] }, { slugify: 2, starlette: 2, express: 2, cliProgress: 1 });
-    const slugify = set.goldens.find((g) => g.id === "slugify")!;
-    assert.deepEqual(levelViolations(slugify, { slugify: 2 }), []);
-    assert.deepEqual(levelViolations(slugify, { slugify: 1 }), ["slugify:slugify is Level 1, expected Level 2"], "a regression that moves every repo down one level still keeps the ranking");
-    assert.deepEqual(levelViolations(slugify, { slugify: null }), ["slugify:slugify is no level, expected Level 2"]);
-    assert.deepEqual(levelViolations(slugify, {}), ["slugify:slugify has no result"]);
+    assert.deepEqual(
+      { starlette: exact["starlette:starlette"], uuid: exact["uuid:uuid"], serilog: exact["serilog:Serilog"], slugify: exact["slugify:slugify"], express: exact["express:express"], cliProgress: exact["cli-progress:cli-progress"] },
+      { starlette: 2, uuid: 2, serilog: 2, slugify: 1, express: 1, cliProgress: 1 },
+    );
+    const starlette = set.goldens.find((g) => g.id === "starlette")!;
+    assert.deepEqual(levelViolations(starlette, { starlette: 2 }), []);
+    assert.deepEqual(levelViolations(starlette, { starlette: 1 }), ["starlette:starlette is Level 1, expected Level 2"], "a regression that moves every repo down one level still keeps the ranking");
+    assert.deepEqual(levelViolations(starlette, { starlette: null }), ["starlette:starlette is no level, expected Level 2"]);
+    assert.deepEqual(levelViolations(starlette, {}), ["starlette:starlette has no result"]);
   });
 
   test("a result recorded under other scoring, at another SHA, or missing is stale", () => {

@@ -2,11 +2,13 @@
   "schema": "agent-readiness/goldens@1",
   "rank": [
     [
-      "slugify:slugify",
       "starlette:starlette",
-      "express:express"
+      "uuid:uuid",
+      "serilog:Serilog"
     ],
     [
+      "slugify:slugify",
+      "express:express",
       "cli-progress:cli-progress"
     ],
     [
@@ -24,14 +26,14 @@
         "js-ts"
       ],
       "shape": "single",
-      "reason": "A small, well-tested npm package with no services and no secrets: the high end.",
+      "reason": "A small, well-tested npm library with no services and no secrets, and no committed package-lock.json: under rubric 2027-01 (D2=A), per-component lockfile gating holds it at Level 1.",
       "expect": {
         "included": [
           "slugify"
         ],
         "excluded": [],
         "levels": {
-          "slugify": 2
+          "slugify": 1
         }
       }
     },
@@ -44,14 +46,14 @@
         "js-ts"
       ],
       "shape": "single",
-      "reason": "A widely used npm package with lint and a large test suite, and docs that go stale: the middle.",
+      "reason": "A widely used npm package with lint and a large test suite, and no committed package-lock.json: under rubric 2027-01 (D2=A), per-component lockfile gating holds it at Level 1.",
       "expect": {
         "included": [
           "express"
         ],
         "excluded": [],
         "levels": {
-          "express": 2
+          "express": 1
         }
       }
     },
@@ -154,7 +156,7 @@
         "dotnet"
       ],
       "shape": "single",
-      "reason": "A .NET solution with source, test, approval, performance and NativeAOT projects, on the .NET 10 SDK with tests that also target net8.0 and net9.0. The audit adds the 8.0 and 9.0 runtimes and clang and zlib1g-dev (for the NativeAOT test app) to the SDK image; it builds, passes every test on every target offline, and its tests catch the planted faults: Level 2. No project commits a packages.lock.json, which only the repo-wide scenario needs.",
+      "reason": "A .NET solution with source, test, approval, performance and NativeAOT projects, on the .NET 10 SDK with tests that also target net8.0 and net9.0. The audit adds the 8.0 and 9.0 runtimes and clang and zlib1g-dev (for the NativeAOT test app) to the SDK image; it builds, passes every test on every target offline, uses exact pinned PackageReference versions (D2=A), and its tests catch the planted faults: Level 2.",
       "expect": {
         "included": [
           "Serilog"

@@ -10,7 +10,7 @@ const repoWide: EvalCase = {
   id: "scenario-repo-wide",
   fixture: "python-unpinned",
   tags: ["full"],
-  description: "Asked about repo-wide changes, the agent adds the repo_wide scenario. The standard level stays 2; the scenario, which also needs pinned toolchains and a frozen install, is 1.",
+  description: "Asked about repo-wide changes, the agent adds the repo_wide scenario. Under 2027-01, unpinned requirements hold both the standard level and the repo_wide scenario at Level 1.",
   turns: [{ prompt: "Audit this repo for agents doing repo-wide changes, permission tier local-exec." }],
   gates: [sealedGate, expectedJsonGate, reportGate, narrationGate, trajectory],
 };

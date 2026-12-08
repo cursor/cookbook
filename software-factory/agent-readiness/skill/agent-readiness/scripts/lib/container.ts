@@ -4,11 +4,15 @@ import { hostname } from "node:os";
 import { basename, dirname, isAbsolute } from "node:path";
 import { IDLE_MARK, IDLE_OFFLINE, OOM_MARK } from "./diagnose.ts";
 import { pinnedRef } from "./images.ts";
-import { GIT_IDENTITY_CONFIG, normalizedEnv } from "./proofenv.ts";
+import { GIT_IDENTITY_CONFIG, METADATA_HOSTS, METADATA_IPS, REGISTRY_FILES_ENV, isMetadataAddress, metadataBlockScript, metadataProbeScript, normalizedEnv, parseMetadataProbe, registryFileMounts, stripMetadataFromNoProxy } from "./proofenv.ts";
+import type { MetadataEgressCheck, RegistryFileMount } from "./proofenv.ts";
 import { runCommand } from "./run.ts";
 import type { RunOutcome } from "./run.ts";
 import { onTeardown, ownerGone } from "./teardown.ts";
 import { fail, randomHex, shellQuote } from "./util.ts";
+
+export { METADATA_HOSTS, METADATA_IPS, isMetadataAddress };
+export type { MetadataEgressCheck };
 
 export interface Runtime {
   bin: string;
@@ -32,19 +36,207 @@ export function detectRuntime(preference: string = "auto"): Runtime | null {
 // so the next init or replay can remove one whose process was killed before it could.
 export const OWNER_PID_LABEL = "sa.readiness.pid";
 export const OWNER_HOST_LABEL = "sa.readiness.host";
+export const AUDIT_ID_LABEL = "sa.readiness.audit";
+export const SIDECAR_ROLE_LABEL = "sa.readiness.role";
+export const DOCKER_SOCKET_MOUNT_REFUSED = "mounting /var/run/docker.sock or another container runtime socket into a container is forbidden";
+
+export function isDockerSocketPath(p: string): boolean {
+  const norm = p.trim().toLowerCase().replace(/\\/g, "/");
+  return /(?:^|\/)(?:docker|podman|containerd)\.sock$/.test(norm) || norm.includes("/var/run/docker.sock");
+}
+
+export function internalNetworkName(auditId: string): string {
+  const safe = auditId.toLowerCase().replace(/[^a-z0-9_.-]/g, "-").slice(0, 48) || "run";
+  return `readiness-net-${safe}`;
+}
+
+export function createInternalNetworkArgs(networkName: string, auditId: string): string[] {
+  return [
+    "network",
+    "create",
+    "--internal",
+    "--label",
+    `${OWNER_PID_LABEL}=${process.pid}`,
+    "--label",
+    `${OWNER_HOST_LABEL}=${hostname()}`,
+    "--label",
+    `${AUDIT_ID_LABEL}=${auditId}`,
+    "--label",
+    `${SIDECAR_ROLE_LABEL}=network`,
+    networkName,
+  ];
+}
+
+export function createInternalNetwork(runtime: Runtime, networkName: string, auditId: string): { ok: boolean; output: string } {
+  const r = spawnSync(runtime.bin, createInternalNetworkArgs(networkName, auditId), { encoding: "utf8", timeout: 30000 });
+  return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+export function removeNetwork(runtime: Runtime, networkName: string): { ok: boolean; output: string } {
+  const r = spawnSync(runtime.bin, ["network", "rm", networkName], { encoding: "utf8", timeout: 30000 });
+  return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+export function connectNetworkArgs(networkName: string, containerName: string, aliases: string[] = []): string[] {
+  return ["network", "connect", ...aliases.flatMap((a) => ["--alias", a]), networkName, containerName];
+}
+
+export function connectNetwork(runtime: Runtime, networkName: string, containerName: string, aliases: string[] = []): { ok: boolean; output: string } {
+  const r = spawnSync(runtime.bin, connectNetworkArgs(networkName, containerName, aliases), { encoding: "utf8", timeout: 30000 });
+  return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+export function disconnectNetworkByName(runtime: Runtime, networkName: string, containerName: string): { ok: boolean; output: string } {
+  const r = spawnSync(runtime.bin, disconnectArgs(containerName, networkName), { encoding: "utf8", timeout: 30000 });
+  return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+export function pullImageRef(runtime: Runtime, imageRef: string, timeoutMs: number = pullTimeoutMs()): { ok: boolean; output: string } {
+  const ref = pinnedRef(imageRef);
+  if (spawnSync(runtime.bin, ["image", "inspect", "--format", "{{.Id}}", ref], { encoding: "utf8", timeout: 30000 }).status === 0) {
+    return { ok: true, output: "" };
+  }
+  const r = spawnSync(runtime.bin, ["pull", ref], { encoding: "utf8", timeout: timeoutMs });
+  if (r.error && (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+    return { ok: false, output: `pulling ${ref} timed out` };
+  }
+  return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+export interface SidecarContainerSpec {
+  name: string;
+  alias: string;
+  image: string;
+  network: string;
+  auditId: string;
+  tmpfs?: string[];
+  tmpfsSizeMb?: number;
+  memoryMb?: number;
+  cpus?: number | null;
+  pids?: number;
+  env?: Record<string, string>;
+  readOnlyMounts?: { hostPath: string; containerPath: string }[];
+  command?: string[];
+}
+
+export function sidecarStartArgs(spec: SidecarContainerSpec): string[] {
+  for (const mount of spec.readOnlyMounts ?? []) {
+    if (isDockerSocketPath(mount.hostPath) || isDockerSocketPath(mount.containerPath)) {
+      fail(DOCKER_SOCKET_MOUNT_REFUSED);
+    }
+  }
+  const memoryMb = Math.max(64, Math.min(4096, Math.round(spec.memoryMb ?? 512)));
+  const pids = Math.max(64, Math.min(2048, Math.round(spec.pids ?? 256)));
+  const tmpfsSizeMb = Math.max(32, Math.min(1024, Math.round(spec.tmpfsSizeMb ?? 256)));
+  const args: string[] = [
+    "run",
+    "-d",
+    "--rm",
+    "--name",
+    spec.name,
+    "--network",
+    spec.network,
+    "--network-alias",
+    spec.alias,
+    "--label",
+    `${OWNER_PID_LABEL}=${process.pid}`,
+    "--label",
+    `${OWNER_HOST_LABEL}=${hostname()}`,
+    "--label",
+    `${AUDIT_ID_LABEL}=${spec.auditId}`,
+    "--label",
+    `${SIDECAR_ROLE_LABEL}=sidecar`,
+    "--security-opt",
+    "no-new-privileges",
+    "--init",
+    ...metadataBlockArgs(),
+    "--memory",
+    `${memoryMb}m`,
+    "--memory-swap",
+    `${memoryMb}m`,
+    "--pids-limit",
+    String(pids),
+  ];
+  if (spec.cpus && spec.cpus > 0) args.push("--cpus", String(spec.cpus));
+  for (const mountPath of spec.tmpfs ?? []) {
+    args.push("--tmpfs", `${mountPath}:rw,size=${tmpfsSizeMb}m`);
+  }
+  for (const mount of spec.readOnlyMounts ?? []) {
+    args.push("-v", `${mount.hostPath}:${mount.containerPath}:ro`);
+  }
+  for (const [k, v] of Object.entries(spec.env ?? {})) {
+    args.push("-e", `${k}=${v}`);
+  }
+  args.push(pinnedRef(spec.image));
+  if (spec.command?.length) args.push(...spec.command);
+  return args;
+}
+
+export function startSidecarContainer(runtime: Runtime, spec: SidecarContainerSpec): { ok: boolean; output: string; name: string } {
+  const args = sidecarStartArgs(spec);
+  const r = spawnSync(runtime.bin, args, { encoding: "utf8", timeout: 120000 });
+  return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? ""), name: spec.name };
+}
+
+export function stopSidecarContainer(runtime: Runtime, name: string): { ok: boolean; output: string } {
+  const r = spawnSync(runtime.bin, ["rm", "-f", name], { encoding: "utf8", timeout: 60000 });
+  return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+export function execInContainer(runtime: Runtime, name: string, command: string, timeoutMs = 30000): { ok: boolean; exitCode: number | null; output: string } {
+  const r = spawnSync(runtime.bin, ["exec", name, "sh", "-c", command], { encoding: "utf8", timeout: timeoutMs });
+  return { ok: r.status === 0, exitCode: r.status, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+export function listAuditContainers(runtime: Runtime, auditId: string): string[] {
+  const ps = spawnSync(runtime.bin, ["ps", "-a", "--filter", `label=${AUDIT_ID_LABEL}=${auditId}`, "--format", "{{.Names}}"], { encoding: "utf8", timeout: 30000 });
+  if (ps.status !== 0) return [];
+  return ps.stdout.split("\n").map((n) => n.trim()).filter(Boolean);
+}
+
+export function listAuditNetworks(runtime: Runtime, auditId: string): string[] {
+  const ls = spawnSync(runtime.bin, ["network", "ls", "--filter", `label=${AUDIT_ID_LABEL}=${auditId}`, "--format", "{{.Name}}"], { encoding: "utf8", timeout: 30000 });
+  if (ls.status !== 0) return [];
+  return ls.stdout.split("\n").map((n) => n.trim()).filter(Boolean);
+}
+
+export function removeOrphanedNetworks(): string[] {
+  const runtime = detectRuntime("auto");
+  if (!runtime) return [];
+  const ls = spawnSync(runtime.bin, ["network", "ls", "--filter", `label=${OWNER_PID_LABEL}`, "--format", "{{.Name}}"], { encoding: "utf8", timeout: 30000 });
+  if (ls.status !== 0) return [];
+  const removed: string[] = [];
+  for (const name of ls.stdout.split("\n").map((n) => n.trim()).filter((n) => n.startsWith("readiness-net-"))) {
+    const info = spawnSync(runtime.bin, ["network", "inspect", "-f", `{{index .Labels "${OWNER_PID_LABEL}"}}\t{{index .Labels "${OWNER_HOST_LABEL}"}}`, name], { encoding: "utf8", timeout: 30000 });
+    if (info.status !== 0) continue;
+    const [pid, host] = info.stdout.trim().split("\t");
+    if (!ownerGone(Number(pid), host ?? "")) continue;
+    if (spawnSync(runtime.bin, ["network", "rm", name], { encoding: "utf8", timeout: 30000 }).status === 0) removed.push(`network ${name}`);
+  }
+  return removed;
+}
 
 // Containers whose starting process is gone, whatever their age: an audit stopped by a signal it
 // couldn't catch. A container another audit is still using keeps running.
 export function removeOrphanedContainers(): string[] {
   const runtime = detectRuntime("auto");
   if (!runtime) return [];
-  const ps = spawnSync(runtime.bin, ["ps", "-a", "--filter", `label=${OWNER_PID_LABEL}`, "--format", `{{.Names}}\t{{.Label "${OWNER_PID_LABEL}"}}\t{{.Label "${OWNER_HOST_LABEL}"}}`], { encoding: "utf8", timeout: 30000 });
+  const listArgs = ["ps", "-a", "--filter", `label=${OWNER_PID_LABEL}`, "--format", `{{.Names}}\t{{.Label "${OWNER_PID_LABEL}"}}\t{{.Label "${OWNER_HOST_LABEL}"}}`];
+  let ps = spawnSync(runtime.bin, listArgs, { encoding: "utf8", timeout: 30000 });
+  if (ps.status !== 0) ps = spawnSync(runtime.bin, listArgs, { encoding: "utf8", timeout: 30000 });
   if (ps.status !== 0) return [];
   const removed: string[] = [];
   for (const line of ps.stdout.split("\n").filter(Boolean)) {
     const [name, pid, host] = line.split("\t");
     if (!name?.startsWith("readiness-") || !ownerGone(Number(pid), host ?? "")) continue;
-    if (spawnSync(runtime.bin, ["rm", "-f", name], { encoding: "utf8", timeout: 60000 }).status === 0) removed.push(`container ${name}`);
+    let rm = spawnSync(runtime.bin, ["rm", "-f", name], { encoding: "utf8", timeout: 60000 });
+    if (rm.status !== 0) {
+      const still = spawnSync(runtime.bin, ["ps", "-a", "--filter", `name=^${name}$`, "--format", "{{.Names}}"], { encoding: "utf8", timeout: 15000 });
+      if (still.status === 0 && still.stdout.trim() === name) {
+        rm = spawnSync(runtime.bin, ["rm", "-f", name], { encoding: "utf8", timeout: 60000 });
+      }
+    }
+    if (rm.status === 0) removed.push(`container ${name}`);
   }
   return removed;
 }
@@ -144,22 +336,175 @@ export function pullTimeoutMs(env: Record<string, string | undefined> = process.
 // couldn't stop still goes away on its own.
 export const DEFAULT_LIFETIME_SEC = 4 * 3600;
 
-export function startArgs(name: string, image: string, hostDir: string, limits: Limits | null = null, env: Record<string, string | undefined> = process.env, pathExists: (p: string) => boolean = existsSync, lifetimeSec = DEFAULT_LIFETIME_SEC): string[] {
-  const args = ["run", "-d", "--rm", "--name", name, "--label", `${OWNER_PID_LABEL}=${process.pid}`, "--label", `${OWNER_HOST_LABEL}=${hostname()}`, "-v", `${hostDir}:/work`, "-w", "/work", "-e", "CI=1", "-e", `HOME=${HOME_DIR}`, "-e", `npm_config_store_dir=${PNPM_STORE}`, "-e", `pnpm_config_store_dir=${PNPM_STORE}`];
-  args.push("--cap-drop=ALL", ...CAPS_ADDED.map((c) => `--cap-add=${c}`), "--security-opt", "no-new-privileges");
-  // An init as PID 1 reaps orphaned processes. Without it a killed child stays a zombie, and a test
-  // that checks its process tree was stopped (kill -0) sees it as still running.
-  args.push("--init");
-  for (const [k, v] of Object.entries(normalizedEnv(GIT_CONFIG))) args.push("-e", `${k}=${v}`);
+// Hostname blackholes added at container start so DNS-based cloud metadata lookups resolve to
+// loopback without requiring NET_ADMIN.
+export const METADATA_ADD_HOSTS = ["metadata.google.internal:127.0.0.1", "metadata.goog:127.0.0.1"] as const;
+
+export function metadataBlockArgs(): string[] {
+  return METADATA_ADD_HOSTS.flatMap((entry) => ["--add-host", entry]);
+}
+
+// Tag for the throwaway post-install snapshot image used to run offline confirmation in a fresh
+// container after an online retry so online-warmed caches never mask a network dependency.
+export function postInstallImageTag(name: string, revision = "latest"): string {
+  const safe = name.toLowerCase().replace(/[^a-z0-9_.-]/g, "-");
+  const rev = revision.toLowerCase().replace(/[^a-z0-9_.-]/g, "-") || "latest";
+  return `readiness-postinstall-${safe}:${rev}`;
+}
+
+// Deterministic UTF-8 locale inside audit containers, with safe fallback to C when the image
+// doesn't ship C.UTF-8 so locale-dependent sorting/encoding never causes flaky audit diffs.
+export const CONTAINER_LOCALE = "C.UTF-8";
+export const FALLBACK_LOCALE = "C";
+
+export function containerLocaleEnv(locale: string = CONTAINER_LOCALE): Record<string, string> {
+  return { LANG: locale, LC_ALL: locale };
+}
+
+export function localeProbeCommand(): string {
+  return `if command -v locale >/dev/null 2>&1; then if locale -a 2>/dev/null | grep -qiE '^c\\.utf-?8$'; then echo ${CONTAINER_LOCALE}; else echo ${FALLBACK_LOCALE}; fi; else w=$(LC_ALL=${CONTAINER_LOCALE} LANG=${CONTAINER_LOCALE} bash -c 'true' 2>&1); if [ -z "$w" ]; then echo ${CONTAINER_LOCALE}; else echo ${FALLBACK_LOCALE}; fi; fi`;
+}
+
+export function parseLocaleProbe(ok: boolean, output: string): string {
+  if (!ok) return FALLBACK_LOCALE;
+  const last = output.trim().split(/\r?\n/).pop()?.trim() ?? "";
+  return last === CONTAINER_LOCALE ? CONTAINER_LOCALE : FALLBACK_LOCALE;
+}
+
+// Starts a fresh container from a committed post-install snapshot with `--network none` so the
+// confirmation run starts completely offline with no online-warmed container caches.
+export function freshOfflineStartArgs(name: string, snapshotImage: string, hostDir: string, limits: Limits | null = null, lifetimeSec = DEFAULT_LIFETIME_SEC, locale: string = CONTAINER_LOCALE): string[] {
+  const args = [
+    "run",
+    "-d",
+    "--rm",
+    "--network",
+    "none",
+    "--name",
+    name,
+    "--label",
+    `${OWNER_PID_LABEL}=${process.pid}`,
+    "--label",
+    `${OWNER_HOST_LABEL}=${hostname()}`,
+    "-v",
+    `${hostDir}:/work`,
+    "-w",
+    "/work",
+    "-e",
+    "CI=1",
+    "-e",
+    `HOME=${HOME_DIR}`,
+    "-e",
+    `npm_config_store_dir=${PNPM_STORE}`,
+    "-e",
+    `pnpm_config_store_dir=${PNPM_STORE}`,
+  ];
+  args.push("--cap-drop=ALL", ...CAPS_ADDED.map((c) => `--cap-add=${c}`), "--security-opt", "no-new-privileges", "--init");
+  args.push(...metadataBlockArgs());
+  for (const [k, v] of Object.entries({ ...normalizedEnv(GIT_CONFIG), ...containerLocaleEnv(locale) })) args.push("-e", `${k}=${v}`);
   if (limits) {
     if (limits.cpus) args.push("--cpus", String(limits.cpus));
     args.push("--memory", `${limits.memoryMb}m`, "--memory-swap", `${limits.memoryMb}m`, "--pids-limit", String(limits.pids));
   }
-  for (const key of NETWORK_ENV) if (env[key]) args.push("-e", key);
+  args.push(snapshotImage, "sleep", String(Math.max(60, Math.round(lifetimeSec))));
+  return args;
+}
+
+// Starts a fresh online container from a committed post-install snapshot when reconnecting after
+// `confirmInFreshContainer()` replaced the container with `--network none` (which Docker forbids
+// reattaching to `bridge`).
+export function freshOnlineStartArgs(name: string, snapshotImage: string, hostDir: string, limits: Limits | null = null, lifetimeSec = DEFAULT_LIFETIME_SEC, locale: string = CONTAINER_LOCALE, env: Record<string, string | undefined> = process.env, pathExists: (p: string) => boolean = existsSync): string[] {
+  const args = [
+    "run",
+    "-d",
+    "--rm",
+    "--name",
+    name,
+    "--label",
+    `${OWNER_PID_LABEL}=${process.pid}`,
+    "--label",
+    `${OWNER_HOST_LABEL}=${hostname()}`,
+    "-v",
+    `${hostDir}:/work`,
+    "-w",
+    "/work",
+    "-e",
+    "CI=1",
+    "-e",
+    `HOME=${HOME_DIR}`,
+    "-e",
+    `npm_config_store_dir=${PNPM_STORE}`,
+    "-e",
+    `pnpm_config_store_dir=${PNPM_STORE}`,
+  ];
+  args.push("--cap-drop=ALL", ...CAPS_ADDED.map((c) => `--cap-add=${c}`), "--security-opt", "no-new-privileges", "--init");
+  args.push(...metadataBlockArgs());
+  for (const [k, v] of Object.entries({ ...normalizedEnv(GIT_CONFIG), ...containerLocaleEnv(locale) })) args.push("-e", `${k}=${v}`);
+  if (limits) {
+    if (limits.cpus) args.push("--cpus", String(limits.cpus));
+    args.push("--memory", `${limits.memoryMb}m`, "--memory-swap", `${limits.memoryMb}m`, "--pids-limit", String(limits.pids));
+  }
+  for (const key of NETWORK_ENV) {
+    const val = env[key];
+    if (!val) continue;
+    if ((key === "NO_PROXY" || key === "no_proxy") && val.split(",").some((part) => isMetadataAddress(part))) {
+      const cleaned = stripMetadataFromNoProxy(val);
+      if (cleaned) args.push("-e", `${key}=${cleaned}`);
+    } else {
+      args.push("-e", key);
+    }
+  }
   for (const key of CA_ENV) {
     const path = env[key];
     if (!path || !isAbsolute(path) || !pathExists(path)) continue;
     args.push("-e", key, "-v", `${path}:${path}:ro`);
+  }
+  args.push(snapshotImage, "sleep", String(Math.max(60, Math.round(lifetimeSec))));
+  return args;
+}
+
+// Fallback cache-wipe command when a fresh snapshot container cannot be created: deletes files
+// created in HOME_DIR or /tmp caches after `markerFile` (stamped before the online retry).
+export function wipeOnlineCachesCommand(markerFile: string): string {
+  const m = shellQuote(markerFile);
+  return `if [ -f ${m} ]; then find ${HOME_DIR} /tmp/cache -maxdepth 8 -type f -newer ${m} -delete 2>/dev/null; find ${HOME_DIR} -depth -type d -empty -delete 2>/dev/null; rm -f ${m}; fi; true`;
+}
+
+export function startArgs(name: string, image: string, hostDir: string, limits: Limits | null = null, env: Record<string, string | undefined> = process.env, pathExists: (p: string) => boolean = existsSync, lifetimeSec = DEFAULT_LIFETIME_SEC, locale: string = CONTAINER_LOCALE, registryMounts?: readonly RegistryFileMount[]): string[] {
+  const args = ["run", "-d", "--rm", "--name", name, "--label", `${OWNER_PID_LABEL}=${process.pid}`, "--label", `${OWNER_HOST_LABEL}=${hostname()}`, "-v", `${hostDir}:/work`, "-w", "/work", "-e", "CI=1", "-e", `HOME=${HOME_DIR}`, "-e", `npm_config_store_dir=${PNPM_STORE}`, "-e", `pnpm_config_store_dir=${PNPM_STORE}`];
+  args.push("--cap-drop=ALL", ...CAPS_ADDED.map((c) => `--cap-add=${c}`), "--security-opt", "no-new-privileges");
+  // An init as PID 1 reaps orphaned processes. Without it a killed child stays a zombie, and a test
+  // that checks its process tree was stopped (kill -0) sees it as still running.
+  args.push("--init", ...metadataBlockArgs());
+  for (const [k, v] of Object.entries({ ...normalizedEnv(GIT_CONFIG), ...containerLocaleEnv(locale) })) args.push("-e", `${k}=${v}`);
+  if (limits) {
+    if (limits.cpus) args.push("--cpus", String(limits.cpus));
+    args.push("--memory", `${limits.memoryMb}m`, "--memory-swap", `${limits.memoryMb}m`, "--pids-limit", String(limits.pids));
+  }
+  for (const key of NETWORK_ENV) {
+    const val = env[key];
+    if (!val) continue;
+    if ((key === "NO_PROXY" || key === "no_proxy") && val.split(",").some((part) => isMetadataAddress(part))) {
+      const cleaned = stripMetadataFromNoProxy(val);
+      if (cleaned) args.push("-e", `${key}=${cleaned}`);
+    } else {
+      args.push("-e", key);
+    }
+  }
+  for (const key of CA_ENV) {
+    const path = env[key];
+    if (!path || !isAbsolute(path) || !pathExists(path)) continue;
+    args.push("-e", key, "-v", `${path}:${path}:ro`);
+  }
+  const mounts = registryMounts ?? (env[REGISTRY_FILES_ENV] ? registryFileMounts(env, { homeDir: HOME_DIR }) : []);
+  for (const mount of mounts) {
+    if (isDockerSocketPath(mount.hostPath) || isDockerSocketPath(mount.containerPath)) {
+      fail(DOCKER_SOCKET_MOUNT_REFUSED);
+    }
+    args.push("-v", `${mount.hostPath}:${mount.containerPath}:ro`);
+    for (const [k, v] of Object.entries(mount.env ?? {})) {
+      args.push("-e", `${k}=${v}`);
+    }
   }
   args.push(pinnedRef(image), "sleep", String(Math.max(60, Math.round(lifetimeSec))));
   return args;
@@ -277,10 +622,26 @@ export class ContainerSession {
   offline = false;
   // The networks disconnectNetwork() cut, so reconnectNetwork() can attach them again.
   cutFrom: string[] = [];
+  // Audit-owned Docker --internal networks (hosting emulated sidecars) that stay attached after
+  // public egress networks are detached before offline test/smoke phases.
+  internalNetworks: string[] = [];
   lifetimeSec: number;
   // Processes the kernel stopped at the memory limit so far, from the container's cgroup.
   oomKills = 0;
   pullTimeoutMs = pullTimeoutMs();
+  // Active container locale: C.UTF-8 when the image supports it, falling back cleanly to C.
+  locale: string = CONTAINER_LOCALE;
+  // Result of probing/blocking cloud metadata IPs during online setup phases.
+  metadataEgress: MetadataEgressCheck | null = null;
+  blockedBy: string | null = null;
+  // Clean post-install snapshot image taken before an online retry so offline confirmation runs
+  // in a fresh --network none container rather than reusing online-warmed caches.
+  postInstallSnapshot: string | null = null;
+  reconnectedOnline = false;
+  freshConfirmUsed = false;
+  private onlineMarker: string | null = null;
+  private runningFromSnapshot: string | null = null;
+  private staleSnapshots: string[] = [];
   private dropTeardown: (() => void) | null = null;
 
   constructor(runtime: Runtime, name: string, image: string, hostDir: string, registryEnv: string[], user: string | null = hostUser(), limits: Limits | null = null, lifetimeSec = DEFAULT_LIFETIME_SEC) {
@@ -309,7 +670,17 @@ export class ContainerSession {
     return { ok: true, output: "" };
   }
 
-  start(log: (s: string) => void = () => {}): { ok: boolean; output: string } {
+  // Attempts best-effort route/firewall blocking and probes cloud metadata IPs (169.254.169.254,
+  // fd00:ec2::254). Records blockedBy cleanly if a metadata endpoint is reachable during online setup.
+  enforceMetadataBlock(timeoutMs = 500): MetadataEgressCheck {
+    const res = this.asImageUser(`${metadataBlockScript()}\n${metadataProbeScript(timeoutMs)}`, 15000);
+    const check = parseMetadataProbe(res.output);
+    this.metadataEgress = check;
+    this.blockedBy = check.reachableIps.length > 0 ? check.blocked_by : null;
+    return check;
+  }
+
+  start(log: (s: string) => void = () => {}): { ok: boolean; output: string; blocked_by?: string } {
     const env = { ...process.env } as Record<string, string>;
     this.dropTeardown = onTeardown(() => this.stop(60000));
     const pulled = this.pullImage(log);
@@ -322,15 +693,31 @@ export class ContainerSession {
       }
       this.asImageUser(`printf %s ${shellQuote(GIT_IDENTITY_CONFIG)} > ${GIT_CONFIG} && chmod 644 ${GIT_CONFIG}`, 30000);
       this.reclaimHome();
+      const loc = this.asImageUser(localeProbeCommand(), 15000);
+      this.locale = parseLocaleProbe(loc.ok, loc.output);
+      const meta = this.enforceMetadataBlock();
+      if (!meta.ok && meta.reachableIps.length > 0) {
+        this.remove();
+        return { ok: false, output: meta.detail, blocked_by: meta.blocked_by ?? undefined };
+      }
     }
     return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
   }
 
   // The repo's own declared setup runs as its image's user; everything else as the ordinary user.
   async exec(command: string, cwd: string, timeoutSec: number, opts: { imageUser?: boolean; registry?: boolean; env?: Record<string, string> } = {}): Promise<RunOutcome> {
+    if (!this.offline && this.blockedBy) {
+      return {
+        exitCode: null,
+        timedOut: false,
+        durationMs: 0,
+        output: `readiness: blocked (${this.blockedBy}): ${this.metadataEgress?.detail ?? "cloud metadata endpoint reachable during online phase"}\n`,
+      };
+    }
     const user = opts.imageUser ? null : this.user;
     const execId = randomHex(6);
-    const env = [...(opts.registry ? this.registryEnv : []), ...Object.entries(opts.env ?? {}).map(([k, v]) => `${k}=${v}`)];
+    const localeEnv = this.locale !== CONTAINER_LOCALE ? Object.entries(containerLocaleEnv(this.locale)).map(([k, v]) => `${k}=${v}`) : [];
+    const env = [...localeEnv, ...(opts.registry ? this.registryEnv : []), ...Object.entries(opts.env ?? {}).map(([k, v]) => `${k}=${v}`)];
     const argv = [this.runtime.bin, ...execArgs(this.name, command, cwd, user, env, execId)].map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(" ");
     let out = await runCommand(argv, process.cwd(), process.env as Record<string, string>, timeoutSec);
     if (out.timedOut) {
@@ -352,7 +739,8 @@ export class ContainerSession {
   }
 
   asImageUser(command: string, timeoutMs = 300000, opts: { registry?: boolean } = {}): { ok: boolean; output: string } {
-    const r = spawnSync(this.runtime.bin, imageUserArgs(this.name, command, opts.registry ? this.registryEnv : []), { encoding: "utf8", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
+    const localeEnv = this.locale !== CONTAINER_LOCALE ? Object.entries(containerLocaleEnv(this.locale)).map(([k, v]) => `${k}=${v}`) : [];
+    const r = spawnSync(this.runtime.bin, imageUserArgs(this.name, command, [...localeEnv, ...(opts.registry ? this.registryEnv : [])]), { encoding: "utf8", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
     return { ok: r.status === 0, output: (r.stdout ?? "") + (r.stderr ?? "") };
   }
 
@@ -384,26 +772,186 @@ export class ContainerSession {
     this.asImageUser("command -v corepack >/dev/null && corepack enable >/dev/null 2>&1 || true", 60000);
   }
 
+  private baseName(): string {
+    return this.name.replace(/-(?:confirm|online)-[0-9a-f]+$/, "");
+  }
+
+  private removeSnapshotImage(tag: string): void {
+    const r = spawnSync(this.runtime.bin, ["rmi", "-f", tag], { encoding: "utf8", timeout: 60000 });
+    if (r.status !== 0 && !this.staleSnapshots.includes(tag)) {
+      this.staleSnapshots.push(tag);
+    }
+  }
+
+  private pruneStaleSnapshots(): void {
+    if (!this.staleSnapshots.length) return;
+    const remaining: string[] = [];
+    for (const tag of this.staleSnapshots) {
+      if (tag === this.postInstallSnapshot || tag === this.runningFromSnapshot) {
+        remaining.push(tag);
+        continue;
+      }
+      const r = spawnSync(this.runtime.bin, ["rmi", "-f", tag], { encoding: "utf8", timeout: 60000 });
+      if (r.status !== 0) remaining.push(tag);
+    }
+    this.staleSnapshots = remaining;
+  }
+
+  // Captures the clean offline post-install container state right before an online retry so the
+  // subsequent offline confirmation can boot a fresh --network none container from it.
+  snapshotPostInstall(): boolean {
+    if (!this.postInstallSnapshot) {
+      const tag = postInstallImageTag(this.baseName());
+      const committed = spawnSync(this.runtime.bin, ["commit", this.name, tag], { encoding: "utf8", timeout: 120000 });
+      if (committed.status === 0) this.postInstallSnapshot = tag;
+    }
+    this.onlineMarker = `/tmp/.readiness-online-${randomHex(4)}`;
+    this.asImageUser(`touch ${shellQuote(this.onlineMarker)}`, 15000);
+    return Boolean(this.postInstallSnapshot);
+  }
+
+  // Re-commits the current container state as the active post-install snapshot (for example after
+  // adding a missing tool such as git) so fresh offline confirmations and reconnects keep the
+  // updated image. Keeps the prior snapshot intact if commit fails and cleans up the superseded
+  // snapshot image once no running container references it.
+  refreshPostInstallSnapshot(): boolean {
+    const prev = this.postInstallSnapshot;
+    const base = this.baseName();
+    let tag = postInstallImageTag(base, prev ? randomHex(4) : "latest");
+    while (tag === prev) tag = postInstallImageTag(base, randomHex(4));
+    const committed = spawnSync(this.runtime.bin, ["commit", this.name, tag], { encoding: "utf8", timeout: 120000 });
+    if (committed.status !== 0) return false;
+    this.postInstallSnapshot = tag;
+    if (prev && prev !== tag) {
+      if (this.runningFromSnapshot === prev) {
+        if (!this.staleSnapshots.includes(prev)) this.staleSnapshots.push(prev);
+      } else {
+        this.removeSnapshotImage(prev);
+      }
+    }
+    return true;
+  }
+
+  // Replaces the online-tainted container with a fresh --network none container started from the
+  // pre-online post-install snapshot so online-warmed caches never mask a real network dependency.
+  confirmInFreshContainer(): boolean {
+    if (!this.postInstallSnapshot) return false;
+    const snapshot = this.postInstallSnapshot;
+    const freshName = `${this.baseName()}-confirm-${randomHex(3)}`;
+    const args = freshOfflineStartArgs(freshName, snapshot, this.hostDir, this.limits, this.lifetimeSec, this.locale);
+    const started = spawnSync(this.runtime.bin, args, { encoding: "utf8", timeout: 120000 });
+    if (started.status !== 0) return false;
+    const oldName = this.name;
+    this.name = freshName;
+    this.runningFromSnapshot = snapshot;
+    spawnSync(this.runtime.bin, ["rm", "-f", oldName], { encoding: "utf8", timeout: 60000 });
+    this.pruneStaleSnapshots();
+    const probe = this.asImageUser('for i in /sys/class/net/*; do [ -f "$i/operstate" ] && echo "$(basename "$i") $(cat "$i/operstate")"; done; true', 30000);
+    this.offline = probe.ok && probe.output.trim().split("\n").every((l) => l.startsWith("lo ") || l.endsWith(" down"));
+    this.freshConfirmUsed = this.offline;
+    if (this.offline) this.onlineMarker = null;
+    return this.offline;
+  }
+
+  // Attaches an audit-owned Docker --internal sidecar network to this container so sidecars remain
+  // reachable by DNS alias after public networks are detached for offline tests and smoke probes.
+  attachInternalNetwork(networkName: string, aliases: string[] = []): boolean {
+    const res = connectNetwork(this.runtime, networkName, this.name, aliases);
+    if (res.ok && !this.internalNetworks.includes(networkName)) {
+      this.internalNetworks.push(networkName);
+    }
+    return res.ok;
+  }
+
+  // Detaches an audit-owned Docker --internal sidecar network from this container before the
+  // network is removed, preventing Docker active-endpoint errors and leaked --internal networks.
+  detachInternalNetwork(networkName: string): boolean {
+    const res = disconnectNetworkByName(this.runtime, networkName, this.name);
+    this.internalNetworks = this.internalNetworks.filter((n) => n !== networkName);
+    return res.ok;
+  }
+
   // Podman attaches to "podman" rather than "bridge", and rootless networking lists no network at
-  // all, so every attached network is cut and the container itself must show every interface but
-  // loopback down. Kernels add tunnel devices such as tunl0 that are always down.
+  // all, so every attached public network is cut. When no --internal sidecar network is attached,
+  // every interface but loopback must be down. When --internal sidecar networks are attached, only
+  // those internal networks may remain connected and cloud metadata / public egress stay blocked.
+  // After an online retry (reconnectNetwork), confirmation moves to a fresh --network none container
+  // from the pre-online post-install snapshot (or wipes online-warmed caches if commit wasn't possible).
   disconnectNetwork(): boolean {
+    if (this.reconnectedOnline && this.internalNetworks.length === 0) {
+      this.reconnectedOnline = false;
+      if (this.confirmInFreshContainer()) return true;
+      if (this.onlineMarker) {
+        this.asImageUser(wipeOnlineCachesCommand(this.onlineMarker), 60000);
+        this.onlineMarker = null;
+      }
+    }
     const r = spawnSync(this.runtime.bin, networksArgs(this.name), { encoding: "utf8" });
     if (r.status !== 0) return false;
     const nets = r.stdout.trim().split(/\s+/).filter(Boolean);
-    if (nets.length) this.cutFrom = nets;
-    for (const net of nets) spawnSync(this.runtime.bin, disconnectArgs(this.name, net), { encoding: "utf8" });
+    const toCut = this.internalNetworks.length > 0 ? nets.filter((n) => !this.internalNetworks.includes(n)) : nets;
+    if (toCut.length) this.cutFrom = toCut;
+    for (const net of toCut) spawnSync(this.runtime.bin, disconnectArgs(this.name, net), { encoding: "utf8" });
+    if (this.internalNetworks.length > 0) {
+      const after = spawnSync(this.runtime.bin, networksArgs(this.name), { encoding: "utf8" });
+      if (after.status !== 0) {
+        this.offline = false;
+        return false;
+      }
+      const remaining = after.stdout.trim().split(/\s+/).filter(Boolean);
+      const onlyInternal = remaining.length > 0 && remaining.every((n) => this.internalNetworks.includes(n));
+      const meta = this.enforceMetadataBlock(500);
+      this.offline = onlyInternal && meta.ok;
+      return this.offline;
+    }
     const probe = this.asImageUser('for i in /sys/class/net/*; do [ -f "$i/operstate" ] && echo "$(basename "$i") $(cat "$i/operstate")"; done; true', 30000);
     this.offline = probe.ok && probe.output.trim().split("\n").every((l) => l.startsWith("lo ") || l.endsWith(" down"));
     return this.offline;
   }
 
+  // Replaces a `--network none` confirmation container with a fresh online container started from
+  // the post-install snapshot so subsequent phases that legitimately need network access (such as
+  // planting faults for network-dependent tests) can run online without violating Docker's
+  // `--network none` immutability rule.
+  private reconnectInFreshContainer(): boolean {
+    if (!this.postInstallSnapshot) return false;
+    const snapshot = this.postInstallSnapshot;
+    const freshName = `${this.baseName()}-online-${randomHex(3)}`;
+    const args = freshOnlineStartArgs(freshName, snapshot, this.hostDir, this.limits, this.lifetimeSec, this.locale);
+    const started = spawnSync(this.runtime.bin, args, { encoding: "utf8", timeout: 120000 });
+    if (started.status !== 0) return false;
+    const oldName = this.name;
+    this.name = freshName;
+    for (const net of this.internalNetworks) {
+      connectNetwork(this.runtime, net, freshName);
+    }
+    const meta = this.enforceMetadataBlock();
+    if (!meta.ok && meta.reachableIps.length > 0) {
+      spawnSync(this.runtime.bin, ["rm", "-f", freshName], { encoding: "utf8", timeout: 60000 });
+      this.name = oldName;
+      return false;
+    }
+    this.runningFromSnapshot = snapshot;
+    spawnSync(this.runtime.bin, ["rm", "-f", oldName], { encoding: "utf8", timeout: 60000 });
+    this.pruneStaleSnapshots();
+    this.offline = false;
+    this.freshConfirmUsed = false;
+    this.reconnectedOnline = true;
+    return true;
+  }
+
   // Attaches the networks disconnectNetwork() cut, for one rerun with the network on.
   reconnectNetwork(): boolean {
+    if (this.freshConfirmUsed) return this.reconnectInFreshContainer();
     if (!this.cutFrom.length) return false;
+    if (this.offline) this.snapshotPostInstall();
     const ok = this.cutFrom.every((net) => spawnSync(this.runtime.bin, ["network", "connect", net, this.name], { encoding: "utf8" }).status === 0);
-    if (ok) this.offline = false;
-    return ok;
+    if (ok) {
+      this.offline = false;
+      this.reconnectedOnline = true;
+      return true;
+    }
+    return this.postInstallSnapshot ? this.reconnectInFreshContainer() : false;
   }
 
   // The kernel's count of processes it stopped at this container's memory limit: cgroup v2's
@@ -421,11 +969,20 @@ export class ContainerSession {
     this.remove();
   }
 
-  // Removes the container and leaves the work tree as it is.
+  // Removes the container and any post-install confirmation snapshot images, leaving the work tree as it is.
   remove(): void {
     this.dropTeardown?.();
     this.dropTeardown = null;
     spawnSync(this.runtime.bin, ["rm", "-f", this.name], { encoding: "utf8" });
+    this.runningFromSnapshot = null;
+    if (this.postInstallSnapshot) {
+      spawnSync(this.runtime.bin, ["rmi", "-f", this.postInstallSnapshot], { encoding: "utf8", timeout: 60000 });
+      this.postInstallSnapshot = null;
+    }
+    for (const tag of this.staleSnapshots) {
+      spawnSync(this.runtime.bin, ["rmi", "-f", tag], { encoding: "utf8", timeout: 60000 });
+    }
+    this.staleSnapshots = [];
   }
 }
 

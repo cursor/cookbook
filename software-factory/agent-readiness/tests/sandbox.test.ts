@@ -269,12 +269,14 @@ describe("new fixtures on a host fallback", { concurrency: 2 }, () => {
   };
   const ran = (audit: { evidence: { command?: string }[] }) => audit.evidence.map((e) => e.command ?? "").filter(Boolean);
 
-  test("write-mode-lint: no write flag runs, lint passes before the build, and faults are planted", () => {
+  test("write-mode-lint: no write flag runs, lint and its canary pass before the build, and faults are planted", () => {
     const { audit } = host("write-mode-lint");
     assert.deepEqual(ran(audit).filter((c) => c.includes("--fix")), []);
     const lint = audit.evidence.find((e: { kind?: string }) => e.kind === "lint");
     assert.deepEqual([lint.command, lint.result], ["npm exec -c 'node scripts/lint.mjs'", "pass"]);
     assert.ok(audit.evidence.findIndex((e: { kind?: string }) => e.kind === "lint") < audit.evidence.findIndex((e: { kind?: string }) => e.kind === "build"), "lint before build");
+    const canary = audit.evidence.find((e: { canary?: { kind?: string } }) => e.canary?.kind === "lint");
+    assert.equal(canary?.result, "pass", `lint canary must pass before build writes dist/bundle.js: ${JSON.stringify(canary)}`);
     assert.match(audit.evidence.find((e: { condition?: string }) => e.condition === "faults").summary, /^caught \d+ of \d+ planted faults/);
   });
 

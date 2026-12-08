@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { constants, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -197,4 +198,97 @@ export function removeOrphanedTempDirs(dir: string = tmpdir()): string[] {
     if (tryRemoveTree(full)) removed.push(`temp folder ${full}`);
   }
   return removed;
+}
+
+export interface TrackedProcess {
+  pid: number;
+  label: string;
+  pgid?: number;
+}
+
+export function isDeadProcessState(state: string): boolean {
+  const trimmed = state.trim();
+  return !trimmed || trimmed.startsWith("Z") || trimmed.startsWith("X");
+}
+
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+  // A terminated child process waiting to be reaped by its parent remains in state Z (zombie)
+  // and still answers kill(pid, 0) with 0. Treat zombies as dead, not live orphans.
+  if (process.platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const afterComm = stat.slice(stat.lastIndexOf(")") + 1).trim();
+      if (isDeadProcessState(afterComm)) return false;
+    } catch {
+      return false;
+    }
+  } else if (process.platform !== "win32") {
+    const ps = spawnSync("ps", ["-o", "state=", "-p", String(pid)], { encoding: "utf8", timeout: 1000 });
+    if (!ps.error) {
+      if (ps.status !== 0 || isDeadProcessState(ps.stdout)) return false;
+    }
+  }
+  return true;
+}
+
+// Terminates a spawned service or process group cleanly (SIGTERM first, then SIGKILL after a short
+// synchronous spin wait) and reports whether any tracked process survived.
+export function killProcessTree(pid: number, graceMs = 1500, pgid?: number): { killed: boolean; stillAlive: boolean } {
+  if (!Number.isInteger(pid) || pid <= 0) return { killed: false, stillAlive: false };
+  const signalTarget = (sig: NodeJS.Signals): void => {
+    if (pgid && pgid > 0) {
+      try {
+        process.kill(-pgid, sig);
+      } catch {
+        // Fall through to direct pid kill if the process group already exited.
+      }
+    }
+    try {
+      process.kill(pid, sig);
+    } catch {
+      // Already exited.
+    }
+  };
+  if (!isProcessAlive(pid)) return { killed: true, stillAlive: false };
+  signalTarget("SIGTERM");
+  const deadline = Date.now() + Math.max(50, graceMs);
+  const shared = new Int32Array(new SharedArrayBuffer(4));
+  while (Date.now() < deadline && isProcessAlive(pid)) {
+    Atomics.wait(shared, 0, 0, 25);
+  }
+  if (isProcessAlive(pid)) {
+    signalTarget("SIGKILL");
+    const killDeadline = Date.now() + 500;
+    while (Date.now() < killDeadline && isProcessAlive(pid)) {
+      Atomics.wait(shared, 0, 0, 25);
+    }
+  }
+  const stillAlive = isProcessAlive(pid);
+  return { killed: !stillAlive, stillAlive };
+}
+
+export interface ZeroOrphanReport {
+  clean: boolean;
+  orphans: string[];
+}
+
+// Verifies that no tracked background service processes (nor any extra runtime resources reported
+// by an optional callback, such as sidecar containers or internal networks) remain alive.
+export function verifyZeroOrphans(tracked: TrackedProcess[], extraOrphans?: () => string[]): ZeroOrphanReport {
+  const orphans: string[] = [];
+  for (const proc of tracked) {
+    if (isProcessAlive(proc.pid)) orphans.push(`process ${proc.label} (pid ${proc.pid})`);
+  }
+  if (extraOrphans) {
+    for (const item of extraOrphans()) {
+      if (item && !orphans.includes(item)) orphans.push(item);
+    }
+  }
+  return { clean: orphans.length === 0, orphans };
 }

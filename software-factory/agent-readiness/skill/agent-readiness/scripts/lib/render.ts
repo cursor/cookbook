@@ -1,6 +1,6 @@
 import type { Rubric } from "./rubric.ts";
 import type { Level, ReportJson } from "./types.ts";
-import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, fmtDuration, levelResult, levelShort, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, waiverHint } from "./format.ts";
+import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, notAssessedLine, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, truncateSummary, unownedLine, waiverHint } from "./format.ts";
 
 export { scaleLine } from "./format.ts";
 
@@ -64,6 +64,12 @@ function explanationLines(r: ReportJson): string[] {
   if (ins.length) out.push("#### Agent instructions", "", "<details><summary>Every instruction item</summary>", "", head, "|---|---|---|---|---|---|", ...ins, "", "</details>", "");
   const saf = rows(["safety"]);
   if (saf.length) out.push("#### Safety findings", "", head, "|---|---|---|---|---|---|", ...saf, "");
+  const guidance = r.details.safetyGuidance ?? [];
+  if (guidance.length) {
+    out.push("#### Non-blocking safety guidance (fix / waive / ignore)", "", "| Finding | Recommended | Fix | Waive | Ignore |", "|---|---|---|---|---|");
+    for (const g of guidance) out.push(`| ${cell(g.subject)} (${cell(g.detail)}) | ${g.recommended} | ${cell(g.fix)} | ${cell(g.waive)} | ${cell(g.ignore)} |`);
+    out.push("");
+  }
   const w = r.waivers;
   if (w) {
     out.push("#### Waivers", "", `Read from ${w.file} at the audited commit${w.digest ? ` (sha256 ${w.digest.slice(0, 12)})` : ""}, never from the working copy. A waiver can't cover a Level 1 check.${w.ignored ? ` ${w.ignored.charAt(0).toUpperCase()}${w.ignored.slice(1)}.` : ""}`, "");
@@ -86,13 +92,21 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   out.push(`# Agent readiness: ${r.repo}`, "");
   if (r.preview) out.push(`> ${r.preview}`, "");
   for (const n of r.notices ?? []) out.push(`> **Action needed:** ${n.text}`, "");
+  const scopeList = r.audit.scopePaths?.length ? r.audit.scopePaths : r.audit.scopePath ? [r.audit.scopePath] : [];
+  if (r.audit.topic || scopeList.length > 0) {
+    const scopeParts: string[] = [];
+    if (r.audit.topic) scopeParts.push(`**Topic:** ${r.audit.topic}`);
+    if (scopeList.length > 0) scopeParts.push(`**Scope:** ${scopeList.map((s) => `\`${s}\``).join(", ")}`);
+    out.push(scopeParts.join(" | "), "");
+  }
 
   // Page 1: where the repo stands, what changed and what to do next. Measures, methodology and
   // provenance are in part 5 and "About this report".
   out.push("## 1. Where am I now", "", `**${ex.heading}.**${changeSummary(r) ? ` ${changeSummary(r)}.` : ""}`, "", `**${ex.headline}**`, "");
   const move = nextMove(r);
   out.push(move ? `> **Next move${move.step !== null ? `, step ${move.step}` : ""}:** ${move.title}${move.experimental ? " (experimental)" : ""}. ${move.unlocks} Effort and owner: ${move.effort}${move.decision ? ` Decision: ${move.decision}.` : ""}` : `> **Next move:** ${ex.ask}`, "");
-  out.push(ladderLine(r), "", `${levelDefinition(r) ?? "No level is marked: this audit couldn't give one."} ${EXPERIMENTAL_NOTE}${(markedLevel(r) ?? 0) >= 3 && r.details.levelRules.levels3and4 ? ` ${r.details.levelRules.levels3and4}.` : ""}`, "");
+  const expNote = levels3And4Scored(r) ? "" : ` ${EXPERIMENTAL_NOTE}`;
+  out.push(ladderLine(r), "", `${levelDefinition(r) ?? "No level is marked: this audit couldn't give one."}${expNote}${(markedLevel(r) ?? 0) >= 3 && r.details.levelRules.levels3and4 ? ` ${r.details.levelRules.levels3and4}.` : ""}`, "");
   if ((r.progress?.history.length ?? 0) > 2) out.push(trendLine(r), "");
   for (const n of pageNumbers(r)) out.push(`- **${n.label}:** ${n.value}. ${n.comparison}.`);
   out.push("");
@@ -108,6 +122,8 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     out.push("", "Share of changes: the component's share of changed files over the last 90 days.", "");
   }
   if (ex.unassessed) out.push(`- **Not assessed:** ${ex.unassessed.text}.${supportLink(ex.unassessed.supportDoc)}`, "");
+  const unowned = unownedLine(r);
+  if (unowned) out.push(`- **Unowned changes:** ${unowned}.`, "");
   const assumed = assumptionLines(r);
   if (assumed) out.push("<details><summary>What this audit assumed</summary>", "", ...assumed.map((a) => `- **${a.label}:** ${a.text}.`), "", "</details>", "");
 
@@ -137,8 +153,9 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   }
   r.actions.forEach((a, i) => {
     const item = r.roadmap.items.find((x) => x.id === a.itemId);
-    out.push(`### Step ${stepOf(r, a.itemId) ?? a.rank}: ${a.title} (${a.startNow ? "can start now" : i === 0 ? "do first" : "then"}${isExperimental(item?.level) ? ", experimental" : ""})`, "");
+    out.push(`### Step ${stepOf(r, a.itemId) ?? a.rank}: ${a.title} (${a.startNow ? "can start now" : i === 0 ? "do first" : "then"}${isExperimental(item?.level, r) ? ", experimental" : ""})`, "");
     out.push(`- **How it moves the needle:** ${a.movesTheNeedle}`, `- **Why it matters:** ${a.why}`, `- **Effort and owner:** ${a.effortAndOwner}`);
+    if (a.risk) out.push(`- **Risk:** ${a.risk.level} — ${a.risk.rationale}`);
     if (a.decision) out.push(`- **Decision needed:** ${a.decision}.`);
     if (a.dependsOn.length) out.push(`- **Depends on:** ${list(a.dependsOn)}`);
     const hint = waiverHint(r, a.itemId);
@@ -146,7 +163,23 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     if (a.evidence?.length) out.push(`- **Evidence:** ${a.evidence.map((e) => `\`${e}\``).join(", ")}`);
     out.push("");
   });
-  if (r.actions.length === 0) out.push(r.maturity.assessedComponents === 0 ? "No actions can be planned yet: no component could be assessed, so nothing was checked. Part 1 says why." : noResults ? "No actions can be planned yet: this audit has no real check results to plan from. Part 1 says why." : r.maturity.outcome === "blocked" ? `No actions are open: nothing in the repo blocks Level ${r.maturity.level + 1}. Proving it needs a rerun where this machine's limits don't apply, such as CI with Docker.` : "No actions are open.", "");
+  const engGaps = r.details.engineeringGaps ?? [];
+  if (engGaps.length) {
+    out.push("### Engineering gaps worth fixing next", "");
+    for (const g of engGaps) {
+      out.push(`- **${g.title}:** ${g.why} **Team payoff:** ${g.payoff} **Next step:** ${g.action}`);
+    }
+    out.push("");
+  }
+  const nonBlockingGuidance = r.details.safetyGuidance ?? [];
+  if ((markedLevel(r) ?? 0) >= 2 && nonBlockingGuidance.length) {
+    out.push("### Non-blocking safety items: fix, waive, or ignore", "");
+    for (const g of nonBlockingGuidance) {
+      out.push(`- **${g.subject}** (${g.detail}) — recommended: **${g.recommended}**. Fix: ${g.fix} Waive: ${g.waive} Ignore: ${g.ignore}`);
+    }
+    out.push("");
+  }
+  if (r.actions.length === 0) out.push(r.maturity.assessedComponents === 0 ? "No actions can be planned yet: no component could be assessed, so nothing was checked. Part 1 says why." : noResults ? "No actions can be planned yet: this audit has no real check results to plan from. Part 1 says why." : r.maturity.outcome === "blocked" ? `No actions are open: nothing in the repo blocks Level ${(r.maturity.level ?? 0) + 1}. Proving it needs a rerun where this machine's limits don't apply, such as CI with Docker.` : "No actions are open.", "");
 
   out.push("## 4. Roadmap to the max level", "");
   if (noResults) out.push("This audit added no steps, because it has no real check results to plan from. The roadmap is as the last audit left it.", "");
@@ -157,7 +190,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     const s = r.scale[L];
     const state = here !== null && here >= L ? "reached" : (here ?? -1) + 1 === L ? "next" : "later";
     const needs = L === 1 ? r.details.levelRules.level1 : L === 2 ? r.details.levelRules.level2 : `Level ${L} means: ${s.meaning.charAt(0).toLowerCase()}${s.meaning.slice(1).replace(/\.$/, "")}`;
-    out.push(`### Level ${L}, ${s.plain} (${state}${isExperimental(L) ? ", experimental" : ""})`, "", `${needs}.${L >= 3 && r.details.levelRules.levels3and4 ? ` ${r.details.levelRules.levels3and4}.` : ""}`, "");
+    out.push(`### Level ${L}, ${s.plain} (${state}${isExperimental(L, r) ? ", experimental" : ""})`, "", `${needs}.${L >= 3 && r.details.levelRules.levels3and4 ? ` ${r.details.levelRules.levels3and4}.` : ""}`, "");
     const items = groupedSteps(r.roadmap.items.filter((i) => i.level === L));
     if (items.length) out.push(...items.map(step), "");
     else if (state !== "reached") out.push(state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached.", "");
@@ -184,7 +217,11 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     if (r.progress.weakening) out.push(r.progress.weakening, "");
   }
   if (r.matrix.points.length) {
-    out.push(`Effort against impact (impact is the share of recent changes an action unblocks): ${r.matrix.points.map((p) => `${p.label} (${p.quadrant ? `${p.quadrant}: ` : ""}effort ${p.x <= 0.35 ? "small" : p.x <= 0.7 ? "medium" : "large"}, ${Math.round((p.impact ?? p.y) * 100)}%)`).join("; ")}.`, "");
+    out.push(`Effort against impact (impact is the share of recent changes an action unblocks): ${r.matrix.points.map((p) => {
+      const together = r.roadmap.items.find((i) => i.id === p.itemId)?.unlocks.includes(" together with ") ?? false;
+      const pctLabel = `${Math.round((p.impact ?? p.y) * 100)}%${together ? " shared" : ""}`;
+      return `${p.label} (${p.quadrant ? `${p.quadrant}: ` : ""}effort ${p.x <= 0.35 ? "small" : p.x <= 0.7 ? "medium" : "large"}, ${pctLabel})`;
+    }).join("; ")}.`, "");
   }
   for (const s of r.details.steps) {
     const a = r.actions.find((x) => x.itemId === s.itemId);
@@ -199,7 +236,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     const result = c.ok === false ? c.result.split("; ").map((part) => (/^(failed|toolchain|lockfile):/.test(part) ? `**${part}**` : part)).join("; ") : c.result;
     out.push(`| ${c.name} (\`${c.id}\`) | ${c.why}${src} | ${result} | ${c.evidence.slice(0, 6).map((e) => `\`${e}\``).join(", ")}${c.evidence.length > 6 ? ` and ${c.evidence.length - 6} more` : ""} |`);
   }
-  out.push("", `Not assessed by this rubric version, which is different from unknown: ${list(r.details.notAssessed.map((n) => n.charAt(0).toLowerCase() + n.slice(1)))}.`, "");
+  out.push("", notAssessedLine(r), "");
   const levelCell = (level: Level | null, couldBe: Level | null, unproven = false, status?: string) => levelResult({ level, couldBe, unproven, status }, (l) => levelWord(rubric, l));
   out.push("### Levels by component", "", `Repo shape: ${comps.shape === "sampled_monorepo" ? "monorepo, sampled (only the most active supported components are assessed)" : comps.shape}. Each component gets one standard level; scenarios someone added appear under the components they cover.`, "", "| Component | Path | Toolchain | Manifest | Lockfile | Share of changes | Level |", "|---|---|---|---|---|---|---|");
   const file = (f: string | null) => (f ? `\`${f}\`` : "none");
@@ -209,8 +246,11 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   }
   for (const c of comps.excluded) out.push(`| \`${c.id}\` | \`${c.path}\` | ${c.toolchain} | ${file(c.manifest)} | ${file(c.lockfile)} | ${c.reason.startsWith("not a component") ? "n/a" : `${Math.round(c.changeShare * 100)}%`} | not assessed: ${c.reason} |`);
   out.push("", `Repo level: ${levelResult({ level: noResults ? null : r.maturity.level, couldBe: null, unproven: r.maturity.unproven, status: r.maturity.status }, (l) => levelWord(rubric, l))}. ${r.maturity.rule}`, "");
+  if (unowned) out.push(`Unowned code share: ${unowned}.`, "");
+  const reach = faultReachLine(r);
+  if (reach) out.push(reach, "");
   if (r.maturity.capReasons.length) {
-    out.push(r.maturity.unproven ? "What keeps Level 1 unproven on this machine:" : `What holds the repo at Level ${r.maturity.level}:`, "");
+    out.push(r.maturity.unproven ? "What keeps Level 1 unproven on this machine:" : `What holds the repo at Level ${r.maturity.level ?? 0}:`, "");
     for (const c of r.maturity.capReasons) out.push(`- ${c.component === "*" ? "Repo" : `\`${c.component}\``}: ${c.label}, ${stateWord(c.state)} (${c.reason}).`);
     out.push("");
   }
@@ -234,7 +274,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   } else out.push("Not measured: outcomes need the external-systems tier and `readiness outcomes`.", "");
   const ho = r.details.heldOut;
   if (ho) {
-    out.push("### Held-out check on recent changes (reported, not scored)", "", ho.note, "");
+    out.push(ho.scored ? "### Held-out check on recent changes (Q6, scored for Level 3)" : "### Held-out check on recent changes (reported, not scored)", "", ho.note, "");
     for (const c of ho.components) out.push(`- **\`${c.component}\`:** ${c.summary}`);
     out.push("");
     const rows = ho.components.flatMap((c) => c.tasks.map((t) => `| \`${c.component}\` | \`${t.commit.slice(0, 7)}\` ${cell(t.subject)} | ${t.date} | ${cell(t.text)} | ${t.withTestsText} | ${t.heldBackText} |`));
@@ -257,8 +297,8 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   out.push("### Evidence log", "", "<details><summary>All evidence</summary>", "", "| ID | Check | Component | What ran | Result |", "|---|---|---|---|---|");
   for (const { row: e, current } of evidenceLog(r)) {
     const where = `${e.where}${typeof e.durationMs === "number" ? `, ${fmtDuration(e.durationMs)}` : ""}`;
-    const ran = e.ran === e.summary ? `(${where})` : `${e.ran.replace(/\|/g, "\\|").slice(0, 120)} (${where})`;
-    const result = `${e.result}: ${e.summary.replace(/\|/g, "\\|").slice(0, 160)}`;
+    const ran = e.ran === e.summary ? `(${where})` : `${truncateSummary(e.ran, 120).replace(/\|/g, "\\|")} (${where})`;
+    const result = `${e.result}: ${truncateSummary(e.summary, 240).replace(/\|/g, "\\|")}`;
     out.push(`| \`${e.id}\` | \`${e.check}\` | ${e.component ?? "repo"} | ${ran} | ${current ? result : `superseded by \`${e.supersededBy}\`; was ${result}`} |`);
   }
   const reruns = r.details.evidence.filter((e) => e.repro && !e.supersededBy);

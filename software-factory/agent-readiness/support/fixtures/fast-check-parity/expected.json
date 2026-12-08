@@ -1,0 +1,20 @@
+{
+  "purpose": "Fast-mode readiness check parity fixture: HEAD introduces a lint violation, an untested diff-scoped function, and a stale AGENTS.md command over HEAD~1. Both readiness check (side-effect-free) and readiness audit detect the same lint and instruction defects.",
+  "runs": [
+    {
+      "name": "default",
+      "level": 1,
+      "levels": {
+        "fast-check-parity": 1
+      },
+      "top": [
+        "commands:fast-check-parity",
+        "instructions:repo"
+      ],
+      "startNow": null,
+      "noBlocker": false,
+      "safety": "pass",
+      "diagnosis": "remove console.log"
+    }
+  ]
+}

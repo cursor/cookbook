@@ -8,7 +8,7 @@
         "rust-pricing": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:rust-pricing",
       "noBlocker": true,

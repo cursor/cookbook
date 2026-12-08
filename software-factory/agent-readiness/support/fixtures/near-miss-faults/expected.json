@@ -8,7 +8,7 @@
         "near-miss-faults": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:near-miss-faults",
       "noBlocker": true,

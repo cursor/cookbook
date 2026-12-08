@@ -1,10 +1,12 @@
 import { dirname, join } from "node:path";
 import type { Component } from "../types.ts";
 import { exists, readText, shellQuote, workspaceDirs } from "../util.ts";
+import { isMakeTestInvocation, isNonHermeticCommand, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { withInlineTests } from "./coverage.ts";
 import { braceSites, declaredBy, ownedFiles } from "./go.ts";
 import type { BraceSyntax } from "./go.ts";
 import type { Ecosystem, LanguageDef } from "./language.ts";
+import { universalToolchainPin } from "./toolchain-pins.ts";
 
 // Owned by the Go and Rust group.
 
@@ -73,9 +75,11 @@ export function toolchainFile(tree: string, dir: string): string | null {
 
 export function rustChannel(tree: string, dir: string): string | null {
   const file = toolchainFile(tree, dir);
-  if (!file) return null;
-  const text = readText(join(tree, file));
-  return text.match(/^\s*channel\s*=\s*["']([^"']+)["']/m)?.[1] ?? (/^[\w.-]+\s*$/.test(text.trim()) ? text.trim() : null);
+  if (file) {
+    const text = readText(join(tree, file));
+    return text.match(/^\s*channel\s*=\s*["']([^"']+)["']/m)?.[1] ?? (/^[\w.-]+\s*$/.test(text.trim()) ? text.trim() : null);
+  }
+  return universalToolchainPin(tree, dir, "rust")?.version ?? null;
 }
 
 // Pinned on Nov 15, 2026 (`docker buildx imagetools inspect`): multi-arch indexes with amd64 and arm64.
@@ -257,8 +261,8 @@ export function rustQuoted(text: string): Set<number> {
       let nest = 1;
       for (i += 2; i < n && nest > 0; i++) {
         if (text[i] === "\n") line++;
-        else if (text.startsWith("/*", i)) (nest++, i++);
-        else if (text.startsWith("*/", i)) (nest--, i++);
+        else if (text.startsWith("/*", i)) { nest++; i++; }
+        else if (text.startsWith("*/", i)) { nest--; i++; }
       }
       i--;
       span(from, line);
@@ -363,8 +367,8 @@ function skipAttribute(text: string, start: number): { end: number; newlines: nu
       let nest = 1;
       for (i += 2; i < n && nest > 0; i++) {
         if (text[i] === "\n") newlines++;
-        else if (text.startsWith("/*", i)) (nest++, i++);
-        else if (text.startsWith("*/", i)) (nest--, i++);
+        else if (text.startsWith("/*", i)) { nest++; i++; }
+        else if (text.startsWith("*/", i)) { nest--; i++; }
       }
       i--;
     } else if (ch === '"') {
@@ -427,8 +431,8 @@ export function rustTestLines(text: string): Set<number> {
       let nest = 1;
       for (i += 2; i < n && nest > 0; i++) {
         if (text[i] === "\n") line++;
-        else if (text.startsWith("/*", i)) (nest++, i++);
-        else if (text.startsWith("*/", i)) (nest--, i++);
+        else if (text.startsWith("/*", i)) { nest++; i++; }
+        else if (text.startsWith("*/", i)) { nest--; i++; }
       }
       i--;
     } else if (ch === '"') {
@@ -489,9 +493,9 @@ export function rustTestLines(text: string): Set<number> {
 }
 
 const GENERATED_PATH = /(^|\/)(target|tests|benches|examples)\//;
-// Integration tests under tests/, and a test module kept in its own file (`#[cfg(test)] mod tests;`
-// loads src/tests.rs or src/foo/tests.rs).
-const isRustTest = (f: string) => (/(^|\/)tests\/.+\.rs$/.test(f) || /(^|\/)src\/(.+\/)?tests\.rs$/.test(f)) && !/(^|\/)target\//.test(f);
+// Integration tests under tests/, and test modules kept in their own files (`#[cfg(test)] mod tests;`
+// loads src/tests.rs, src/foo/tests.rs, or src/foo_test.rs).
+const isRustTest = (f: string) => (/(^|\/)tests\/.+\.rs$/.test(f) || /(^|\/)src\/(.+\/)?(?:tests?|[^/]+_tests?)\.rs$/.test(f)) && !/(^|\/)target\//.test(f);
 const isRustSource = (f: string) => f.endsWith(".rs") && !GENERATED_PATH.test(f) && !/(^|\/)build\.rs$/.test(f) && !isRustTest(f);
 
 // The folder of the nearest Cargo.toml above a file: the crate it belongs to.
@@ -550,6 +554,15 @@ function compiledModules(tree: string, sources: string[]): (f: string) => boolea
   return (f) => !off.some((m) => f === `${m}.rs` || f.startsWith(`${m}/`) || f === m);
 }
 const INLINE_TESTS = /#\[cfg\(test\)\]/;
+const CARGO_TEST_CI = /^cargo(?:\s+\+[\w.-]+)?\s+(?:test|nextest\s+run)(?:\s|$)/;
+
+export function matchCiRustTest(cmd: string): string | null {
+  if (!isRunnableCiCommand(cmd)) return null;
+  const { body } = splitLeadingEnv(cmd);
+  if (CARGO_TEST_CI.test(body) && !/(?:^|\s)--no-run(?:\s|$)/.test(body)) return cmd.trim();
+  if (isMakeTestInvocation(body)) return cmd.trim();
+  return null;
+}
 
 export const rust: LanguageDef = {
   id: "rust",
@@ -570,11 +583,19 @@ export const rust: LanguageDef = {
   ecosystems: [cargo],
   checks: {
     weakening: { isTest: isRustTest, markers: null },
-    lockfiles: { diff: ["Cargo.lock"], secretScanSkips: [], foreign: null },
+    lockfiles: { diff: ["Cargo.lock"], secretScanSkips: ["Cargo.lock"], foreign: null },
     manifestScripts: null,
     tool: /^(cargo|rustc|rustup)$/,
     countedTests: isRustTest,
-    ciTest: null,
+    ciTest: (comp, ctx) => {
+      const hits = ctx
+        .ci()
+        .filter((c) => c.cwd === comp.path && !c.nonLinux && workflowRank(c.file) < 3)
+        .map((c, index) => ({ c, index, cmd: matchCiRustTest(c.command) }))
+        .filter((x): x is { c: typeof x.c; index: number; cmd: string } => x.cmd !== null)
+        .sort((a, b) => workflowRank(a.c.file) - workflowRank(b.c.file) || Number(isNonHermeticCommand(a.cmd)) - Number(isNonHermeticCommand(b.cmd)) || a.index - b.index);
+      return hits[0] ? { command: hits[0].cmd, source: `${hits[0].c.file}:${hits[0].c.line}` } : null;
+    },
   },
   mutation: {
     isTest: isRustTest,
@@ -593,7 +614,9 @@ export const rust: LanguageDef = {
     doctor: "cargo --version && rustc --version",
     pins: (tree, dir) => {
       const file = toolchainFile(tree, dir);
-      return file ? { found: [file], missing: [] } : { found: [], missing: ["the Rust toolchain (rust-toolchain.toml)"] };
+      if (file) return { found: [file], missing: [] };
+      const uni = universalToolchainPin(tree, dir, "rust");
+      return uni ? { found: [uni.file], missing: [] } : { found: [], missing: ["the Rust toolchain (rust-toolchain.toml)"] };
     },
     commands: (tree, comp) => {
       const ws = scope(tree, comp);

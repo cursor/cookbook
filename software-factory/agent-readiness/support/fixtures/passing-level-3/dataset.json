@@ -1,0 +1,842 @@
+{
+  "purpose": "Passing Level 3 synthetic dataset under rubric 2027-01 (scored Q6 >= 10 tasks, dual catch rates, Path A external fidelity, API breaking diff, safety.blast_radius, CI-at-HEAD, ci-attested seal, recorded owner, 14-day revert <= 5%, targets: null).",
+  "owner": "Platform team",
+  "targets": null,
+  "expectedVerdict": {
+    "repoLevel": 3,
+    "componentLevels": {
+      "orders-api": 3
+    }
+  },
+  "audit": {
+    "schema": "agent-readiness/audit@1",
+    "id": "aud-2027-03-01-1111111-l301",
+    "kind": "audit",
+    "createdAt": "2027-03-01T00:00:00Z",
+    "state": "sealed",
+    "rubric": "2027-01",
+    "tier": "external-systems",
+    "repo": {
+      "name": "passing-level-3",
+      "commit": "1111111111111111111111111111111111111111",
+      "dirtyTree": false
+    },
+    "skill": {
+      "version": "0.3.0",
+      "scriptsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "rubricDigest": "13f2fa84fa4b394e9deb50e76bba07b3c80f6bd016a6924f6c31fb5a226c1b6c",
+      "release": null
+    },
+    "seed": {
+      "value": "live",
+      "pinned": false
+    },
+    "clockPinned": false,
+    "profile": {
+      "repoType": "single",
+      "packageManager": "npm",
+      "manifests": [
+        "package.json"
+      ],
+      "lockfiles": [
+        "package-lock.json"
+      ],
+      "ciFiles": [
+        ".github/workflows/ci.yml"
+      ],
+      "instructionFiles": [
+        "AGENTS.md"
+      ],
+      "toolchain": {
+        "pinned": true,
+        "files": [
+          ".nvmrc"
+        ],
+        "missing": []
+      },
+      "environmentJson": null,
+      "components": [
+        {
+          "id": "orders-api",
+          "path": ".",
+          "language": "js",
+          "toolchain": "Node",
+          "manifest": "package.json",
+          "lockfile": "package-lock.json",
+          "packageManager": "npm",
+          "scripts": {
+            "build": "node scripts/build.mjs",
+            "lint": "node scripts/lint.mjs",
+            "test": "node --test",
+            "start": "node src/server.js"
+          },
+          "changes": 60,
+          "changeShare": 1,
+          "assessed": true,
+          "archetype": "service"
+        }
+      ],
+      "satellites": [],
+      "historyDays": 90,
+      "totalChanges": 60
+    },
+    "assets": [],
+    "contract": [
+      {
+        "id": "cmd-orders-api-install",
+        "kind": "install",
+        "component": "*",
+        "cwd": ".",
+        "command": "npm ci",
+        "source": "readiness",
+        "reason": "clean install",
+        "timeoutSec": 300
+      },
+      {
+        "id": "cmd-orders-api-build",
+        "kind": "build",
+        "component": "orders-api",
+        "cwd": ".",
+        "command": "npm run build",
+        "source": "package.json scripts.build",
+        "reason": "build",
+        "timeoutSec": 300
+      },
+      {
+        "id": "cmd-orders-api-lint",
+        "kind": "lint",
+        "component": "orders-api",
+        "cwd": ".",
+        "command": "npm run lint",
+        "source": "package.json scripts.lint",
+        "reason": "lint",
+        "timeoutSec": 300
+      },
+      {
+        "id": "cmd-orders-api-test",
+        "kind": "test",
+        "component": "orders-api",
+        "cwd": ".",
+        "command": "npm test",
+        "source": "package.json scripts.test",
+        "reason": "test",
+        "timeoutSec": 300
+      }
+    ],
+    "evidence": [
+      {
+        "id": "ev-001",
+        "checkId": "bootstrap.cold_replay",
+        "condition": "clean.install",
+        "component": "*",
+        "kind": "install",
+        "contractId": "cmd-orders-api-install",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "exitCode": 0,
+        "summary": "clean install passed",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-002",
+        "checkId": "bootstrap.cold_replay",
+        "condition": "clean.build",
+        "component": "orders-api",
+        "kind": "build",
+        "contractId": "cmd-orders-api-build",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "exitCode": 0,
+        "summary": "clean build passed",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-003",
+        "checkId": "verify.canonical_interface",
+        "condition": "commands",
+        "component": "orders-api",
+        "kind": "lint",
+        "contractId": "cmd-orders-api-lint",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "exitCode": 0,
+        "summary": "lint passed",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-004",
+        "checkId": "verify.canonical_interface",
+        "condition": "commands",
+        "component": "orders-api",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "command": "npm run lint",
+        "canary": {
+          "kind": "lint",
+          "file": "src/server.js",
+          "line": "function __readinessLintCanary() { var __unused = 1; if (true) { debugger; } return __unused == 1; }"
+        },
+        "summary": "lint canary caught planted violation",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-005",
+        "checkId": "bootstrap.cold_replay",
+        "condition": "clean.test",
+        "component": "orders-api",
+        "kind": "test",
+        "contractId": "cmd-orders-api-test",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "exitCode": 0,
+        "summary": "clean tests passed offline",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-006",
+        "checkId": "verify.behavioral_oracle",
+        "condition": "faults",
+        "component": "orders-api",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "estimate": {
+          "planted": 15,
+          "decided": 15,
+          "caught": 15,
+          "rate": 1,
+          "low": 0.7961166987025466,
+          "high": 1,
+          "verdict": "strong",
+          "carried": 0,
+          "carriedCaught": 0
+        },
+        "summary": "caught 15 of 15 planted faults (100%)",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-007",
+        "checkId": "bootstrap.cold_replay",
+        "condition": "toolchain",
+        "component": "*",
+        "strength": "static",
+        "where": "static",
+        "result": "pass",
+        "summary": "toolchain pinned in .nvmrc",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-008",
+        "checkId": "bootstrap.cold_replay",
+        "condition": "lockfile",
+        "component": "*",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "summary": "lockfile reproduced",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-009",
+        "checkId": "context.instructions_verified",
+        "condition": "instructions",
+        "component": "*",
+        "strength": "clean_replay",
+        "where": "container",
+        "image": "node:22-bookworm",
+        "result": "pass",
+        "summary": "all agent instructions verified",
+        "at": "2027-03-01T00:00:00Z"
+      },
+      {
+        "id": "ev-010",
+        "checkId": "safety.execution_boundary",
+        "condition": "safety",
+        "component": "*",
+        "strength": "static",
+        "where": "static",
+        "result": "pass",
+        "summary": "no blocking safety findings",
+        "at": "2027-03-01T00:00:00Z"
+      }
+    ],
+    "mutants": [],
+    "instructions": [
+      {
+        "id": "ins-1",
+        "source": "AGENTS.md",
+        "line": 5,
+        "kind": "command",
+        "text": "npm test",
+        "category": "replay",
+        "staticResult": "pass",
+        "result": "pass",
+        "reason": "passed in clean container"
+      }
+    ],
+    "safety": [],
+    "narration": null,
+    "signals": [
+      {
+        "id": "ci",
+        "label": "CI config",
+        "found": true,
+        "detail": ".github/workflows/ci.yml, and it runs tests"
+      },
+      {
+        "id": "targeted_tests",
+        "label": "A way to run one test file",
+        "found": true,
+        "detail": "orders-api: node --test takes file paths"
+      },
+      {
+        "id": "isolation",
+        "label": "Worktree and port isolation",
+        "found": true,
+        "detail": "dynamic ports and relative paths"
+      }
+    ],
+    "scenarios": [],
+    "environment": {
+      "containerRuntime": "docker",
+      "image": "node:22-bookworm",
+      "registryEnv": [],
+      "inheritEnv": false
+    },
+    "archetypes": {
+      "orders-api": {
+        "component": "orders-api",
+        "path": ".",
+        "archetype": "service",
+        "source": "structural",
+        "exempt": null,
+        "requiresServiceGates": true
+      }
+    },
+    "serviceChecks": {
+      "orders-api": [
+        {
+          "checkId": "service.emulated_deps",
+          "component": "orders-api",
+          "outcome": "pass",
+          "summary": "2 consecutive clean offline runs passed with resettable emulated Postgres"
+        },
+        {
+          "checkId": "service.offline_stubs",
+          "component": "orders-api",
+          "outcome": "pass",
+          "summary": "verified zero public egress offline (wiremock)"
+        },
+        {
+          "checkId": "service.boot_smoke",
+          "component": "orders-api",
+          "outcome": "pass",
+          "summary": "booted offline, passed readiness probe, verified E2E smoke, zero orphans"
+        },
+        {
+          "checkId": "service.migrations_and_contracts",
+          "component": "orders-api",
+          "outcome": "pass",
+          "summary": "migrations applied cleanly from empty DB; 1 API spec validated with zero drift"
+        },
+        {
+          "checkId": "api.external_fidelity",
+          "component": "orders-api",
+          "outcome": "pass",
+          "summary": "Path A contract-pinned local emulation verified with zero stub drift"
+        },
+        {
+          "checkId": "api.breaking_diff",
+          "component": "orders-api",
+          "outcome": "pass",
+          "summary": "0 breaking API changes across 1 spec compared to HEAD~1"
+        }
+      ]
+    },
+    "heldOut": {
+      "scored": true,
+      "window": {
+        "from": "2026-12-01",
+        "to": "2027-03-01"
+      },
+      "components": [
+        {
+          "component": "orders-api",
+          "state": "measured",
+          "reason": "12 evaluated tasks",
+          "candidates": 12,
+          "tasks": [
+            {
+              "commit": "c0000001",
+              "date": "2027-02-10",
+              "subject": "fix orders-api edge case 1",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000002",
+              "date": "2027-02-10",
+              "subject": "fix orders-api edge case 2",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000003",
+              "date": "2027-02-10",
+              "subject": "fix orders-api edge case 3",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000004",
+              "date": "2027-02-10",
+              "subject": "fix orders-api edge case 4",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000005",
+              "date": "2027-02-10",
+              "subject": "fix orders-api edge case 5",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000006",
+              "date": "2027-02-10",
+              "subject": "fix orders-api edge case 6",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000007",
+              "date": "2027-02-10",
+              "subject": "fix orders-api edge case 7",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000008",
+              "date": "2027-02-10",
+              "subject": "fix orders-api edge case 8",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000009",
+              "date": "2027-02-10",
+              "subject": "fix orders-api edge case 9",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000010",
+              "date": "2027-02-10",
+              "subject": "fix orders-api edge case 10",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000011",
+              "date": "2027-02-10",
+              "subject": "fix orders-api edge case 11",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            },
+            {
+              "commit": "c0000012",
+              "date": "2027-02-10",
+              "subject": "fix orders-api edge case 12",
+              "sourceFiles": [
+                "src/server.js"
+              ],
+              "testFiles": [
+                "test/server.test.js"
+              ],
+              "result": "eligible",
+              "why": "eligible",
+              "reason": "eligible",
+              "withTests": {
+                "planted": 3,
+                "caught": 3,
+                "survived": 0,
+                "notRun": 0
+              },
+              "heldBack": {
+                "planted": 3,
+                "caught": 2,
+                "survived": 1,
+                "notRun": 0
+              }
+            }
+          ],
+          "withTests": {
+            "planted": 36,
+            "caught": 33,
+            "survived": 3,
+            "notRun": 0
+          },
+          "heldBack": {
+            "planted": 36,
+            "caught": 24,
+            "survived": 12,
+            "notRun": 0
+          },
+          "durationMs": 12000,
+          "q6": {
+            "verdict": "met",
+            "evaluatedTasks": 12,
+            "minTasksRequired": 10,
+            "attritionRate": 0,
+            "cleanHeadFlakeRate": 0,
+            "nonQualifierCatchRate": 0.8333333333333334,
+            "reasons": []
+          }
+        }
+      ]
+    },
+    "blastRadius": {
+      "checkId": "safety.blast_radius",
+      "outcome": "pass",
+      "summary": "branch protection, CODEOWNERS over sensitive paths, and minimal CI permissions with OIDC verified"
+    },
+    "ciAtHead": {
+      "kind": "ci_at_head",
+      "commit": "1111111111111111111111111111111111111111",
+      "repoSlug": "example-org/passing-level-3",
+      "ciStatus": "pass",
+      "localPassed": true,
+      "parity": "aligned",
+      "verified": true,
+      "detail": "local audit and CI at 1111111 agree (both passed; 1 passing check)",
+      "checks": [
+        {
+          "source": "check_run",
+          "name": "ci / test",
+          "runState": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    "outcomes": {
+      "source": "gh",
+      "window": {
+        "from": "2027-02-01",
+        "to": "2027-03-01",
+        "days": 28
+      },
+      "filter": {
+        "branchPrefixes": [
+          "cursor/"
+        ],
+        "labels": [],
+        "authors": [],
+        "coAuthorTrailers": []
+      },
+      "agent": {
+        "opened": 25,
+        "merged": 22,
+        "firstTimeCiKnown": 24,
+        "firstTimeCiPass": 21,
+        "changesRequested": 2,
+        "medianDaysToMerge": 1,
+        "addingPaths": {},
+        "mergedByActivity": {},
+        "reverted": 1,
+        "revertKnown": 25
+      },
+      "control": {
+        "opened": 40,
+        "merged": 35,
+        "firstTimeCiKnown": 38,
+        "firstTimeCiPass": 31,
+        "changesRequested": 6,
+        "medianDaysToMerge": 1,
+        "addingPaths": {},
+        "mergedByActivity": {},
+        "reverted": 1,
+        "revertKnown": 35
+      },
+      "byComponent": {
+        "orders-api": {
+          "opened": 25,
+          "merged": 22,
+          "firstTimeCiKnown": 24,
+          "firstTimeCiPass": 21,
+          "changesRequested": 2,
+          "medianDaysToMerge": 1,
+          "addingPaths": {},
+          "mergedByActivity": {},
+          "reverted": 1,
+          "revertKnown": 25
+        }
+      },
+      "matchedAgentPrs": [],
+      "multiComponentPrs": 0,
+      "reverts": {
+        "days": 14,
+        "agent": [
+          {
+            "number": 109,
+            "revertedBy": "#115"
+          }
+        ],
+        "mergedRecently": 0
+      }
+    },
+    "sealed": {
+      "at": "2027-03-01T00:00:00Z",
+      "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "reportJsonDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "reportMdDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "keyed": true,
+      "attestation": "ci-attested",
+      "method": "hmac"
+    }
+  },
+  "history": [
+    {
+      "id": "rck-2027-02-24-1111110-rk01",
+      "kind": "recheck",
+      "date": "2027-02-24",
+      "commit": "1111110",
+      "rubric": "2027-01",
+      "scriptsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result": "passed",
+      "levels": {
+        "orders-api": 2
+      },
+      "repoLevel": 2,
+      "scenarioLevels": {},
+      "shares": {
+        "orders-api": 1
+      },
+      "active": [
+        "orders-api"
+      ],
+      "seedPinned": false,
+      "attestation": "ci-attested"
+    }
+  ]
+}

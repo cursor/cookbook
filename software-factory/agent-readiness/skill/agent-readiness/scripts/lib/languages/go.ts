@@ -2,8 +2,10 @@ import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Site } from "../mutate.ts";
 import { exists, readText } from "../util.ts";
+import { isMakeTestInvocation, isNonHermeticCommand, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { sameFolder } from "./coverage.ts";
 import type { Ecosystem, LanguageDef } from "./language.ts";
+import { universalToolchainPin } from "./toolchain-pins.ts";
 
 // Owned by the Go and Rust group.
 
@@ -200,11 +202,14 @@ const GO_MINORS = Object.keys(GO_IMAGES).map((t) => Number(t.match(/1\.(\d+)/)![
 
 const goMod = (tree: string, dir: string) => (exists(join(tree, dir, "go.mod")) ? readText(join(tree, dir, "go.mod")) : "");
 
-// The Go minor the module asks for: the higher of its go line and its toolchain line.
+// The Go minor the module asks for: the higher of its go line and its toolchain line,
+// falling back to universal version-manager pins (mise.toml, .mise.toml, .tool-versions).
 export function goMinor(tree: string, dir: string): number | null {
   const text = goMod(tree, dir);
   const minors = [text.match(/^go\s+1\.(\d+)/m)?.[1], text.match(/^toolchain\s+go1\.(\d+)/m)?.[1]].filter((x): x is string => Boolean(x)).map(Number);
-  return minors.length ? Math.max(...minors) : null;
+  if (minors.length) return Math.max(...minors);
+  const uni = universalToolchainPin(tree, dir, "go")?.version.match(/^(?:go)?1\.(\d+)/)?.[1];
+  return uni ? Number(uni) : null;
 }
 
 // The image's Go never fetches a newer toolchain (GOTOOLCHAIN=local), so the image is the first
@@ -240,6 +245,15 @@ const outsideModule = (f: string) => /(^|\/)(vendor|testdata)\//.test(f);
 const isGoTest = (f: string) => f.endsWith("_test.go") && !outsideModule(f);
 const isGoSource = (f: string) => f.endsWith(".go") && !f.endsWith("_test.go") && !outsideModule(f) && !GENERATED.test(f);
 
+const GO_TEST_CI = /^(?:go\s+test|gotestsum)(?:\s|$)/;
+
+export function matchCiGoTest(cmd: string): string | null {
+  if (!isRunnableCiCommand(cmd)) return null;
+  const { body } = splitLeadingEnv(cmd);
+  if (GO_TEST_CI.test(body) || isMakeTestInvocation(body)) return cmd.trim();
+  return null;
+}
+
 export const go: LanguageDef = {
   id: "go",
   label: "Go",
@@ -250,7 +264,7 @@ export const go: LanguageDef = {
     sources: [{ ext: /\.go$/, stack: "go", rank: 20 }],
     rootApp: { names: ["go.mod"], stack: "go", toolchain: "Go", suffix: "go", rank: 30 },
     runners: /\bgo\s+test\b|\bgotestsum\b/,
-    lockfiles: ["go.sum"],
+    lockfiles: ["go.sum", "go.work.sum"],
     projectName: (_tree, manifest, text) => (manifest === "go.mod" ? text.match(/^module\s+(\S+)/m)?.[1]?.split("/").pop() : undefined),
     // `go test ./...` stops at a nested go.mod: that folder is another module, built and tested apart.
     // One with no Go source, such as assets/ holding only a logo, only keeps its folder out of the module.
@@ -259,11 +273,19 @@ export const go: LanguageDef = {
   ecosystems: [goModules],
   checks: {
     weakening: { isTest: isGoTest, markers: null },
-    lockfiles: { diff: ["go.sum"], secretScanSkips: [], foreign: null },
+    lockfiles: { diff: ["go.sum", "go.work.sum"], secretScanSkips: [], foreign: null },
     manifestScripts: null,
-    tool: /^(go|gofmt|golangci-lint)$/,
+    tool: /^(go|gofmt|golangci-lint|gotestsum)$/,
     countedTests: isGoTest,
-    ciTest: null,
+    ciTest: (comp, ctx) => {
+      const hits = ctx
+        .ci()
+        .filter((c) => c.cwd === comp.path && !c.nonLinux && workflowRank(c.file) < 3)
+        .map((c, index) => ({ c, index, cmd: matchCiGoTest(c.command) }))
+        .filter((x): x is { c: typeof x.c; index: number; cmd: string } => x.cmd !== null)
+        .sort((a, b) => workflowRank(a.c.file) - workflowRank(b.c.file) || Number(isNonHermeticCommand(a.cmd)) - Number(isNonHermeticCommand(b.cmd)) || a.index - b.index);
+      return hits[0] ? { command: hits[0].cmd, source: `${hits[0].c.file}:${hits[0].c.line}` } : null;
+    },
   },
   mutation: {
     isTest: isGoTest,
@@ -281,7 +303,9 @@ export const go: LanguageDef = {
     doctor: "go version",
     pins: (tree, dir) => {
       const rel = dir === "." ? "go.mod" : `${dir}/go.mod`;
-      return /^go\s+1\.\d+/m.test(goMod(tree, dir)) ? { found: [rel], missing: [] } : { found: [], missing: ["the Go version (the go line in go.mod)"] };
+      if (/^go\s+1\.\d+/m.test(goMod(tree, dir))) return { found: [rel], missing: [] };
+      const uni = universalToolchainPin(tree, dir, "go");
+      return uni ? { found: [uni.file], missing: [] } : { found: [], missing: ["the Go version (the go line in go.mod)"] };
     },
     commands: (tree, comp) => {
       const vet = declaredBy(tree, comp.path, /\bgo vet\b/);

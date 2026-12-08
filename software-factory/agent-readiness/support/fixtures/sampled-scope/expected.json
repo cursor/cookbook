@@ -17,7 +17,7 @@
         "lima": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:alpha",
       "noBlocker": true,

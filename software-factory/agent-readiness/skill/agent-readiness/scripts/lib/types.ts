@@ -20,7 +20,18 @@ export type CondId =
   | "instructions"
   | "safety"
   | "toolchain"
-  | "lockfile";
+  | "lockfile"
+  | "service.emulated_deps"
+  | "service.offline_stubs"
+  | "service.boot_smoke"
+  | "service.migrations_and_contracts"
+  | "held_out"
+  | "api.external_fidelity"
+  | "api.breaking_diff"
+  | "safety.blast_radius"
+  | "ci_at_head"
+  | "revert_rate"
+  | "isolation";
 // blocked: a limit of this machine (a missing tool, no container runtime, a refused sudo) kept a
 // deciding check from running. It never counts against the repo, and it never counts as met.
 // not_measured (from 2026-12-beta, Nov 28 amendment): the audit lacked an input the condition is
@@ -31,6 +42,7 @@ export type Level = 0 | 1 | 2 | 3 | 4;
 export type CommandKind = "doctor" | "install" | "build" | "lint" | "typecheck" | "test" | "start";
 export type Where = "static" | "host" | "fresh_copy" | "disposable_vm" | "container";
 export type Result = "pass" | "fail" | "not_run";
+export type EvidenceResult = Result | "blocked";
 // Every language a file in scripts/lib/languages/ can score. A component's language picks its
 // language file; "other" is a component no language file scores.
 export type Language = "ts" | "js" | "py" | "go" | "rust" | "java" | "kotlin" | "csharp" | "php" | "ruby" | "other";
@@ -69,6 +81,9 @@ export interface Component {
   // Other signs the component has tests: a test runner it depends on, a script named for tests, a CI
   // step in its folder. Unset when the scan didn't look.
   testSignals?: string[];
+  // Component archetype and service-gate exemption (from rubric 2027-01 / D3=A).
+  archetype?: "library" | "cli" | "service" | "app" | "undetermined";
+  exempt?: "library_component" | null;
 }
 
 export interface Profile {
@@ -119,6 +134,12 @@ export interface ScanScope {
   // patterns ran over, without lockfiles, binary files and the skill's own. Absent in older audits.
   secrets: { scanned: number; total: number; read?: number };
   assetHistory: { read: number; total: number };
+  // First/single normalized repo-relative scope path when scoped with --scope (backwards compatible).
+  scopePath?: string;
+  // All normalized, deduplicated, non-nested repo-relative scope paths when scoped with --scope.
+  scopePaths?: string[];
+  // Optional sanitized semantic topic/intent label (--topic / --intent).
+  topic?: string;
 }
 
 export interface ScanBound {
@@ -192,7 +213,7 @@ export interface Evidence {
   contractId?: string;
   strength: Strength;
   where: Where;
-  result: Result;
+  result: EvidenceResult;
   command?: string;
   cwd?: string;
   image?: string;
@@ -211,9 +232,11 @@ export interface Evidence {
   // For a repo-wide command that failed, the components every failing file belongs to, when the
   // output names them all. The other components aren't failed by it.
   failedIn?: string[];
-  // A type-check canary: the known type error planted in `file`. exempt: the component's tests import
-  // no file of a language with a canary, so its type-check counts on its exit code alone.
-  canary?: { kind: "typecheck"; file: string | null; line?: string; exempt?: boolean };
+  // A type-check or lint canary: the known error planted in `file` (or `files` for 3-dir type canaries).
+  // exempt: the component has no eligible file for this canary, so the command counts on its exit code alone.
+  canary?: { kind: "typecheck" | "lint"; file: string | null; files?: string[]; line?: string; exempt?: boolean };
+  // Exemption tag for archetype-scoped service or API checks (e.g. "library_component").
+  exempt?: string;
   // The planted-fault estimate behind a faults result, from 2026-12-beta.
   estimate?: FaultEstimate;
   // For a test run: the runner's own counts, or "unread" when the output gave none the audit reads.
@@ -228,7 +251,7 @@ export interface Evidence {
 }
 
 export interface Diagnosis {
-  // missing_ref: a git ref or remote the audit's single-commit clean copy doesn't have, such as origin/main.
+  // missing_ref: a git ref, remote, or history object the audit's clean copy doesn't have (no remote or shallow source).
   // interactive: the command stopped at a prompt that wants a person's answer.
   // missing_library: a shared system library the code loads isn't in the image.
   // resource: the command ran out of memory or disk, a limit of this machine or the audit's container.
@@ -357,10 +380,12 @@ export interface Mutant {
   exitCodes: number[];
   // mutate.ts faultId(): kept with the site details, so it is revealed only at the seal.
   faultId?: string;
+  slice?: "fixed" | "fresh";
+  stratum?: string;
 }
 
 export interface Asset {
-  kind: "agents_md" | "skill" | "rules" | "hooks" | "environment" | "mcp" | "instructions";
+  kind: "agents_md" | "skill" | "rules" | "hooks" | "environment" | "mcp" | "instructions" | "plugin";
   path: string;
   authors: { name: string; commits: number }[];
   lastChanged: string | null;
@@ -515,12 +540,116 @@ export interface Audit {
   masked?: MaskedValue[];
   // Written by `readiness replay --held-out`; absent without the flag.
   heldOut?: HeldOutRecord;
-  sealed?: { at: string; digest: string; reportJsonDigest: string; reportMdDigest: string; reportHtmlDigest?: string; roadmapItemsDigest?: string; historyLineDigest?: string; keyed?: boolean };
+  // Archetype classification per component (rubric 2027-01 / D3=A).
+  archetypes?: Record<string, AuditArchetypeRecord>;
+  // Local service emulation, boot smoke, migrations/contracts, Path A external fidelity & API breaking diffs (rubric 2027-01).
+  serviceChecks?: Record<string, AuditServiceCheckRecord[]>;
+  // Programmatic blast-radius report (branch protection, CODEOWNERS, CI permissions/OIDC; rubric 2027-01).
+  blastRadius?: AuditBlastRadiusRecord;
+  // Local-to-CI parity verified at audited HEAD (rubric 2027-01).
+  ciAtHead?: AuditCiAtHeadRecord;
+  // Optional sealed team targets evaluated only at Level 4 (rubric 2027-01; never decides Level 3).
+  sealedTeamTargets?: { level: 4; targets: Targets; setBy: string; setAt: string; sealDigest: string } | null;
+  // Precomputed Level 4 statistical parity evaluations by component id (or "*" for repo-wide).
+  level4Outcomes?: Record<string, AuditLevel4OutcomeRecord>;
+  // Anchored `agent-readiness/history` ledger state for Level 4 contiguous 28-day ci-attested windows.
+  ledger?: AuditLedgerRecord;
+  sealed?: { at: string; digest: string; reportJsonDigest: string; reportMdDigest: string; reportHtmlDigest?: string; roadmapItemsDigest?: string; historyLineDigest?: string; keyed?: boolean; attestation?: "local" | "ci-attested"; method?: "unkeyed" | "hmac" | "oidc"; oidcIssuer?: string; oidcSubject?: string; oidcTokenDigest?: string };
+}
+
+export interface AuditArchetypeRecord {
+  component: string;
+  path: string;
+  archetype: "library" | "cli" | "service" | "app" | "undetermined";
+  source?: "policy" | "structural";
+  exempt: "library_component" | null;
+  requiresServiceGates: boolean | null;
+  signals?: string[];
+  backingStores?: string[];
+  externalApis?: string[];
+  settleBy?: SettleBy | null;
+}
+
+export interface AuditServiceCheckRecord {
+  checkId: "service.emulated_deps" | "service.offline_stubs" | "service.boot_smoke" | "service.migrations_and_contracts" | "api.external_fidelity" | "api.breaking_diff";
+  component: string;
+  outcome: "pass" | "not_met" | "blocked" | "exempt" | "undetermined";
+  summary: string;
+  exempt?: "library_component";
+  blockedReason?: string;
+  settleBy?: SettleBy;
+  details?: Record<string, unknown>;
+}
+
+export interface AuditBlastRadiusRecord {
+  checkId: "safety.blast_radius";
+  outcome: "pass" | "not_met" | "unknown";
+  summary: string;
+  issues?: { area: string; file: string; detail: string; severity: string }[];
+  branchProtection?: unknown;
+  codeowners?: unknown;
+  ciPermissions?: unknown;
+}
+
+export interface AuditCiAtHeadRecord {
+  kind: "ci_at_head";
+  commit: string;
+  repoSlug: string;
+  ciStatus: "pass" | "failed" | "pending" | "missing" | "unavailable";
+  localPassed: boolean;
+  parity: "aligned" | "local_pass_ci_fail" | "local_fail_ci_pass" | "ci_pending" | "ci_missing" | "unavailable";
+  verified: boolean;
+  detail: string;
+  checks?: { source?: "check_run" | "commit_status"; name: string; runState?: string; status?: string; conclusion: string; url?: string }[];
+}
+
+export interface AuditLevel4OutcomeRecord {
+  verdict: "met" | "not_met" | "not_measured";
+  teamTargetsApplyToLevel: 4;
+  lookback?: { requestedDays: number; effectiveDays: number; from: string; to: string; widened: boolean; reason: string | null };
+  agent: { opened: number; merged: number };
+  control: { opened: number; merged: number };
+  revertGate?: { met: boolean; measured: boolean; reasons: string[]; unavailable?: string };
+  reviewCapacity?: { met: boolean; reasons: string[] };
+  teamTargets?: { applied: boolean; validSeal: boolean; met: boolean; reasons: string[] } | null;
+  reasons: string[];
+}
+
+export interface AuditLedgerAnchorRecord {
+  anchored: boolean;
+  componentId: string;
+  requiredWindows: number;
+  windowDays: number;
+  windows: { auditId: string; from: string; to: string; spanDays: number; attestation: "local" | "ci-attested"; rechecksInWindow: number; failedRechecks: number; weeklyCovered: boolean }[];
+  ciAttestedLineage: boolean;
+  contiguous: boolean;
+  weeklyRechecksValid: boolean;
+  reasons: string[];
+}
+
+export interface AuditWeeklyRecheckRecord {
+  due: boolean;
+  current: boolean;
+  ciAttested: boolean;
+  lastAuditId: string | null;
+  lastAuditDate: string | null;
+  lastRecheckId: string | null;
+  lastRecheckDate: string | null;
+  daysSinceLastVerification: number | null;
+  maxIntervalDays: number;
+  lineageValid: boolean;
+  reasons: string[];
+}
+
+export interface AuditLedgerRecord {
+  branch: string;
+  byComponent?: Record<string, AuditLedgerAnchorRecord>;
+  weeklyRecheck?: AuditWeeklyRecheckRecord | null;
 }
 
 // found is null when the signal doesn't apply, for example no AGENTS.md to measure.
 export interface Signal {
-  id: "ci" | "targeted_tests" | "env_sample" | "isolation" | "agents_md_length" | "drive_app";
+  id: "ci" | "targeted_tests" | "env_sample" | "isolation" | "agents_md_length" | "drive_app" | "flaky_tests";
   label: string;
   found: boolean | null;
   detail: string;
@@ -555,6 +684,12 @@ export interface Fix {
 }
 
 export type RoadmapStatus = "done" | "in_progress" | "next" | "start_now" | "waiting" | "later";
+export type RiskLevel = "critical" | "high" | "medium" | "low";
+
+export interface RoadmapRisk {
+  level: RiskLevel;
+  rationale: string;
+}
 
 export interface RoadmapItem {
   id: string;
@@ -576,6 +711,7 @@ export interface RoadmapItem {
   steps: { title: string; detail: string }[];
   expected: { outcome: string; watch: Watch };
   evidence: string[];
+  risk?: RoadmapRisk;
   createdAt: string;
   createdBy: string;
   closedAt: string | null;
@@ -594,6 +730,8 @@ export interface Roadmap {
   schema: "agent-readiness/roadmap@1";
   owner: string | null;
   targets: Targets | null;
+  // Optional sealed Level 4 team targets produced by `readiness roadmap targets` under rubric 2027-01.
+  sealedTeamTargets?: { level: 4; targets: Targets; setBy: string; setAt: string; sealDigest: string } | null;
   items: RoadmapItem[];
   updatedBy: string;
   updatedAt: string;
@@ -626,6 +764,9 @@ export interface HistoryLine {
   seedPinned: boolean;
   // SA_READINESS_NOW set the audit's clock: an eval run, like a pinned seed.
   clockPinned?: boolean;
+  attestation?: "local" | "ci-attested";
+  parentAuditId?: string;
+  sealDigest?: string;
 }
 
 export interface RateValue {
@@ -658,14 +799,20 @@ export interface ReportJson {
     // unsigned: an unkeyed digest that shows edits but not who sealed it. keyed: an HMAC only the
     // holder of SA_READINESS_SEAL_KEY can produce.
     integrity?: "unsigned" | "keyed";
+    // First/single normalized repo-relative scope path when the audit was scoped with --scope.
+    scopePath?: string;
+    // All normalized, deduplicated, non-nested scope paths when the audit was scoped with --scope.
+    scopePaths?: string[];
+    // Optional sanitized semantic topic/intent label (--topic / --intent).
+    topic?: string;
   };
   scale: { level: Level; name: string; plain: string; meaning: string; measuredBy: string }[];
   // What the audit took as given, shown on the first screen.
   assumptions?: ReportAssumptions;
   scenarios: { id: ScenarioId; label: string; components: string[] }[];
-  // Tier 1: the repo rollup.
+  // Tier 1: the repo rollup. level is null when no component could be assessed or no real check ran.
   maturity: {
-    level: Level;
+    level: Level | null;
     rule: string;
     couldBe: Level | null;
     couldBeReason: string | null;
@@ -692,8 +839,8 @@ export interface ReportJson {
     shape: "single" | "monorepo" | "sampled_monorepo";
     included: ComponentLevel[];
     // placement: a component this audit doesn't assess, a satellite of one, or a manifest the scan
-    // couldn't place.
-    excluded: { id: string; path: string; toolchain: string; manifest: string | null; lockfile: string | null; changeShare: number; placement?: "component" | "satellite" | "unplaced"; reason: string }[];
+    // couldn't place. level is null to distinguish unscored/unsupported stacks from genuine Level 0.
+    excluded: { id: string; path: string; toolchain: string; manifest: string | null; lockfile: string | null; changeShare: number; placement?: "component" | "satellite" | "unplaced"; level?: null; reason: string }[];
     // The share of recent changes that lie in no component or satellite, and the folders holding most.
     unownedShare?: number;
     unownedTop?: string[];
@@ -775,6 +922,49 @@ export interface CapReason {
 
 export type ProofEnvKind = "container" | "disposable_vm" | "host";
 
+export interface FaultReach {
+  reached: number;
+  planted?: number;
+  total: number;
+}
+
+export type PostLevel2GapKind = "toolchain" | "env_sample" | "missed_faults" | "targeted_tests" | "cursor_setup" | "drive_app" | "lockfile";
+
+export interface PostLevel2Gap {
+  id: string;
+  kind: PostLevel2GapKind;
+  title: string;
+  why: string;
+  payoff: string;
+  action: string;
+}
+
+export type SafetyDisposition = "fix" | "waive" | "ignore";
+
+export interface SafetyGuidanceItem {
+  findingId: string;
+  subject: string;
+  kind: SafetyFinding["kind"];
+  detail: string;
+  recommended: SafetyDisposition;
+  fix: string;
+  waive: string;
+  ignore: string;
+}
+
+export interface FlakySignalItem {
+  component: string;
+  command: string | null;
+  detail: string;
+  evidence: string[];
+}
+
+export interface FlakyReport {
+  detected: boolean;
+  summary: string;
+  items: FlakySignalItem[];
+}
+
 // level is null when the audit has no real results to give one from, or the component's Level 1 is
 // undetermined.
 export interface ComponentLevel {
@@ -794,6 +984,8 @@ export interface ComponentLevel {
   settleBy: SettleBy | null;
   capReasons: CapReason[];
   scenarios: { id: ScenarioId; label: string; level: Level | null; couldBe: Level | null; unproven: boolean }[];
+  // How many source files the fault check reached out of the component's source files, when recorded.
+  faultReach?: FaultReach | null;
 }
 
 export interface ReportAction {
@@ -813,6 +1005,7 @@ export interface ReportAction {
   effort: Effort;
   // The evidence rows the roadmap item was raised from.
   evidence?: string[];
+  risk?: RoadmapRisk;
 }
 
 export interface ReportRoadmapItem {
@@ -825,6 +1018,7 @@ export interface ReportRoadmapItem {
   decision: string | null;
   // The level of the scale this step is part of reaching; null for steps that serve every level.
   level?: Level | null;
+  risk?: RoadmapRisk;
 }
 
 // What changed against the audit before this one, from its sealed report.
@@ -839,6 +1033,12 @@ export interface ReportChanges {
   checks: { id: string; name: string; from: boolean | null; to: boolean | null }[];
 }
 
+export interface ReportBaseline {
+  audit: string;
+  date: string;
+  repoLevel: Level | null;
+}
+
 export interface ReportProgress {
   history: { date: string; kind: string; result: string; note: string | null; levels: Record<string, Level | null>; repoLevel: Level | null; rubric: string }[];
   closed: { title: string; closed: string; expected: string; observed: string }[];
@@ -846,6 +1046,8 @@ export interface ReportProgress {
   rubricChanges: { date: string; from: string; to: string }[];
   // Null when the previous audit's sealed report isn't readable here.
   changes?: ReportChanges | null;
+  // First (baseline) audit in history when distinct from the previous audit, for cumulative delta.
+  baseline?: ReportBaseline | null;
 }
 
 export interface ReportDetails {
@@ -871,6 +1073,12 @@ export interface ReportDetails {
   assets: { kind: string; path: string; authors: string[]; lastChanged: string | null; status: string; ok: boolean }[];
   missingAssets: string[];
   signals: Signal[];
+  // Concrete engineering gaps worth fixing once Level 2 passes, with explicit payoff.
+  engineeringGaps?: PostLevel2Gap[];
+  // Explicit fix / waive / ignore guidance for non-blocking safety items listed for review.
+  safetyGuidance?: SafetyGuidanceItem[];
+  // Flaky test rerun evidence observed during the audit (Part 5 signal).
+  flaky?: FlakyReport | null;
   // Every row, current or not; supersededBy names the row that is now the result for the same check,
   // component and command. repro reruns the step from a clean checkout, or is null when nothing ran.
   evidence: { id: string; check: string; component: string | null; ran: string; where: string; result: string; summary: string; durationMs?: number | null; repro?: string | null; supersededBy?: string | null }[];
@@ -921,10 +1129,20 @@ export interface HeldOutComponent {
   withTests: FaultTally;
   heldBack: FaultTally;
   durationMs: number;
+  // Present under rubric 2027-01 when held-out Q6 runs in scored mode.
+  q6?: {
+    verdict: "met" | "not_met" | "not_measured" | "blocked";
+    evaluatedTasks: number;
+    minTasksRequired: number;
+    attritionRate: number;
+    cleanHeadFlakeRate: number;
+    nonQualifierCatchRate: number | null;
+    reasons: string[];
+  };
 }
 
 export interface HeldOutRecord {
-  scored: false;
+  scored: boolean;
   window: { from: string; to: string };
   components: HeldOutComponent[];
 }

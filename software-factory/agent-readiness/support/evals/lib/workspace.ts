@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { installGuard } from "../../../skill/agent-readiness/scripts/lib/guard.ts";
 import { skillDigest } from "../../../skill/agent-readiness/scripts/lib/workspace.ts";
 import { SKILL, commitAll, materialize, materializePrs } from "../../tools/fixture.ts";
@@ -32,10 +32,38 @@ export function prepare(c: EvalCase, opts: { skill?: boolean } = {}): Workspace 
     if (execFileSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf8" }).trim()) commitAll(dir, "Case setup", 0, now);
   }
   ws.headBefore = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
-  if (c.prs) copyFileSync(materializePrs(c.fixture, now, c.prs), join(root, "prs.json"));
+  if (c.prs) {
+    const prs = materializePrs(c.fixture, now, c.prs);
+    try {
+      copyFileSync(prs, join(root, "prs.json"));
+    } finally {
+      rmSync(dirname(prs), { recursive: true, force: true });
+    }
+  }
   writeFileSync(join(root, "eval.env"), Object.entries(caseEnv(c)).map(([k, v]) => `export ${k}=${JSON.stringify(v)}`).join("\n") + "\n");
   writeFileSync(join(root, "case.json"), JSON.stringify({ id: c.id, fixture: c.fixture, dir, now, headBefore: ws.headBefore, skillDigestBefore: ws.skillDigestBefore, prompts: c.turns.map((t) => fillPrompt(t.prompt, ws)), env: caseEnv(c) }, null, 2));
   return ws;
+}
+
+// Removes the temporary eval workspace root (`eval-*` under tmpdir()) created by prepare().
+// Safe to call more than once; ignores paths outside tmpdir() or without the `eval-` prefix.
+export function cleanupWorkspace(ws: Workspace | string): boolean {
+  const dir = typeof ws === "string" ? ws : ws.dir;
+  if (!dir) return false;
+  const root = dirname(resolve(dir));
+  if (!basename(root).startsWith("eval-")) return false;
+  const tmp = resolve(tmpdir());
+  let inTmp = dirname(root) === tmp;
+  if (!inTmp && existsSync(root)) {
+    try {
+      inTmp = dirname(realpathSync(root)) === realpathSync(tmp);
+    } catch {
+      inTmp = false;
+    }
+  }
+  if (!inTmp) return false;
+  rmSync(root, { recursive: true, force: true });
+  return true;
 }
 
 function harnessCommitsFile(ws: Workspace): string {

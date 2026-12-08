@@ -8,7 +8,7 @@
         "poetry-only": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:poetry-only",
       "noBlocker": true,

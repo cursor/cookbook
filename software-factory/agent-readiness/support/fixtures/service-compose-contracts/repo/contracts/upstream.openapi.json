@@ -1,0 +1,16 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Upstream Payments API",
+    "version": "2026.10.0"
+  },
+  "paths": {
+    "/v1/charges": {
+      "post": {
+        "responses": {
+          "200": { "description": "Charge created" }
+        }
+      }
+    }
+  }
+}

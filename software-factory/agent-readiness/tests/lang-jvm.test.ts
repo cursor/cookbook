@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import { ContainerSession, HOME_DIR, copyPipeline, detectRuntime, hostUser } from "../skill/agent-readiness/scripts/lib/container.ts";
 import { commandTimeout, discoverContract, imagePlan, toolchainCopies } from "../skill/agent-readiness/scripts/lib/contract.ts";
 import { ecosystemOf } from "../skill/agent-readiness/scripts/lib/languages/index.ts";
-import { JDKS, JVM_HOME, MAVEN_TEST_CLASSES, cLikeQuoted, cLikeSites, enforcedJava, extraJdks, jdkFor, jvm, jvmTestCounts, registerJdks } from "../skill/agent-readiness/scripts/lib/languages/jvm.ts";
+import { JDKS, JVM_HOME, MAVEN_TEST_CLASSES, cLikeQuoted, cLikeSites, enforcedJava, extraJdks, jdkFor, jvm, jvmTestCounts, matchCiJvmTest, registerJdks } from "../skill/agent-readiness/scripts/lib/languages/jvm.ts";
 import { targetFiles, testFiles } from "../skill/agent-readiness/scripts/lib/mutate.ts";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { toolchainsNote } from "../skill/agent-readiness/scripts/lib/model.ts";
@@ -396,5 +396,30 @@ describe("JVM and C#: fault sites and quoting", () => {
     const cs = ["var s = @\"line one", "if (x > 1) \"\"quoted\"\"", "end\";", "var t = \"if (a > 1)\";"].join("\n");
     assert.deepEqual([...cLikeQuoted(cs, true)].sort(), [0, 1, 2]);
     assert.deepEqual([...cLikeQuoted(cs, false)].sort(), [], "without verbatim strings, @\" is an ordinary string");
+  });
+
+  test("JVM checks.ciTest detects Gradle and Maven test commands, respects -x test, and excludes build output from test files", () => {
+    assert.deepEqual(matchCiJvmTest("./gradlew test --info"), { command: "./gradlew test --info", priority: 0 });
+    assert.deepEqual(matchCiJvmTest("./gradlew :core:jvmTest"), { command: "./gradlew :core:jvmTest", priority: 0 });
+    assert.equal(matchCiJvmTest("./gradlew check -x test -x check"), null);
+    assert.equal(matchCiJvmTest("./mvnw test -DskipTests"), null);
+
+    const dir = repo({
+      "build.gradle.kts": "plugins { java }\n",
+      gradlew: "#!/bin/sh\n",
+      ".github/workflows/ci.yml": "jobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./gradlew test -Pci=true\n",
+    });
+    const testCmd = hooks.commands(dir, { path: "." } as never).find((c) => c.kind === "test")!;
+    assert.equal(testCmd.tier, "ci");
+    assert.match(testCmd.command, /\.\/gradlew --no-daemon --offline test -Pci=true$/);
+
+    const ctx = { ci: () => [{ file: ".github/workflows/ci.yml", line: 5, cwd: ".", command: "./gradlew test -Pci=true", env: {} }] } as never;
+    assert.deepEqual(jvm.checks.ciTest!({ id: "app", path: "." } as never, ctx), { command: "./gradlew test -Pci=true", source: ".github/workflows/ci.yml:5" });
+
+    assert.equal(jvm.checks.countedTests!("src/main/java/TestOrder.java"), true);
+    assert.equal(jvm.checks.countedTests!("src/main/java/OrderTestCase.java"), true);
+    assert.equal(jvm.checks.countedTests!("build/generated-tests/OrderTest.java"), false);
+    assert.ok(jvm.checks.lockfiles.diff?.includes("libs.versions.toml"));
+    assert.ok(jvm.checks.lockfiles.diff?.includes("verification-metadata.xml"));
   });
 });

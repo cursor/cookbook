@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { DISPOSABLE_QUESTION, canCutNetwork, classifyMachine, detectDisposableVm, disposableAnswer, parseCanary, provesIn, runCanary, unclearMachineNote } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
 import type { DisposableAnswer, MachineProbe, VmDetection } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
-import { NETWORK_ON, checkExecutors, evidenceFromPhase, hostExecutor, newBudget, recordNetwork, replay, runContract, vmExecutor } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import { NETWORK_ON, checkExecutors, evidenceFromPhase, hostExecutor, isTrustedDisposableVm, newBudget, recordNetwork, replay, runContract, vmExecutor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { Executor, Executors } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { latestRubricVersion, loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
@@ -310,5 +310,54 @@ describe("proof environments", () => {
     const tree = JSON.parse(readFileSync(join(repo, ".agent-readiness/work", open, "local.json"), "utf8")).tree as string;
     assert.equal(existsSync(tree), true);
     execFileSync("git", ["status", "--porcelain"], { cwd: repo });
+  });
+
+  test("auto-detected disposable cloud VMs run without --allow-host, host_mode, or medium confidence cap; declared VMs keep all three", { timeout: 5 * 60 * 1000 }, async () => {
+    const declaredVm: VmDetection = { kind: "declared", label: "a machine the user declared disposable", signals: ['declared by the user ("my box")'] };
+    assert.equal(isTrustedDisposableVm(CLOUD_VM, rubric), true);
+    assert.equal(isTrustedDisposableVm(declaredVm, rubric), false);
+    assert.equal(isTrustedDisposableVm(null, rubric), false);
+    assert.equal(isTrustedDisposableVm(CLOUD_VM, loadRubric("2026-11-beta")), false);
+
+    // Auto-detected cloud VM without --allow-host
+    const repo = materialize("healthy-node");
+    for (const step of [["init", "--tier", "local-exec"], ["scan"]]) assert.equal(readiness(repo, step).code, 0, step.join(" "));
+    const { audit, local, paths: p } = loadDraft(repo);
+    await replay(audit, repo, local.tree, loadRubric(audit.rubric), { runtime: "none", allowHost: false, vm: CLOUD_VM, mutants: false, instructions: false, budgetComponentMinutes: 15, budgetTotalMinutes: 60, log: () => {} });
+    saveDraft(p, audit);
+    assert.equal(readiness(repo, ["seal"]).code, 0);
+    const report = JSON.parse(readFileSync(join(repo, ".agent-readiness/latest/report.json"), "utf8"));
+    const stored = JSON.parse(readFileSync(join(repo, ".agent-readiness/history/audits", report.audit.id, "audit.json"), "utf8")) as Audit;
+    assert.equal(stored.environment.hostMode, undefined, "no hostMode flag on auto-detected cloud VM");
+    assert.equal(stored.safety.find((s) => s.kind === "host_mode"), undefined, "no host_mode safety finding");
+    assert.equal(stored.environment.proofEnv?.kind, "disposable_vm");
+    assert.equal(stored.environment.proofEnv?.proves, true);
+    assert.ok(stored.evidence.filter((e) => e.kind === "test").every((e) => e.where === "disposable_vm" && e.strength === "clean_replay"));
+    if (stored.environment.proofEnv?.network === "cut") {
+      assert.ok(!report.maturity.confidence.reasons.some((r: string) => /disposable VM as provisioned/.test(r)), "auto-detected cloud VM has no disposable-VM confidence cap");
+    }
+
+    // User-declared VM still requires --allow-host, emits host_mode, and caps confidence at medium
+    const declaredRepo = materialize("healthy-node");
+    for (const step of [["init", "--tier", "local-exec"], ["scan"]]) assert.equal(readiness(declaredRepo, step).code, 0, step.join(" "));
+    const dBlocked = loadDraft(declaredRepo);
+    await replay(dBlocked.audit, declaredRepo, dBlocked.local.tree, loadRubric(dBlocked.audit.rubric), { runtime: "none", allowHost: false, vm: declaredVm, mutants: false, instructions: false, budgetComponentMinutes: 15, budgetTotalMinutes: 60, log: () => {} });
+    assert.ok(dBlocked.audit.environment.notRun?.includes("--allow-host"), "declared VM without --allow-host must not run");
+
+    const dAllowed = loadDraft(declaredRepo);
+    await replay(dAllowed.audit, declaredRepo, dAllowed.local.tree, loadRubric(dAllowed.audit.rubric), { runtime: "none", allowHost: true, vm: declaredVm, mutants: false, instructions: false, budgetComponentMinutes: 15, budgetTotalMinutes: 60, log: () => {} });
+    saveDraft(dAllowed.paths, dAllowed.audit);
+    assert.equal(readiness(declaredRepo, ["seal"]).code, 0);
+    const dReport = JSON.parse(readFileSync(join(declaredRepo, ".agent-readiness/latest/report.json"), "utf8"));
+    const dStored = JSON.parse(readFileSync(join(declaredRepo, ".agent-readiness/history/audits", dReport.audit.id, "audit.json"), "utf8")) as Audit;
+    assert.equal(dStored.environment.hostMode, true);
+    assert.ok(dStored.safety.some((s) => s.kind === "host_mode"));
+    if (dStored.environment.proofEnv?.network === "cut") {
+      assert.ok(dReport.maturity.confidence.reasons.some((r: string) => /user-declared disposable VM/.test(r)), JSON.stringify(dReport.maturity.confidence));
+    } else {
+      assert.equal(dReport.maturity.confidence.level, "low", JSON.stringify(dReport.maturity.confidence));
+      assert.ok(dReport.maturity.confidence.reasons.some((r: string) => /blocked on this machine/.test(r)), JSON.stringify(dReport.maturity.confidence));
+    }
+    assert.notEqual(dReport.maturity.confidence.level, "high");
   });
 });

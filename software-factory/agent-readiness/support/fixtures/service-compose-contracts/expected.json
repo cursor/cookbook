@@ -1,0 +1,19 @@
+{
+  "purpose": "Full service component with declarative --internal compose sidecar, live boot/smoke server, DB migrations + OpenAPI spec validation, Path A external-API contract pinning, and safety.blast_radius governance controls (CODEOWNERS, branch protection ruleset, minimal CI permissions + OIDC). In Docker with the compose sidecar it passes all Level 2 service gates and reaches Level 2.",
+  "runs": [
+    {
+      "name": "default",
+      "level": 2,
+      "levels": {
+        "service-compose-contracts": 2
+      },
+      "top": [],
+      "startNow": "delegate:service-compose-contracts",
+      "noBlocker": true,
+      "safety": "pass",
+      "notAssessed": [
+        "infra"
+      ]
+    }
+  ]
+}

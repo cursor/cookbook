@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { activeComponents } from "../skill/agent-readiness/scripts/lib/levels.ts";
-import { updateRoadmap } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
+import { activeComponents, partialCoverage } from "../skill/agent-readiness/scripts/lib/levels.ts";
+import { buildReport } from "../skill/agent-readiness/scripts/lib/model.ts";
+import { renderRoadmapRisk, riskOf, roadmapRiskReport, updateRoadmap } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
 import type { RoadmapContext } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
+import { validateAgainst } from "../skill/agent-readiness/scripts/lib/schema.ts";
 import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
-import type { Audit, Roadmap } from "../skill/agent-readiness/scripts/lib/types.ts";
+import { compute, danglingEvidence } from "../skill/agent-readiness/scripts/lib/seal.ts";
+import type { Audit, HistoryLine, Roadmap } from "../skill/agent-readiness/scripts/lib/types.ts";
 import type { AuditSpec } from "./helpers.ts";
 import { makeAudit, outcomes, stats } from "./helpers.ts";
 
@@ -139,5 +142,117 @@ describe("roadmap", () => {
     const api = third.roadmap.items.find((i) => i.id === "clean.test:api")!;
     assert.equal(api.observed!.value, "20% (1 of 5) to 78% (7 of 9)");
     assert.deepEqual(api.observed!.sharedWith, ["faults:api"]);
+  });
+
+  test("every roadmap item carries a deterministic risk rating and roadmapRiskReport/renderRoadmapRisk format it cleanly", () => {
+    const secret = { id: "saf-001", kind: "secret" as const, file: "config/prod.env", line: 2, detail: "Stripe live key", blocking: true };
+    const stale = [{ id: "ins-1", source: "AGENTS.md", line: 3, kind: "command" as const, text: "pnpm test", category: "replay" as const, staticResult: "fail" as const, result: "fail" as const, reason: "uses pnpm, but the repo uses npm" }];
+    const audit = makeAudit({ ...mixed, safety: [secret], instructions: stale, toolchainPinned: false });
+    const r = updateRoadmap(null, ctxFor(audit));
+    assert.deepEqual(validateAgainst("roadmap", r.roadmap), []);
+    const byId = new Map(r.roadmap.items.map((i) => [i.id, i]));
+    assert.equal(byId.get("safety:secret")!.risk?.level, "critical");
+    assert.equal(byId.get("clean.test:api")!.risk?.level, "high");
+    assert.equal(byId.get("faults:worker")!.risk?.level, "high");
+    assert.equal(byId.get("instructions:repo")!.risk?.level, "medium");
+    assert.equal(byId.get("toolchain:repo")!.risk?.level, "medium");
+    assert.equal(byId.get("owner")!.risk?.level, "low");
+    assert.equal(byId.get("targets")!.risk?.level, "low");
+
+    const readyRoadmap = updateRoadmap(null, ctxFor(makeAudit({ components: [{ id: "shared", share: 1, faults: "pass" }] }))).roadmap;
+    assert.equal(readyRoadmap.items.find((i) => i.id === "delegate:shared")!.risk?.level, "low");
+
+    const report = roadmapRiskReport(r.roadmap);
+    assert.equal(report.schema, "agent-readiness/roadmap-risk@1");
+    assert.equal(report.counts.critical, 1);
+    assert.ok(report.counts.high >= 2);
+    assert.equal(report.items[0].risk, "critical");
+    assert.equal(report.items[0].id, "safety:secret");
+    // Severity ordering is monotonically non-decreasing.
+    const rank = { critical: 0, high: 1, medium: 2, low: 3 };
+    for (let i = 1; i < report.items.length; i++) {
+      assert.ok(rank[report.items[i - 1].risk] <= rank[report.items[i].risk]);
+    }
+
+    const text = renderRoadmapRisk(r.roadmap);
+    assert.match(text, /^Roadmap risk: \d+ open items \(1 critical, /);
+    assert.match(text, /\[CRITICAL\] Step \d+.*Remove committed secrets/);
+    assert.match(text, /Why: Committed secrets expose live credentials/);
+    assert.deepEqual(JSON.parse(renderRoadmapRisk(r.roadmap, { json: true })), report);
+
+    // Works on legacy items without stored risk.
+    const legacy = { ...r.roadmap, items: r.roadmap.items.map(({ risk: _r, ...rest }) => rest) };
+    assert.equal(roadmapRiskReport(legacy).items[0].risk, "critical");
+    assert.equal(riskOf(legacy.items.find((i) => i.id === "safety:secret")!).level, "critical");
+    assert.equal(renderRoadmapRisk({ ...r.roadmap, items: r.roadmap.items.map((i) => ({ ...i, status: "done" })) }), "Roadmap risk: no open items.");
+  });
+
+  test("carried-over open fix items refresh evidence on re-audit so stale ev-NNN ids never fail seal", () => {
+    const firstAudit = makeAudit({
+      id: "aud-2026-10-27-abc1234-0001",
+      components: [{ id: "worker", share: 1, faults: "fail" }],
+    });
+    const first = updateRoadmap(null, ctxFor(firstAudit));
+    const faultsItem = first.roadmap.items.find((i) => i.id === "faults:worker")!;
+    // Simulate a prior audit whose faults evidence id (ev-024) no longer exists in audit #2.
+    faultsItem.evidence = ["ev-024"];
+
+    const secondAudit = makeAudit({
+      id: "aud-2026-10-28-def5678-0002",
+      components: [{ id: "worker", share: 1, faults: "not_run" }],
+    });
+    assert.equal(secondAudit.evidence.some((e) => e.id === "ev-024"), false);
+    const second = updateRoadmap(first.roadmap, ctxFor(secondAudit));
+    const carried = second.roadmap.items.find((i) => i.id === "faults:worker")!;
+    assert.notEqual(carried.status, "done", "unknown faults keeps the carried-over fix open");
+    assert.equal(carried.evidence.includes("ev-024"), false, "stale prior-audit evidence id is purged");
+
+    // Defense-in-depth in model.ts: even if an action still holds a stale evidence id, buildReport filters it out.
+    const c = compute(secondAudit, rubric, [], null);
+    const comps = secondAudit.profile!.components;
+    const staleTop = [{ ...carried, evidence: ["ev-024", ...carried.evidence] }];
+    const line: HistoryLine = { id: secondAudit.id, kind: "audit", date: "2026-10-28", commit: "def5678", rubric: secondAudit.rubric, scriptsDigest: "x", result: "sealed", levels: Object.fromEntries([...c.levels.entries()].map(([id, l]) => [id, l.level])), repoLevel: c.repo.level, scenarioLevels: {}, shares: {}, active: [...c.active], seedPinned: false };
+    const report = buildReport({
+      audit: secondAudit,
+      rubric,
+      components: comps,
+      states: c.states,
+      levels: c.levels,
+      scenarioLevels: c.scenarioLevels,
+      rollup: c.repo,
+      active: c.active,
+      roadmap: second.roadmap,
+      top: staleTop,
+      startNow: null,
+      history: [],
+      currentLine: line,
+      previousOutcomes: null,
+      weakening: null,
+      sealStatus: "Seal verified",
+      staleCopy: null,
+      storedAt: ".agent-readiness/history/audits/x",
+      partial: partialCoverage(rubric, comps),
+      noResults: null,
+      previousReport: null,
+    });
+    assert.deepEqual(danglingEvidence(report, secondAudit), [], "report cites no dangling evidence ids");
+    assert.equal(report.actions.some((a) => a.evidence?.includes("ev-024")), false);
+  });
+
+  test("a repo-wide Level 2 item co-required by a Level 1 component does not wait behind an unrelated Level 0 sibling", () => {
+    const stale = [{ id: "ins-1", source: "AGENTS.md", line: 7, kind: "command" as const, text: "pnpm test", category: "replay" as const, staticResult: "fail" as const, result: "fail" as const, reason: "uses pnpm, but the repo uses npm" }];
+    const audit = makeAudit({
+      components: [
+        { id: "api", share: 0.56, test: "fail", diagnosis: { cause: "service", detail: "connection refused on port 5432", service: "Postgres" }, faults: "not_run" },
+        { id: "worker", share: 0.27, faults: "fail" },
+        { id: "shared", share: 0.15, faults: "not_run" },
+      ],
+      instructions: stale,
+    });
+    const r = updateRoadmap(null, ctxFor(audit));
+    const ins = r.roadmap.items.find((i) => i.id === "instructions:repo")!;
+    assert.deepEqual(ins.dependsOn, [], "instructions:repo must not wait on clean.test:api when worker already co-requires it");
+    assert.equal(ins.status, "next");
+    assert.ok(r.top.some((t) => t.id === "instructions:repo"), `top should include instructions:repo: ${JSON.stringify(r.top.map((t) => t.id))}`);
   });
 });

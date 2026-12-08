@@ -1,42 +1,56 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { inventory, orgSkillBuilders } from "./lib/assets.ts";
+import { applySelectiveRepoWideAttribution } from "./lib/attribute.ts";
+import { evaluateBlastRadius } from "./lib/blast-radius.ts";
 import { addContractCommand, checkComponent, discoverContract } from "./lib/contract.ts";
 import { compareAudits, weakeningFlags } from "./lib/diff.ts";
+import { changeCounts } from "./lib/discover/ownership.ts";
+import { DEFAULT_MAX_FILES, formatScanTelemetry, resolveMaxFiles, scanTreeFiles } from "./lib/discover/scan.ts";
 import { addEvidence, recordObservation } from "./lib/evidence.ts";
-import { levelResult } from "./lib/format.ts";
-import { ghAvailable, ghJson } from "./lib/gh.ts";
+import { levelResult, truncateSummary } from "./lib/format.ts";
+import { evaluateCiAtHeadGround, fetchBranchProtection, fetchCiAtHead, ghAvailable, ghJson, summarizeCiAtHead } from "./lib/gh.ts";
+import type { RawCheckRun, RawCommitStatus } from "./lib/gh.ts";
 import { HOOKS_FILE, guardInstalled, installGuard, probeGuard, uninstallGuard } from "./lib/guard.ts";
-import { auditIds, loadSealedAudit, pushHistory, readHistory, readRoadmap, writeRoadmap } from "./lib/history.ts";
+import { loadSealedAudit, pushHistory, readHistory, readRoadmap, writeRoadmap } from "./lib/history.ts";
 import { foreignLockfiles } from "./lib/languages/index.ts";
-import { MAX_PRS, computeOutcomes, fetchPrs, loadPrsFile } from "./lib/outcomes.ts";
+import { rubricL4Thresholds } from "./lib/levels.ts";
+import { MAX_PRS, componentsTouched, computeOutcomes, evaluateLevel4Outcomes, fetchPrs, isAgentPr, loadPrsFile, resolveSealedTeamTargets, sealTeamTargets } from "./lib/outcomes.ts";
+import type { Level4Thresholds } from "./lib/outcomes.ts";
 import { PREVIEW } from "./lib/preview.ts";
-import { buildProfile } from "./lib/profile.ts";
+import { buildProfile, classifyProfileArchetypes } from "./lib/profile.ts";
 import { redact } from "./lib/redact.ts";
 import { MEMORY_ENV, memoryOverride } from "./lib/container.ts";
 import { ALLOW_HOST_ENV, HOST_NOT_ALLOWED, assertPlatformSupported, evidenceFromPhase, hostAllowed, hostExecutor, newBudget, reapOrphans, recordHostConsent, registryValuesOf, replay, runContract } from "./lib/replay.ts";
+import { renderRoadmapRisk } from "./lib/roadmap.ts";
 import { latestRubricVersion, loadRubric } from "./lib/rubric.ts";
-import { SCAN_BOUND_MINUTES, capCutFolders, sampledScope } from "./lib/scope.ts";
+import { COMPONENTS_FILE, POLICY_FILE, componentPolicy, loadDeclaredComponents, loadPolicy, loadPolicyFromHead, loadScopedPolicy } from "./lib/policy.ts";
+import { SCAN_BOUND_MINUTES, applyDeclaredComponents, buildScopedProfile, capCutFolders, cleanTempComponentNames, continueSecretScanPastCap, excludeSubmodulesFromProfile, formatScopeList, inheritRootContract, normalizeScopePaths, runScopedCheck, sampledScope, sanitizeTopic, scanScopedSafety, scopeInstructions, scopeSafetyFindings } from "./lib/scope.ts";
 import { validateAgainst } from "./lib/schema.ts";
 import { componentStates, gatingInstruction, heldForReview, secretScanShort } from "./lib/score.ts";
 import type { Rubric } from "./lib/rubric.ts";
 import { VERDICT_WORD, blockedBy, judge, verdictWord } from "./lib/verdict.ts";
-import { buildSealedReport, recheck, seal, verifySeal } from "./lib/seal.ts";
+import { buildSealedReport, populateAuditLedger, recheck, seal, trustedHistory, verifySeal } from "./lib/seal.ts";
+import { checkApiBreakingDiff, checkExternalApiFidelity } from "./lib/service-checks.ts";
+import type { ServiceCheckReport } from "./lib/service-checks.ts";
 import { LEASE_HOURS, endSession, lease, recordGrant, startSession } from "./lib/session.ts";
+import { DEFAULT_CHECK_BUDGET_SEC, formatCheckReport, runCheck } from "./lib/check.ts";
+import type { CheckLayerSelection } from "./lib/check.ts";
 import { cleanupLeftovers } from "./lib/cleanup.ts";
 import { composeServices, renderEnvFiles, renderVerifySkill, serviceKey, writeFiles } from "./lib/skill.ts";
 import { staticSignals } from "./lib/signals.ts";
-import { instructionItems, safetyScan } from "./lib/static.ts";
+import { applyUniversalToolchainPins, instructionItems, safetyScan } from "./lib/static.ts";
 import type { NarrationChoices } from "./lib/model.ts";
 import { WORKS_LEAD, slotErrors } from "./lib/model.ts";
-import type { Audit, CommandKind, CondId, Level, Narration, Result, Roadmap, ScanBound, ScenarioId, ScenarioSpec, Strength, Tier } from "./lib/types.ts";
-import { exists, fail, git, nowIso, randomHex, readJson, readText, sha256, today, windowStart, writeJson } from "./lib/util.ts";
+import type { Audit, AuditServiceCheckRecord, CommandKind, CondId, Level, Narration, Result, Roadmap, ScanBound, ScenarioId, ScenarioSpec, Strength, Tier } from "./lib/types.ts";
+import { addDays, exists, fail, git, nowIso, randomHex, readJson, sha256, today, windowStart, writeJson } from "./lib/util.ts";
 import { WAIVER_FILE, applyWaivers, loadWaivers } from "./lib/waivers.ts";
 import { CONFIG_FILE, applyCommandConfig, isConfigCommand, loadCommandConfig } from "./lib/config.ts";
-import { assertDraft, commitReader, currentDraftId, initAudit, loadDraft, paths, refreshTree, releaseManifest, resolveRepo, saveDraft, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
-import { disposableAnswer } from "./lib/proofenv.ts";
+import { assertDraft, commitReader, compareUpstreamRelease, currentDraftId, initAudit, listSubmodulePaths, loadDraft, loadResumeState, paths, recordCompletedComponent, refreshTree, releaseManifest, resolveRepo, saveDraft, saveLocal, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
+import { REGISTRY_FILES_ENV, disposableAnswer, formatRegistryFilesEnv, parseRegistryFileSpec, registryFileMounts } from "./lib/proofenv.ts";
 
-const BOOLEAN = new Set(["images", "force", "remediate", "inherit-env", "allow-host", "no-mutants", "held-out", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "help"]);
+const BOOLEAN = new Set(["images", "force", "remediate", "inherit-env", "allow-host", "no-mutants", "held-out", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "smoke", "all", "seal", "no-seal", "resume", "help"]);
+const MULTI_VALUE = new Set(["registry-file", "scope"]);
 
 const MIN_NODE: [number, number] = [22, 14];
 
@@ -50,14 +64,22 @@ function parse(argv: string[]): Args {
   const flags: Record<string, string | boolean> = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === "-h") {
+      flags.help = true;
+      continue;
+    }
     if (a.startsWith("--")) {
       const [key, inline] = a.slice(2).split(/=(.*)/s, 2);
-      if (inline !== undefined) flags[key] = inline;
+      const setFlag = (val: string | boolean) => {
+        if (MULTI_VALUE.has(key) && typeof val === "string" && typeof flags[key] === "string") flags[key] = `${flags[key]}\n${val}`;
+        else flags[key] = val;
+      };
+      if (inline !== undefined) setFlag(inline);
       else if (BOOLEAN.has(key)) flags[key] = true;
       else {
         const next = argv[i + 1];
-        if (next === undefined || next.startsWith("--")) fail(`--${key} needs a value`);
-        flags[key] = next;
+        if (next === undefined || next.startsWith("--") || next === "-h") fail(missingValueMessage(positional[0], key));
+        setFlag(next);
         i++;
       }
     } else positional.push(a);
@@ -65,16 +87,49 @@ function parse(argv: string[]): Args {
   return { positional, flags };
 }
 
-function str(a: Args, key: string, fallback?: string): string {
+function exampleFor(cmd: string | undefined, flag?: string): string | null {
+  const entry = cmd ? SUBCOMMAND_HELP[cmd] : undefined;
+  if (!entry?.examples.length) return null;
+  if (flag) {
+    const needle = `--${flag}`;
+    const match = entry.examples.find((ex) => ex.includes(needle));
+    if (match) return match;
+  }
+  return entry.examples[0];
+}
+
+function missingValueMessage(cmd: string | undefined, key: string): string {
+  const ex = exampleFor(cmd, key);
+  const parts = [`--${key} needs a value.`];
+  if (ex) parts.push(`Example: \`${ex}\`.`);
+  if (cmd && SUBCOMMAND_HELP[cmd]) parts.push(`Run \`readiness ${cmd} --help\` for options.`);
+  return parts.join(" ");
+}
+
+function missingFlagMessage(a: Args, key: string, example?: string): string {
+  const cmd = a.positional[0];
+  const ex = example ?? exampleFor(cmd, key);
+  const parts = [`Missing --${key}${cmd ? ` for \`readiness ${cmd}\`` : ""}.`];
+  if (ex) parts.push(`Example: \`${ex}\`.`);
+  if (cmd && SUBCOMMAND_HELP[cmd]) parts.push(`Run \`readiness ${cmd} --help\` for options.`);
+  return parts.join(" ");
+}
+
+function str(a: Args, key: string, fallback?: string, example?: string): string {
   const v = a.flags[key];
   if (typeof v === "string") return v;
   if (fallback !== undefined) return fallback;
-  return fail(`Missing --${key}`);
+  return fail(missingFlagMessage(a, key, example));
 }
 
 function opt(a: Args, key: string): string | undefined {
   const v = a.flags[key];
   return typeof v === "string" ? v : undefined;
+}
+
+function rawTopicArg(a: Args): string | undefined {
+  const t = opt(a, "topic");
+  return t !== undefined ? t : opt(a, "intent");
 }
 
 function csv(v: string | undefined): string[] {
@@ -116,17 +171,36 @@ function agentHistory(repo: string): string | null {
   return [branches.length ? `${branches.length} agent branch ${branches.length === 1 ? "merge" : "merges"}` : "", trailers.length ? `${trailers.length} agent co-author ${trailers.length === 1 ? "trailer" : "trailers"}` : ""].filter(Boolean).join(" and ");
 }
 
+function parseRegistryEnv(raw: string | undefined): string[] {
+  const vars = csv(raw);
+  for (const k of vars) if (!/^[A-Z_][A-Z0-9_]*$/.test(k)) fail(`--registry-env takes variable names, not values: ${k}`);
+  for (const k of vars) if (k.startsWith("SA_")) fail(`--registry-env can't pass ${k}: the audit's own settings, such as the seal key, never reach the repo's code.`);
+  return vars;
+}
+
 function cmdInit(a: Args): void {
+  const repo = repoOf(a);
   const scenarios: ScenarioSpec[] = scenarioIds(a).map((id) => ({ id, components: ["*"] }));
   const tier = str(a, "tier", "local-exec") as Tier;
   if (!TIERS.includes(tier)) fail(`--tier must be one of ${TIERS.join(", ")}`);
-  const registryEnv = csv(opt(a, "registry-env"));
-  for (const k of registryEnv) if (!/^[A-Z_][A-Z0-9_]*$/.test(k)) fail(`--registry-env takes variable names, not values: ${k}`);
-  for (const k of registryEnv) if (k.startsWith("SA_")) fail(`--registry-env can't pass ${k}: the audit's own settings, such as the seal key, never reach the repo's code.`);
-  const { audit, local, abandoned } = initAudit({ repo: repoOf(a), scenarios, tier, registryEnv, inheritEnv: Boolean(a.flags["inherit-env"]), force: Boolean(a.flags.force) });
+  const registryEnv = parseRegistryEnv(opt(a, "registry-env"));
+  const rawScope = opt(a, "scope");
+  const activeScopes = rawScope !== undefined ? normalizeScopePaths(repo, rawScope).filter((s) => s !== ".") : [];
+  const rawTopic = rawTopicArg(a);
+  const topic = rawTopic !== undefined ? sanitizeTopic(rawTopic) : undefined;
+  const { audit, local, abandoned } = initAudit({
+    repo,
+    scenarios,
+    tier,
+    registryEnv,
+    inheritEnv: Boolean(a.flags["inherit-env"]),
+    force: Boolean(a.flags.force),
+    ...(activeScopes.length > 0 ? { scope: activeScopes[0], scopes: activeScopes } : {}),
+    ...(topic ? { topic } : {}),
+  });
   if (abandoned) log(`Abandoned ${abandoned}: its draft and audit tree are removed.`);
   for (const gone of reapOrphans(process.env.SA_READINESS_RUNTIME || "auto")) log(`Removed ${gone}, left by an audit that was stopped before it could clean up.`);
-  log(`Opened ${audit.id} (${tier}) at ${audit.repo.commit.slice(0, 7)}${scenarios.length ? `, with the ${scenarios.map((s) => s.id).join(" and ")} ${scenarios.length > 1 ? "scenarios" : "scenario"} for every component` : ""}${audit.repo.dirtyTree ? "; uncommitted changes are not audited" : ""}.`);
+  log(`Opened ${audit.id} (${tier}) at ${audit.repo.commit.slice(0, 7)}${activeScopes.length > 0 ? ` scoped to ${formatScopeList(activeScopes)}` : ""}${topic ? ` [topic: ${topic}]` : ""}${scenarios.length ? `, with the ${scenarios.map((s) => s.id).join(" and ")} ${scenarios.length > 1 ? "scenarios" : "scenario"} for every component` : ""}${audit.repo.dirtyTree ? "; uncommitted changes are not audited" : ""}.`);
   log(`Audit tree: ${local.tree}`);
   if (audit.repo.shallow) log("This clone is shallow, so change shares and the active-component rule come only from the commits it has. Run `git fetch --unshallow` (or `--shallow-since`) before the audit for shares over the full window.");
   if (audit.repo.submodulesMissing?.length) log(`Submodules not checked out on this machine, so the audit tree lacks them: ${audit.repo.submodulesMissing.join(", ")}. Run \`git submodule update --init --recursive\` first if the build or tests need them.`);
@@ -140,21 +214,113 @@ function cmdScan(a: Args): void {
   const rubric = loadRubric(audit.rubric);
   const boundMinutes = Number(str(a, "budget-scan", String(SCAN_BOUND_MINUTES)));
   if (!(boundMinutes > 0)) fail("--budget-scan takes the scan's time bound in minutes, more than 0.");
+  const rawMaxFiles = opt(a, "max-files");
+  const maxFiles = resolveMaxFiles(rawMaxFiles !== undefined ? Number(rawMaxFiles) : undefined);
   const bound: ScanBound = { until: Date.now() + boundMinutes * 60000, scope: { boundMinutes, files: 0, fileCap: null, secrets: { scanned: 0, total: 0 }, assetHistory: { read: 0, total: 0 } } };
   refreshTree(repo, audit.repo.commit, local.tree);
-  const profile = buildProfile(repo, local.tree, rubric, audit.repo.commit);
+  const cliScope = opt(a, "scope");
+  const savedScopes = local.scopes?.length ? local.scopes : local.scope ? [local.scope] : [];
+  const activeScopes =
+    cliScope !== undefined
+      ? normalizeScopePaths(repo, cliScope, local.tree).filter((s) => s !== ".")
+      : savedScopes.length > 0
+        ? normalizeScopePaths(repo, savedScopes, local.tree).filter((s) => s !== ".")
+        : [];
+  const cliTopic = rawTopicArg(a);
+  const activeTopic = cliTopic !== undefined ? sanitizeTopic(cliTopic) : local.topic;
+  const scopesChanged =
+    activeScopes.length !== savedScopes.length ||
+    activeScopes.some((s, i) => s !== savedScopes[i]) ||
+    (activeScopes[0] ?? undefined) !== local.scope;
+  const topicChanged = activeTopic !== local.topic;
+  if (scopesChanged || topicChanged) {
+    const nextLocal = { ...local };
+    if (activeScopes.length > 0) {
+      nextLocal.scope = activeScopes[0];
+      nextLocal.scopes = activeScopes;
+    } else {
+      delete nextLocal.scope;
+      delete nextLocal.scopes;
+    }
+    if (activeTopic) nextLocal.topic = activeTopic;
+    saveLocal(p, audit.id, nextLocal);
+  }
+
+  const submodules = listSubmodulePaths(repo, audit.repo.commit);
+  const workingPolicyPath = join(repo, POLICY_FILE);
+  const workingConfigPath = join(repo, CONFIG_FILE);
+  const workingComponentsPath = join(repo, COMPONENTS_FILE);
+  const workingPolicy = existsSync(workingPolicyPath) ? readFileSync(workingPolicyPath, "utf8") : null;
+  const workingConfig = existsSync(workingConfigPath) ? readFileSync(workingConfigPath, "utf8") : null;
+  const workingComponents = existsSync(workingComponentsPath) ? readFileSync(workingComponentsPath, "utf8") : null;
+
+  const declaredLoaded = loadDeclaredComponents(local.tree, { policy: workingPolicy, components: workingComponents });
+  const declared = declaredLoaded?.components ?? [];
+  if (declaredLoaded?.ignored) log(`Component config: ${declaredLoaded.ignored}.`);
+  for (const r of declaredLoaded?.rejected ?? []) log(`Component config ${r.at} refused: ${r.reason}`);
+
+  const scanTel = scanTreeFiles(local.tree, { maxFiles, scopes: activeScopes.length > 0 ? activeScopes : null, submodules, outputDirs: true });
+  let profile;
+  if (activeScopes.length > 0) {
+    profile = buildScopedProfile(repo, local.tree, activeScopes, rubric, {
+      commit: audit.repo.commit,
+      maxFiles,
+      declared,
+      submodules,
+      scanTelemetry: scanTel,
+      ...(activeTopic ? { topic: activeTopic } : {}),
+    }).profile;
+  } else {
+    profile = buildProfile(repo, local.tree, rubric, audit.repo.commit, maxFiles);
+    cleanTempComponentNames(profile, repo);
+    excludeSubmodulesFromProfile(profile, submodules);
+    if (declared.length > 0) {
+      const counts = changeCounts(repo, rubric, audit.repo.commit);
+      applyDeclaredComponents(local.tree, profile, declared, rubric, counts, scanTel.files, submodules);
+    }
+  }
+  profile.toolchain = applyUniversalToolchainPins(local.tree, profile);
+  if (activeScopes.length > 0) {
+    bound.scope.scopePath = activeScopes[0];
+    bound.scope.scopePaths = activeScopes;
+  }
+  if (activeTopic) {
+    bound.scope.topic = activeTopic;
+  }
   profile.scope = bound.scope;
   if (profile.sharesUnread) log(`Change shares couldn't be read (${profile.sharesUnread}), so every component's share reads 0% and the coverage line says so.`);
   audit.profile = profile;
-  audit.safety = safetyScan(local.tree, profile, bound, rubric.safety?.blockingSecretClasses, rubric.safety?.reviewSecretClasses);
-  audit.instructions = instructionItems(local.tree, profile);
+
+  if (activeScopes.length > 0) {
+    audit.safety = scanScopedSafety(
+      local.tree,
+      profile,
+      activeScopes,
+      bound,
+      rubric.safety?.blockingSecretClasses,
+      rubric.safety?.reviewSecretClasses,
+      submodules,
+    );
+  } else {
+    audit.safety = safetyScan(local.tree, profile, bound, rubric.safety?.blockingSecretClasses, rubric.safety?.reviewSecretClasses);
+    if (scanTel.files.length > bound.scope.files) {
+      const alreadySeen = new Set(scanTel.files.slice(0, bound.scope.files));
+      audit.safety = continueSecretScanPastCap(local.tree, scanTel.files, alreadySeen, bound, audit.safety, rubric.safety?.blockingSecretClasses, rubric.safety?.reviewSecretClasses);
+    }
+    if (submodules.length > 0) audit.safety = scopeSafetyFindings(audit.safety, null, submodules);
+  }
+  bound.scope.files = scanTel.files.length;
+  bound.scope.fileCap = scanTel.fileCap;
+
+  const rawInstructions = instructionItems(local.tree, profile, maxFiles);
+  audit.instructions = activeScopes.length > 0 || submodules.length > 0 ? scopeInstructions(rawInstructions, profile, activeScopes.length > 0 ? activeScopes : null, submodules) : rawInstructions;
   for (const item of audit.instructions.filter((i) => i.staticResult === "fail")) {
     const ev = addEvidence(audit, { checkId: "context.instructions_verified", condition: "instructions", strength: "static", where: "static", result: "fail", summary: `${item.source}:${item.line} \`${item.text}\`: ${item.staticReason}` });
     item.evidenceId = ev.id;
   }
   const workingWaivers = join(repo, WAIVER_FILE);
   audit.waivers = loadWaivers(local.tree, rubric, today(), existsSync(workingWaivers) ? readFileSync(workingWaivers, "utf8") : null) ?? undefined;
-  applyWaivers(audit);
+  applyWaivers(audit, { tree: local.tree, today: today() });
   if (audit.waivers?.ignored) log(`Waivers: ${audit.waivers.ignored}.`);
   for (const r of audit.waivers?.rejected ?? []) log(`Waiver ${r.id} refused: ${r.reason}.`);
   const blocking = audit.safety.filter((s) => s.blocking);
@@ -165,6 +331,9 @@ function cmdScan(a: Args): void {
   addEvidence(audit, { checkId: "safety.execution_boundary", condition: "safety", strength: "static", where: "static", result: blocking.length ? "fail" : unread ? "not_run" : "pass", summary: blocking.length ? blocking.map((b) => `${b.file}${b.line ? ":" + b.line : ""} ${b.detail}`).join("; ") : cutShort ? `no blocking findings in the files read; ${cutShort}` : unread ? `no blocking findings: ${unread}` : `no blocking findings; ${audit.safety.length} ${audit.safety.length === 1 ? "item" : "items"} listed for review`, ...(cutShort ? { blocked: cutShort } : {}) });
   if (profile.components.some((c) => c.assessed)) addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "toolchain", component: "*", strength: "static", where: "static", result: profile.toolchain.pinned ? "pass" : "fail", summary: profile.toolchain.pinned ? `toolchain pinned in ${profile.toolchain.files.join(", ")}` : `missing ${profile.toolchain.missing.join(" and ")}` });
   audit.assets = inventory(repo, local.tree, audit.instructions, bound);
+  if (activeScopes.length > 0 || scanTel.capped || scanTel.submodulesSkipped.length > 0) {
+    log(`Scan telemetry: ${formatScanTelemetry(scanTel)}.`);
+  }
   const sampled = sampledScope(audit);
   if (sampled) log(`Sampled: ${sampled}.`);
   if (bound.scope.fileCap) {
@@ -174,18 +343,102 @@ function cmdScan(a: Args): void {
   const assessedIds = new Set(profile.components.filter((c) => c.assessed).map((c) => c.id));
   const agentCmds = audit.contract.filter((c) => c.source !== "readiness" && !c.source.includes("scripts.") && !c.source.startsWith(".cursor/environment.json") && !isConfigCommand(c));
   for (const c of agentCmds.filter((x) => x.component !== "*" && !assessedIds.has(x.component))) log(`Dropped ${c.id} (${c.command}): ${c.component} isn't an assessed component after this scan.`);
-  audit.contract = [...discoverContract(profile, local.tree, rubric, audit.safety), ...agentCmds.filter((x) => x.component === "*" || assessedIds.has(x.component))];
-  const workingConfig = join(repo, CONFIG_FILE);
-  const config = loadCommandConfig(local.tree, profile, existsSync(workingConfig) ? readFileSync(workingConfig, "utf8") : null);
+  const scopedPolicy = loadScopedPolicy(local.tree, activeScopes.length > 0 ? activeScopes : null, profile, { policy: workingPolicy, config: workingConfig });
+  let discovered = discoverContract(profile, local.tree, rubric, audit.safety);
+  if (activeScopes.length > 0) {
+    discovered = inheritRootContract(discovered, profile, local.tree, rubric, { scopePath: activeScopes[0], scopePaths: activeScopes, declared, policy: scopedPolicy, safety: audit.safety });
+  }
+  audit.contract = [...discovered, ...agentCmds.filter((x) => x.component === "*" || assessedIds.has(x.component))];
+  const config = loadCommandConfig(local.tree, profile, workingConfig, workingPolicy);
   if (config) {
     for (const line of applyCommandConfig(audit.contract, config, profile)) log(`${line}.`);
     if (config.ignored) log(`Command config: ${config.ignored}.`);
     for (const r of config.rejected) log(`Command config ${r.at} refused: ${r.reason}`);
-    audit.commandConfig = { digest: config.digest, entries: config.entries.map(({ line: _line, ...e }) => e), rejected: config.rejected, ignored: config.ignored };
+    audit.commandConfig = {
+      digest: config.digest,
+      entries: config.entries.map((entry) => ({
+        component: entry.component,
+        kind: entry.kind,
+        cmd: entry.cmd,
+        cwd: entry.cwd,
+        reason: entry.reason,
+        by: entry.by,
+        ...(entry.sourceFile ? { sourceFile: entry.sourceFile } : {}),
+      })),
+      rejected: config.rejected,
+      ignored: config.ignored,
+    };
   } else delete audit.commandConfig;
-  audit.signals = staticSignals(local.tree, profile, audit.contract);
+  if (declaredLoaded?.commands.length) {
+    const compCmds = declaredLoaded.commands.filter((c) => c.sourceFile === COMPONENTS_FILE && (c.component === "*" || assessedIds.has(c.component)));
+    if (compCmds.length > 0) {
+      for (const line of applyCommandConfig(audit.contract, { digest: declaredLoaded.digest, entries: compCmds, rejected: [], ignored: null }, profile)) log(`${line}.`);
+    }
+  }
+  const loadedPolicy =
+    activeScopes.length > 0
+      ? (scopedPolicy ?? loadPolicy(local.tree, profile, { policy: workingPolicy, config: workingConfig }))
+      : loadPolicy(local.tree, profile, { policy: workingPolicy, config: workingConfig });
+  const archetypes = classifyProfileArchetypes(local.tree, profile, scanTel.files, audit.contract, loadedPolicy);
+  audit.archetypes = {};
+  for (const c of profile.components) {
+    const cls = archetypes[c.id];
+    if (!cls) continue;
+    c.archetype = cls.archetype;
+    c.exempt = cls.exempt;
+    audit.archetypes[c.id] = {
+      component: cls.component,
+      path: cls.path,
+      archetype: cls.archetype,
+      source: cls.source,
+      exempt: cls.exempt,
+      requiresServiceGates: cls.requiresServiceGates,
+      signals: cls.signals,
+      backingStores: cls.backingStores,
+      externalApis: cls.externalApis,
+      settleBy: cls.settleBy,
+    };
+  }
+  audit.signals = staticSignals(local.tree, profile, audit.contract, loadedPolicy, scanTel.files);
+  if (rubric.level3.rule === "scored-0.3") {
+    const br = evaluateBlastRadius(local.tree, profile, { files: scanTel.files });
+    audit.blastRadius = {
+      checkId: br.checkId,
+      outcome: br.outcome,
+      summary: br.summary,
+      issues: br.issues,
+      branchProtection: br.branchProtection,
+      codeowners: br.codeowners,
+      ciPermissions: br.ciPermissions,
+    };
+    const toRecord = (r: ServiceCheckReport): AuditServiceCheckRecord => ({
+      checkId: r.checkId,
+      component: r.component,
+      outcome: r.outcome,
+      summary: r.summary,
+      ...(r.exempt ? { exempt: r.exempt } : {}),
+      ...(r.blockedReason ? { blockedReason: r.blockedReason } : {}),
+      ...(r.settleBy ? { settleBy: r.settleBy } : {}),
+      ...(r.details ? { details: r.details } : {}),
+    });
+    for (const c of profile.components) {
+      if (!c.assessed) continue;
+      const cls = archetypes[c.id];
+      if (!cls || !(cls.requiresServiceGates === true || (cls.archetype === "cli" && cls.externalApis.length > 0))) continue;
+      const compPolicy = componentPolicy(loadedPolicy, c.id);
+      const apiRecords = [
+        checkExternalApiFidelity({ classification: cls, policy: compPolicy, tree: local.tree, files: scanTel.files }),
+        checkApiBreakingDiff({ classification: cls, repo, tree: local.tree, files: scanTel.files, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }),
+      ];
+      audit.serviceChecks ??= {};
+      const merged = new Map<AuditServiceCheckRecord["checkId"], AuditServiceCheckRecord>();
+      for (const existing of audit.serviceChecks[c.id] ?? []) merged.set(existing.checkId, existing);
+      for (const rec of apiRecords) merged.set(rec.checkId, toRecord(rec));
+      audit.serviceChecks[c.id] = [...merged.values()];
+    }
+  }
   saveDraft(p, audit);
-  log(`Scanned ${audit.repo.name}: ${profile.repoType}, package manager ${profile.packageManager ?? "none"}.`);
+  log(`Scanned ${audit.repo.name}${activeScopes.length > 0 ? ` (scope: ${formatScopeList(activeScopes)})` : ""}${activeTopic ? ` [topic: ${activeTopic}]` : ""}: ${profile.repoType}, package manager ${profile.packageManager ?? "none"}.`);
   for (const c of profile.components) log(`  ${c.id.padEnd(14)} ${String(Math.round(c.changeShare * 100)).padStart(3)}% of changes  ${c.assessed ? "assessed" : `not assessed: ${c.notAssessedReason}`}`);
   const agentWork = agentHistory(repo);
   if (agentWork && audit.tier !== "external-systems") log(`Agent work in the history (${agentWork}). Offer --tier external-systems so the report can measure agent PRs against other PRs; it reads pull requests through gh.`);
@@ -202,7 +455,7 @@ function cmdScan(a: Args): void {
 
 function cmdContract(a: Args): void {
   const repo = repoOf(a);
-  const { audit, local, paths: p } = loadDraft(repo);
+  const { audit, paths: p } = loadDraft(repo);
   const sub = a.positional[1] ?? "list";
   if (sub === "add") {
     const cmd = addContractCommand(audit.contract, {
@@ -227,7 +480,7 @@ function cmdScenario(a: Args): void {
   audit.scenarios ??= [];
   if (sub === "add" || sub === "remove") {
     const id = a.positional[2] as ScenarioId;
-    if (!SCENARIOS.includes(id)) fail(`Usage: readiness scenario ${sub} <${SCENARIOS.join("|")}>${sub === "add" ? " [--components a,b]" : ""}`);
+    if (!SCENARIOS.includes(id)) fail(`Usage: readiness scenario ${sub} <${SCENARIOS.join("|")}>${sub === "add" ? " [--components a,b]" : ""}. Example: \`${SUBCOMMAND_HELP.scenario.examples[sub === "add" ? 1 : 2]}\`. Run \`readiness scenario --help\` for options.`);
     audit.scenarios = audit.scenarios.filter((s) => s.id !== id);
     if (sub === "add") {
       const components = csv(opt(a, "components"));
@@ -251,7 +504,7 @@ function cmdScenario(a: Args): void {
 
 async function cmdRun(a: Args): Promise<void> {
   const repo = repoOf(a);
-  const { audit, local, paths: p } = loadDraft(repo);
+  const { audit, paths: p } = loadDraft(repo);
   requireTier(audit, "local-exec", "run");
   if (!audit.profile) fail("Run `readiness scan` first.");
   const rubric = loadRubric(audit.rubric);
@@ -276,6 +529,7 @@ async function cmdRun(a: Args): Promise<void> {
       const ev = evidenceFromPhase(audit, ex, r, registryValues);
       log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${verdictWord(ev, rubric)}${r.diagnosis ? ` (${r.diagnosis.detail})` : ""}`);
     }
+    applySelectiveRepoWideAttribution(audit.evidence, audit.profile.components.filter((c) => c.assessed), scratch.dir);
     recordHostConsent(audit, repo);
     if (a.flags.instructions) {
       for (const item of audit.instructions.filter((i) => i.category === "replay" && i.staticResult === "pass")) {
@@ -316,27 +570,113 @@ async function cmdReplay(a: Args): Promise<void> {
   const { audit, local, paths: p } = loadDraft(repo);
   const rubric = loadRubric(audit.rubric);
   const before = audit.evidence.length;
+  const regMounts = registryFileMounts(process.env);
+  if (regMounts.length) log(`Mounting read-only registry config: ${regMounts.map((m) => basename(m.hostPath)).join(", ")}.`);
+  const mutants = !a.flags["no-mutants"];
+  const heldOut = Boolean(a.flags["held-out"]);
+  const resume = Boolean(a.flags.resume);
+  const resumeState = loadResumeState(p, audit.id);
   try {
     await replay(audit, repo, local.tree, rubric, {
       component: opt(a, "component"),
-      mutants: !a.flags["no-mutants"],
-      heldOut: Boolean(a.flags["held-out"]),
+      mutants,
+      heldOut,
       instructions: !a.flags["no-instructions"],
       runtime: str(a, "runtime", process.env.SA_READINESS_RUNTIME || "auto"),
       image: opt(a, "image") ?? (process.env.SA_READINESS_IMAGE || undefined),
       budgetComponentMinutes: Number(str(a, "budget-component", String(rubric.budgets.componentMinutes))),
       budgetTotalMinutes: Number(str(a, "budget-total", String(rubric.budgets.totalMinutes))),
+      resume,
+      resumeState,
+      onCheckpoint: (compId, instructionsDone) => {
+        saveDraft(p, audit);
+        recordCompletedComponent(p, audit, compId, { scope: local.scope ?? null, ...(local.scopes?.length ? { scopes: local.scopes } : {}), mutants, heldOut, instructionsDone });
+      },
       log,
     });
   } catch (e) {
     // Whatever ran before the error is real evidence; keep it so `status` and a rerun can use it.
     if (audit.evidence.length > before) {
+      applySelectiveRepoWideAttribution(audit.evidence, audit.profile?.components.filter((c) => c.assessed) ?? []);
       saveDraft(p, audit);
       log(`Kept ${audit.evidence.length - before} results from before the error.`);
     }
     throw e;
   }
+  applySelectiveRepoWideAttribution(audit.evidence, audit.profile?.components.filter((c) => c.assessed) ?? []);
   saveDraft(p, audit);
+}
+
+function blockedComponentToRerun(audit: Audit, rubric: Rubric): string | undefined {
+  const assessed = audit.profile?.components.filter((c) => c.assessed) ?? [];
+  if (assessed.length <= 1) return undefined;
+  const needsRetry = (e: Audit["evidence"][number]) => {
+    const v = judge(e, rubric).verdict;
+    return v === "blocked" || v === "repo_fault" || v === "undetermined";
+  };
+  if (audit.evidence.some((e) => !e.supersededBy && e.component === "*" && needsRetry(e))) return undefined;
+  const failing = new Set<string>();
+  for (const e of audit.evidence) {
+    if (e.supersededBy || !e.component || e.component === "*") continue;
+    if (needsRetry(e)) failing.add(e.component);
+  }
+  return failing.size === 1 ? [...failing][0] : undefined;
+}
+
+async function cmdRerun(a: Args): Promise<void> {
+  const repo = repoOf(a);
+  const p = paths(repo);
+  const extraEnv = parseRegistryEnv(opt(a, "registry-env"));
+  const openId = currentDraftId(p);
+  if (openId) {
+    const { audit } = loadDraft(repo, openId);
+    if (extraEnv.length) audit.environment.registryEnv = [...new Set([...audit.environment.registryEnv, ...extraEnv])];
+    if (a.flags["inherit-env"]) audit.environment.inheritEnv = true;
+    saveDraft(p, audit);
+    if (!audit.profile) cmdScan(a);
+    const refreshed = loadDraft(repo, openId).audit;
+    const autoComp = !opt(a, "component") && !a.flags.all ? blockedComponentToRerun(refreshed, loadRubric(refreshed.rubric)) : undefined;
+    const replayArgs: Args = autoComp ? { positional: a.positional, flags: { ...a.flags, component: autoComp } } : a;
+    log(`Rerunning open draft ${openId}${autoComp ? ` (targeting ${autoComp})` : ""}${extraEnv.length ? ` with --registry-env ${extraEnv.join(",")}` : ""}.`);
+    await cmdReplay(replayArgs);
+    if (a.flags.seal) cmdSeal(a);
+    else log(`Rerun finished on draft ${openId}. Run \`readiness seal\` to write the updated report, or pass --seal next time.`);
+    return;
+  }
+  const ref = opt(a, "audit") ?? "latest";
+  if (ref === "latest" && !readHistory(p).some((h) => h.kind === "audit")) {
+    fail("No open draft or sealed audit found. Run `readiness audit` first.");
+  }
+  const prior = loadSealedAudit(p, ref).audit;
+  const tier = (opt(a, "tier") as Tier | undefined) ?? (prior.tier === "read-only" ? "local-exec" : prior.tier);
+  if (!TIERS.includes(tier)) fail(`--tier must be one of ${TIERS.join(", ")}`);
+  const scenarios = opt(a, "scenario") ? scenarioIds(a).map((id) => ({ id, components: ["*"] })) : prior.scenarios;
+  const registryEnv = [...new Set([...prior.environment.registryEnv, ...extraEnv])];
+  const inheritEnv = Boolean(a.flags["inherit-env"]) || prior.environment.inheritEnv;
+  const priorScopes = prior.profile?.scope?.scopePaths?.length
+    ? prior.profile.scope.scopePaths
+    : prior.profile?.scope?.scopePath
+      ? [prior.profile.scope.scopePath]
+      : [];
+  const rawScope = opt(a, "scope");
+  const rerunScopes = rawScope !== undefined ? normalizeScopePaths(repo, rawScope).filter((s) => s !== ".") : priorScopes;
+  const rawTopic = rawTopicArg(a);
+  const rerunTopic = rawTopic !== undefined ? sanitizeTopic(rawTopic) : prior.profile?.scope?.topic;
+  const { audit } = initAudit({
+    repo,
+    scenarios,
+    tier,
+    registryEnv,
+    inheritEnv,
+    force: true,
+    ...(rerunScopes.length > 0 ? { scope: rerunScopes[0], scopes: rerunScopes } : {}),
+    ...(rerunTopic ? { topic: rerunTopic } : {}),
+  });
+  log(`Rerunning from sealed audit ${prior.id} as ${audit.id} (${tier})${registryEnv.length ? ` with --registry-env ${registryEnv.join(",")}` : ""}.`);
+  cmdScan(a);
+  await cmdReplay(a);
+  if (!a.flags["no-seal"]) cmdSeal(a);
+  else log(`Rerun finished on draft ${audit.id}. Run \`readiness seal\` when ready.`);
 }
 
 function cmdRecord(a: Args): void {
@@ -353,9 +693,13 @@ function lockPatterns(audit: Audit): string[] {
 
 async function cmdOutcomes(a: Args): Promise<void> {
   const repo = repoOf(a);
-  const { audit, paths: p } = loadDraft(repo);
+  const { audit, local, paths: p } = loadDraft(repo);
   if (!audit.profile) fail("Run `readiness scan` first.");
   const rubric = loadRubric(audit.rubric);
+  const loadedPolicy = exists(local.tree)
+    ? loadPolicy(local.tree, audit.profile)
+    : loadPolicyFromHead(repo, audit.profile, audit.repo.commit);
+  const policyOutcomes = loadedPolicy?.policy?.outcomes;
   const d = rubric.outcomes.defaultFilter;
   const filter = {
     branchPrefixes: opt(a, "branch-prefix") !== undefined ? csv(opt(a, "branch-prefix")) : d.branchPrefixes,
@@ -363,28 +707,135 @@ async function cmdOutcomes(a: Args): Promise<void> {
     authors: opt(a, "author") !== undefined ? csv(opt(a, "author")) : d.authors,
     coAuthorTrailers: opt(a, "co-author") !== undefined ? csv(opt(a, "co-author")) : d.coAuthorTrailers,
   };
-  const days = Number(str(a, "window-days", String(rubric.outcomes.windowDays)));
+  const days =
+    opt(a, "window-days") !== undefined
+      ? Number(str(a, "window-days"))
+      : (policyOutcomes?.windowDays ?? rubric.outcomes.windowDays);
+  const isStatisticalL4 = rubric.level4.rule === "statistical-ledger";
+  const lookbackPair = rubric.level4.adaptiveLookbackDays ?? [90, 180];
+  const primaryLookback = policyOutcomes?.lookbackDays ?? lookbackPair[0];
+  const maxLookback = Math.max(days, primaryLookback, lookbackPair[1]);
+
   let prs;
   let source: "gh" | "file";
   let truncated = false;
   let reverts: { unavailable?: string; limited?: string } | undefined;
+  let slug: string | null = null;
+  let inputCiAtHead: { repoSlug?: string; checkRuns?: RawCheckRun[]; commitStatuses?: RawCommitStatus[] } | null = null;
   const input = opt(a, "input");
   if (input) {
-    prs = loadPrsFile(resolve(input));
+    const inputPath = resolve(input);
+    prs = loadPrsFile(inputPath);
+    const rawInput = readJson<unknown>(inputPath);
+    if (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput) && "ciAtHead" in rawInput) {
+      const candidate = (rawInput as { ciAtHead?: unknown }).ciAtHead;
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        inputCiAtHead = candidate as { repoSlug?: string; checkRuns?: RawCheckRun[]; commitStatuses?: RawCommitStatus[] };
+      }
+    }
     source = "file";
   } else {
     requireTier(audit, "external-systems", "Reading pull requests from GitHub");
     if (!ghAvailable()) fail("gh isn't authenticated. Run `gh auth login`, or pass --input with a recorded PR file.");
-    const slug = opt(a, "repo-slug") ?? ghJson<{ nameWithOwner: string }>(["repo", "view", "--json", "nameWithOwner"], repo).nameWithOwner;
-    ({ prs, truncated, reverts } = await fetchPrs(slug, days, MAX_PRS, { reverts: rubric.outcomes.revertDays !== undefined }));
+    slug = opt(a, "repo-slug") ?? ghJson<{ nameWithOwner: string }>(["repo", "view", "--json", "nameWithOwner"], repo).nameWithOwner;
+    const fetchDays = isStatisticalL4 ? maxLookback : days;
+    ({ prs, truncated, reverts } = await fetchPrs(slug, fetchDays, MAX_PRS, { reverts: rubric.outcomes.revertDays !== undefined }));
     source = "gh";
   }
-  audit.outcomes = computeOutcomes(prs, audit.profile.components, rubric, filter, days, source, lockPatterns(audit), truncated, reverts);
+  const windowFrom = addDays(today(), -days);
+  const oldestFetched = prs.length > 0 ? prs[prs.length - 1].createdAt.slice(0, 10) : null;
+  const windowTruncated = isStatisticalL4 && truncated && oldestFetched !== null && oldestFetched <= windowFrom ? false : truncated;
+  audit.outcomes = computeOutcomes(prs, audit.profile.components, rubric, filter, days, source, lockPatterns(audit), windowTruncated, reverts);
+
+  if (rubric.level3.rule === "scored-0.3") {
+    const assessedComps = audit.profile.components.filter((c) => c.assessed);
+    const localPassed =
+      assessedComps.length > 0 &&
+      assessedComps.every((c) => {
+        const st = componentStates(audit, rubric, c.id);
+        return st["clean.install"].state === "met" && st["clean.build"].state === "met" && st["clean.test"].state === "met" && st.commands.state !== "not_met";
+      });
+    if (source === "gh" && slug) {
+      const ciSnap = await fetchCiAtHead(slug, audit.repo.commit);
+      audit.ciAtHead = evaluateCiAtHeadGround(ciSnap, localPassed);
+      const liveBp = fetchBranchProtection(slug);
+      if (liveBp && exists(local.tree)) {
+        const br = evaluateBlastRadius(local.tree, audit.profile, { branchProtection: liveBp });
+        audit.blastRadius = {
+          checkId: br.checkId,
+          outcome: br.outcome,
+          summary: br.summary,
+          issues: br.issues,
+          branchProtection: br.branchProtection,
+          codeowners: br.codeowners,
+          ciPermissions: br.ciPermissions,
+        };
+      }
+    } else if (inputCiAtHead) {
+      const ciSnap = summarizeCiAtHead(
+        inputCiAtHead.repoSlug ?? audit.repo.name,
+        audit.repo.commit,
+        inputCiAtHead.checkRuns ?? [],
+        inputCiAtHead.commitStatuses ?? [],
+      );
+      audit.ciAtHead = evaluateCiAtHeadGround(ciSnap, localPassed);
+    }
+  }
+
+  if (isStatisticalL4) {
+    const existingRoadmap = readRoadmap(p);
+    const resolvedTargets = resolveSealedTeamTargets({
+      rubric,
+      existing: audit.sealedTeamTargets ?? null,
+      policyOwner: loadedPolicy?.policy?.owner ?? null,
+      policyMinAgentPrs: policyOutcomes?.minAgentPrs,
+      policyTargets: policyOutcomes?.teamTargets ?? null,
+      roadmapSealed: existingRoadmap?.sealedTeamTargets ?? null,
+      roadmapOwner: existingRoadmap?.owner ?? null,
+      fallbackSetAt: audit.createdAt,
+    });
+    if (resolvedTargets) audit.sealedTeamTargets = resolvedTargets;
+    const l4Thresholds: Partial<Level4Thresholds> = {
+      ...rubricL4Thresholds(rubric),
+      ...(policyOutcomes?.minAgentPrs !== undefined
+        ? { minAgentPrs: Math.max(rubric.level4.absoluteMinAgentPRs ?? rubric.level3.absoluteMinAgentPRs, policyOutcomes.minAgentPrs) }
+        : {}),
+      ...(policyOutcomes?.revertDays !== undefined ? { revertWindowDays: policyOutcomes.revertDays } : {}),
+      ...(policyOutcomes?.maxRevertRate !== undefined ? { maxRevertRate: policyOutcomes.maxRevertRate } : {}),
+    };
+    const asOf = `${today()}T23:59:59Z`;
+    const l4RevertsUnavailable =
+      reverts?.unavailable ??
+      (prs.some((p) => p.revertedAt !== undefined) ? undefined : audit.outcomes?.reverts?.unavailable);
+    const evalCohort = (cohortPrs: typeof prs) =>
+      evaluateLevel4Outcomes({
+        prs: cohortPrs,
+        filter,
+        asOf,
+        windowDays: primaryLookback,
+        adaptiveLookback: true,
+        botAuthorPatterns: rubric.components.botAuthorPatterns,
+        revertsUnavailable: l4RevertsUnavailable,
+        thresholds: l4Thresholds,
+        sealedTeamTargets: audit.sealedTeamTargets ?? null,
+      });
+    const byComp: NonNullable<Audit["level4Outcomes"]> = { "*": evalCohort(prs) };
+    const allControlPrs = prs.filter((pr) => !isAgentPr(pr, filter));
+    const allComps = audit.profile.components;
+    for (const c of allComps.filter((x) => x.assessed)) {
+      const compAgentPrs = prs.filter((pr) => isAgentPr(pr, filter) && !pr.filesIncomplete && componentsTouched(pr, allComps).includes(c.id));
+      byComp[c.id] = evalCohort([...compAgentPrs, ...allControlPrs]);
+    }
+    audit.level4Outcomes = byComp;
+    const trustedAuditIds = new Set(trustedHistory(p, readHistory(p)).filter((h) => h.kind === "audit").map((h) => h.id));
+    audit.ledger = populateAuditLedger(repo, audit, rubric, trustedAuditIds);
+  }
+
   saveDraft(p, audit);
   const o = audit.outcomes;
   log(`Outcomes ${o.window.from} to ${o.window.to}: ${o.agent.opened} agent PRs (${o.agent.merged} merged), ${o.control.opened} other PRs. Filter: ${JSON.stringify(filter)}.`);
   if (source === "file") log("Outcomes from a recorded PR file make this an eval audit: verify-seal won't accept it as a production result.");
-  if (truncated) log(`GitHub's search returns at most ${MAX_PRS} PRs and the window holds more, so Level 3 isn't measured from it. Pass a shorter --window-days.`);
+  if (windowTruncated) log(`GitHub's search returns at most ${MAX_PRS} PRs and the window holds more, so Level 3 isn't measured from it. Pass a shorter --window-days.`);
   if (o.filesIncomplete) log(`${o.filesIncomplete} agent ${o.filesIncomplete === 1 ? "PR changes" : "PRs change"} more files than GitHub lists, so ${o.filesIncomplete === 1 ? "it isn't" : "they aren't"} counted toward any component.`);
 }
 
@@ -488,7 +939,7 @@ function cmdStatus(a: Args): void {
 function narrationText(ch: NarrationChoices): string {
   const lines = ["Narration choices (readiness narrate --lead <id> --cause <condition>=<evidence> --works <id,id> --ask <id>):"];
   lines.push(`  lead: ${ch.lead.join(", ") || "none"}`);
-  lines.push(ch.cause.length ? `  cause:\n${ch.cause.map((c) => `    ${c.condition}=${c.evidence} (${c.component}): ${c.summary.slice(0, 160)}`).join("\n")}` : "  cause: none");
+  lines.push(ch.cause.length ? `  cause:\n${ch.cause.map((c) => `    ${c.condition}=${c.evidence} (${c.component}): ${truncateSummary(c.summary, 240)}`).join("\n")}` : "  cause: none");
   lines.push(ch.works.length ? `  works:\n${ch.works.map((w) => `    ${w.evidence}: ${w.says}`).join("\n")}` : "  works: none");
   lines.push(ch.ask.length ? `  ask:\n${ch.ask.map((x) => `    ${x.id}: ${x.says}`).join("\n")}` : "  ask: none");
   return lines.join("\n");
@@ -538,7 +989,7 @@ function cmdDiff(a: Args): void {
   const from = loadSealedAudit(p, a.positional[1] ?? "previous").audit;
   const to = loadSealedAudit(p, a.positional[2] ?? "latest").audit;
   const history = readHistory(p);
-  const d = compareAudits(p.repo, from, to, history.find((h) => h.id === from.id), history.find((h) => h.id === to.id));
+  const d = compareAudits(p.repo, from, to, history.find((h) => h.id === from.id), history.find((h) => h.id === to.id), { loadPolicyAllowlist: true });
   const stale = a.flags.json ? null : staleAuditNote(p.repo, to);
   if (stale) log(stale);
   if (a.flags.json) log(JSON.stringify(d, null, 2));
@@ -577,7 +1028,7 @@ function cmdRoadmap(a: Args): void {
   const rm: Roadmap = readRoadmap(p) ?? { schema: "agent-readiness/roadmap@1", owner: null, targets: null, items: [], updatedBy: "manual", updatedAt: nowIso() };
   if (sub === "owner") {
     const owner = a.positional[2];
-    if (!owner) fail('Usage: readiness roadmap owner "<team or role>"');
+    if (!owner) fail(`Missing <team or role> for \`readiness roadmap owner\`. Example: \`${SUBCOMMAND_HELP.roadmap.examples[1]}\`. Run \`readiness roadmap --help\` for options.`);
     rm.owner = owner;
     writeRoadmap(p, rm);
     log(`Owner set to ${owner}.`);
@@ -585,12 +1036,35 @@ function cmdRoadmap(a: Args): void {
   }
   if (sub === "targets") {
     const rubric = loadRubric(auditRubric(p));
-    const minPrs = Number(str(a, "min-prs", String(rubric.level3.minAgentPRs)));
-    if (minPrs < rubric.level3.absoluteMinAgentPRs) fail(`--min-prs can't go below ${rubric.level3.absoluteMinAgentPRs}.`);
+    const minDefault = rubric.level4.optionalSealedTeamTargets ? (rubric.level4.minAgentPRs ?? rubric.level3.minAgentPRs) : rubric.level3.minAgentPRs;
+    const minFloor = rubric.level4.optionalSealedTeamTargets ? (rubric.level4.absoluteMinAgentPRs ?? rubric.level3.absoluteMinAgentPRs) : rubric.level3.absoluteMinAgentPRs;
+    const minPrs = Number(str(a, "min-prs", String(minDefault)));
+    if (minPrs < minFloor) fail(`--min-prs can't go below ${minFloor}.`);
     rm.targets = { mergeRate: Number(str(a, "merge-rate")), firstPass: Number(str(a, "first-pass")), maxChangesRequested: Number(str(a, "max-changes-requested")), minAgentPrs: minPrs };
     for (const [k, v] of Object.entries(rm.targets)) if (Number.isNaN(v) || (k !== "minAgentPrs" && (v < 0 || v > 1))) fail(`Target ${k} must be a number between 0 and 1.`);
+    if (rubric.level4.optionalSealedTeamTargets) {
+      const explicitBy = opt(a, "by");
+      const policyOwner = loadPolicyFromHead(p.repo)?.policy?.owner;
+      const gitAuthor = git(["config", "user.name"], p.repo).stdout.trim();
+      const setBy = explicitBy !== undefined ? explicitBy : (rm.owner ?? policyOwner ?? (gitAuthor || "repo-maintainer"));
+      const sealed = sealTeamTargets(rm.targets, setBy);
+      rm.sealedTeamTargets = sealed;
+      writeRoadmap(p, rm);
+      const draftId = currentDraftId(p);
+      if (draftId) {
+        const { audit } = loadDraft(p.repo, draftId);
+        audit.sealedTeamTargets = sealed;
+        saveDraft(p, audit);
+      }
+      log(`Optional Level 4 team targets sealed by ${sealed.setBy} (${sealed.sealDigest.slice(0, 12)}): ${JSON.stringify(rm.targets)}.`);
+      return;
+    }
     writeRoadmap(p, rm);
     log(`Level 3 targets recorded: ${JSON.stringify(rm.targets)}.`);
+    return;
+  }
+  if (sub === "risk") {
+    log(renderRoadmapRisk(rm, { includeDone: Boolean(a.flags.all), json: Boolean(a.flags.json) }));
     return;
   }
   if (a.flags.json) log(JSON.stringify(rm, null, 2));
@@ -655,7 +1129,7 @@ function cmdFeedback(a: Args): void {
   const repo = repoOf(a);
   const p = paths(repo);
   const check = a.positional[1];
-  if (!check) fail('Usage: readiness feedback <check-id> --note "..."');
+  if (!check) fail(`Missing <check-id> for \`readiness feedback\`. Example: \`${SUBCOMMAND_HELP.feedback.examples[0]}\`. Run \`readiness feedback --help\` for options.`);
   const audit = loadSealedAudit(p, opt(a, "audit") ?? "latest").audit;
   const rubric = loadRubric(audit.rubric);
   if (!rubric.checks.some((c) => c.id === check)) fail(`Unknown check ${check}`);
@@ -728,7 +1202,7 @@ function cmdSession(a: Args): void {
 function cmdDisposable(a: Args): void {
   const { audit, paths: p } = loadDraft(repoOf(a));
   assertDraft(audit);
-  const answer = opt(a, "answer");
+  const answer = str(a, "answer");
   audit.environment.disposable = disposableAnswer(audit, answer, opt(a, "note") ?? "", redact);
   saveDraft(p, audit);
   log(answer === "yes" ? "Recorded the user's yes, confirmed at this machine's terminal: this machine is disposable, declared by the user. Host mode here can prove Level 1, and the report says it was declared." : "Recorded the user's no: host mode here stays unproven.");
@@ -737,7 +1211,7 @@ function cmdDisposable(a: Args): void {
 function cmdAllowHost(a: Args): void {
   const repo = repoOf(a);
   const note = opt(a, "note");
-  if (!note) fail("Pass --note with the user's words, for example --note \"yes, run npm test here\". Record a yes only after the user gives it.");
+  if (!note) fail(`Missing --note with the user's words. Record a yes only after the user gives it. Example: \`${SUBCOMMAND_HELP["allow-host"].examples[0]}\`. Run \`readiness allow-host --help\` for options.`);
   writeRecordsIgnore(paths(repo));
   const s = recordGrant(repo, note, nowIso());
   log(`Recorded the user's yes to running repo commands on this machine in session ${s.id}. The seal ends the session and clears it, so the next audit asks again.`);
@@ -755,23 +1229,95 @@ function cmdVersion(a: Args): void {
   const upstream = opt(a, "upstream");
   if (upstream) {
     if (str(a, "tier", "local-exec") !== "external-systems") fail("--upstream reads GitHub, so it needs --tier external-systems.");
-    const tags = ghJson<{ name: string }[]>(["api", `repos/${upstream}/tags`, "--paginate"]).map((t) => t.name).filter((t) => t.startsWith("agent-readiness-v")).sort();
-    const latest = tags[tags.length - 1];
-    if (!latest) log(`No agent-readiness release tags in ${upstream}.`);
-    else if (m && latest !== m.tag) log(`STALE: this copy is ${m.tag}; ${upstream} has ${latest}. Copy the newer skill.`);
-    else log(`Up to date with ${upstream} (${latest}).`);
+    const tags = ghJson<{ name: string }[]>(["api", `repos/${upstream}/tags`, "--paginate"]).map((t) => t.name);
+    const cmp = compareUpstreamRelease(m?.tag ?? "", tags);
+    if (cmp.status === "no_tags") {
+      log(`No agent-readiness release tags in ${upstream}.`);
+      return;
+    }
+    if (!m) {
+      log(`Latest release in ${upstream} is ${cmp.latest} (this copy has no release manifest).`);
+      return;
+    }
+    switch (cmp.status) {
+      case "stale":
+        log(`STALE: this copy is ${m.tag}; ${upstream} has ${cmp.latest}. Copy the newer skill.`);
+        break;
+      case "ahead":
+        log(`Ahead of ${upstream}: this copy is ${m.tag}; latest release there is ${cmp.latest}.`);
+        break;
+      case "up_to_date":
+        log(`Up to date with ${upstream} (${cmp.latest}).`);
+        break;
+      default: {
+        const _exhaustive: never = cmp.status;
+        throw new Error(`Unhandled upstream comparison status: ${String(_exhaustive)}`);
+      }
+    }
   }
 }
 
 function cmdValidate(a: Args): void {
   const file = a.positional[1];
-  if (!file) fail("Usage: readiness validate <file> [--kind audit|report|roadmap]");
+  if (!file) fail(`Missing <file> for \`readiness validate\`. Example: \`${SUBCOMMAND_HELP.validate.examples[0]}\`. Run \`readiness validate --help\` for options.`);
   const data = readJson<Record<string, unknown>>(resolve(file));
   const schema = String(data.schema ?? "");
-  const kind = (opt(a, "kind") ?? (schema.includes("report") ? "report" : schema.includes("roadmap") ? "roadmap" : "audit")) as "audit" | "report" | "roadmap";
+  const inferred = schema.includes("policy") ? "policy" : schema.includes("report") ? "report" : schema.includes("roadmap") ? "roadmap" : "audit";
+  const rawKind = opt(a, "kind") ?? inferred;
+  if (rawKind !== "audit" && rawKind !== "report" && rawKind !== "roadmap" && rawKind !== "policy") {
+    fail(`--kind must be audit, report, roadmap or policy; got ${rawKind}. Run \`readiness validate --help\` for options.`);
+  }
+  const kind: "audit" | "report" | "roadmap" | "policy" = rawKind;
   const errors = validateAgainst(kind, data);
   if (errors.length) fail(`${file} is not a valid ${kind}:\n- ${errors.join("\n- ")}`);
   log(`${file} is a valid ${kind}.`);
+}
+
+async function cmdCheck(a: Args): Promise<void> {
+  const repo = repoOf(a);
+  const rawLayer = opt(a, "layer") ?? "all";
+  if (rawLayer !== "0" && rawLayer !== "1" && rawLayer !== "all") {
+    fail(`--layer must be 0, 1 or all; got ${rawLayer}. Run \`readiness check --help\` for options.`);
+  }
+  const rawBudget = opt(a, "budget");
+  const budgetSec = rawBudget !== undefined ? Number(rawBudget) : DEFAULT_CHECK_BUDGET_SEC;
+  if (!Number.isFinite(budgetSec) || budgetSec <= 0) {
+    fail(`--budget takes a positive number of seconds (default: ${DEFAULT_CHECK_BUDGET_SEC}). Run \`readiness check --help\` for options.`);
+  }
+  const rawScope = opt(a, "scope");
+  const rawTopic = rawTopicArg(a);
+  const topic = rawTopic !== undefined ? sanitizeTopic(rawTopic) : undefined;
+  if (rawScope !== undefined) {
+    const rawMaxFiles = opt(a, "max-files");
+    const report = await runScopedCheck({
+      repo,
+      scope: rawScope,
+      base: opt(a, "base"),
+      component: opt(a, "component"),
+      smoke: Boolean(a.flags.smoke),
+      budgetSec,
+      layer: rawLayer as CheckLayerSelection,
+      ...(rawMaxFiles !== undefined ? { maxFiles: Number(rawMaxFiles) } : {}),
+      ...(topic ? { topic } : {}),
+    });
+    if (a.flags.json) log(JSON.stringify(report, null, 2));
+    else log(formatCheckReport(report));
+    if (!report.ok) process.exitCode = 1;
+    return;
+  }
+  const report = await runCheck({
+    repo,
+    base: opt(a, "base"),
+    component: opt(a, "component"),
+    smoke: Boolean(a.flags.smoke),
+    budgetSec,
+    layer: rawLayer as CheckLayerSelection,
+    json: Boolean(a.flags.json),
+    ...(topic ? { topic } : {}),
+  });
+  if (a.flags.json) log(JSON.stringify(report, null, 2));
+  else log(formatCheckReport(report));
+  if (!report.ok) process.exitCode = 1;
 }
 
 async function cmdAudit(a: Args): Promise<void> {
@@ -791,53 +1337,607 @@ async function cmdAudit(a: Args): Promise<void> {
   cmdSeal(a);
 }
 
-const HELP = `readiness <command> [options]
+type HelpGroup = "Audit" | "After an audit" | "Session & safety";
 
-Audit
-  init --tier <read-only|local-exec|external-systems> [--scenario first_pr,bug_fixes,features,repo_wide] [--registry-env A,B] [--inherit-env] [--force]
-  scan [--strict] [--budget-scan M]   profile, agent assets, static checks and the verification contract; --strict exits 1 on wrong instructions, blocking safety findings or values held for review; past M minutes (default ${SCAN_BOUND_MINUTES}) the secret scan and asset history are sampled
-  contract [list|add --kind K --component C --cmd "..." --reason "..." [--cwd D] [--source file:line]]
-  scenario [list|add <id> [--components a,b]|remove <id>]   optional breakdowns reported under the components they name
-  replay [--component C] [--no-mutants] [--held-out] [--runtime auto|docker|none] [--image ref] [--memory MB] [--budget-component M] [--budget-total M]
-  run [--component C] [--id cmd-id] [--instructions] [--cmd "..." --kind K --component C --reason "..."]
-  record --check ID --result pass|fail|not_run --summary "..." [--component C] [--strength static|asserted]
-  outcomes [--input prs.json] [--window-days 30] [--branch-prefix a,b] [--label L] [--author A] [--co-author T]
-  narrate [--file narration.json] [--lead C] [--cause condition=ev-id] [--works ev-id,ev-id] [--ask item-id|settle]   picks the ids part 1's templates use; status lists them
-  status [--json]
-  seal
-  audit --tier T [--scenario S] [--registry-env A,B] [--inherit-env] [--runtime auto|docker|none] [--image ref] [--no-mutants] [--held-out] [--outcomes-input f] [--narration f] [--budget-scan M] [--budget-total M] [--memory MB] [--force]   init, scan, replay, outcomes and seal in one go; --force abandons an open draft
+interface SubcommandHelp {
+  group: HelpGroup;
+  summary: string;
+  usage: string;
+  options?: string[];
+  notes?: string[];
+  examples: string[];
+}
 
---held-out (replay, audit) adds the held-out check on recent merged changes, on its own budget of up to
-45 minutes: part 5 reports it, and it decides no level.
---allow-host (replay, recheck, run, audit) lets repo commands run on the host when no container can,
-in a scrubbed copy that can still read local files. It is not a sandbox: use it only with the user's approval.
---inherit-env (init, audit) passes this shell's variables to those host commands, except account credentials
-such as cloud, GitHub and SSH ones; a container never inherits them.
+const HELP_GROUPS: HelpGroup[] = ["Audit", "After an audit", "Session & safety"];
 
-After an audit
-  verify-seal [audit-id|latest] [--release-repo owner/repo --release-ref tag --tier external-systems] [--allow-eval] [--allow-unkeyed]   with SA_READINESS_SEAL_KEY set, only keyed seals pass unless --allow-unkeyed
-  recheck [--runtime auto|docker|none] [--image ref] [--memory MB]
-  diff [from] [to] [--json]
-  history [--json] | history push [--push] [--remote origin]
-  roadmap [show|owner "<team>"|targets --merge-rate R --first-pass R --max-changes-requested R [--min-prs N]]   --min-prs defaults to 20 and never goes below 10
-  draft-skill --remediate [--out .cursor/skills/verify/SKILL.md] [--include cmd-id,...] [--force]
-  draft-env --remediate [--service postgres,redis] [--dockerfile] [--force]
-  assets [--org owner --tier external-systems]
-  feedback <check-id> --note "..." [--component C]
-  version [--upstream owner/repo --tier external-systems]
-  validate <file> [--kind audit|report|roadmap]
-  session [start|end|status]          open the audit's session at preflight, before init; the seal ends it
-  allow-host --note "..."             record the user's yes to running repo commands on this machine, for this session
-  disposable --answer yes|no --note "..."  record the user's answer when the audit asks whether this machine is disposable
-  guard [install|uninstall|status]    opt-in shell hook that, during a session, refuses the repo's own commands on this machine until the user says yes
-  cleanup [--images]                  remove abandoned drafts, temp trees and containers earlier audits left; --images also the built environment images
-`;
+const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
+  check: {
+    group: "Audit",
+    summary: "Fast unsealed local check (60-120s): static hygiene, diff-scoped tests & untested lines, never writes .agent-readiness/.",
+    usage: "readiness check [options]",
+    options: [
+      "--base <ref>          Base git ref for diff-scoped tests and untested-line spans (default: auto-detected merge-base)",
+      "--scope <path>        Limit check to one or more monorepo subtrees (repeatable or comma-separated), inheriting root config/commands",
+      "--topic <label>       Optional semantic area or change goal label shown in output (alias: --intent)",
+      "--component <id>      Limit check to one assessed component",
+      "--smoke               Run read-only live smoke & contract checks against already-running local services",
+      `--budget <seconds>    Overall time budget in seconds (default: ${DEFAULT_CHECK_BUDGET_SEC})`,
+      "--layer <0|1|all>     Run only Layer 0 static (<10s), only Layer 1 verify, or all (default: all)",
+      "--json                Emit machine-readable JSON",
+      "--repo <path>         Target repository path (default: current directory)",
+    ],
+    notes: [
+      "Strictly unsealed and side-effect-free: never writes .agent-readiness/ or roadmap.json, and never awards a readiness level.",
+      "Use `readiness check` for your day-to-day remediation loop, and `readiness audit` for sealed milestones and CI.",
+    ],
+    examples: [
+      "readiness check",
+      'readiness check --scope services/billing --scope libs/db --topic "Notification updates" --base main',
+      "readiness check --layer 0 --json",
+    ],
+  },
+  init: {
+    group: "Audit",
+    summary: "Open a draft audit for the current HEAD commit.",
+    usage: "readiness init [options]",
+    options: [
+      "--tier <read-only|local-exec|external-systems>   Permission tier (default: local-exec)",
+      "--scope <path>                                   Scope the audit to one or more monorepo subtrees (repeatable or comma-separated)",
+      "--topic <label>                                  Optional semantic area or change goal label persisted in the report (alias: --intent)",
+      "--scenario <ids>                                 Optional comma-separated breakdowns: first_pr, bug_fixes, features, repo_wide",
+      "--registry-env <VARS>                            Comma-separated env variable names forwarded to installs (names recorded, values never)",
+      "--inherit-env                                    Pass this shell's env to host-mode runs, excluding account credentials",
+      "--force                                          Abandon an existing open draft and start fresh",
+      "--repo <path>                                    Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness init --tier local-exec",
+      'readiness init --tier local-exec --scope services/billing --scope libs/db --topic "Notification updates"',
+      "readiness init --tier local-exec --registry-env NPM_TOKEN --force",
+    ],
+  },
+  scan: {
+    group: "Audit",
+    summary: "Profile components, agent assets, static checks, safety findings and the verification contract.",
+    usage: "readiness scan [options]",
+    options: [
+      "--scope <path>            Scope discovery, checks and findings to one or more monorepo subtrees (repeatable or comma-separated)",
+      "--topic <label>           Optional semantic area or change goal label (persisted from init if set; alias: --intent)",
+      `--max-files <N>           Maximum files listed before capping with explicit telemetry (default: ${DEFAULT_MAX_FILES.toLocaleString("en-US")})`,
+      "--strict                  Exit 1 on gating wrong instructions, blocking safety findings or values held for review",
+      `--budget-scan <minutes>   Time bound for secret scan and asset history (default: ${SCAN_BOUND_MINUTES})`,
+      "--repo <path>             Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness scan",
+      "readiness scan --scope services/billing --scope libs/db",
+      "readiness scan --budget-scan 10",
+    ],
+  },
+  contract: {
+    group: "Audit",
+    summary: "List or add verification commands in the open draft.",
+    usage: "readiness contract [list | add --kind <kind> --component <id> --cmd \"...\" --reason \"...\"]",
+    options: [
+      "--kind <kind>         Command kind: doctor, install, build, lint, typecheck, test, start (required for add)",
+      "--component <id>      Assessed component id, or * for repo-wide (required for add)",
+      "--cmd \"<command>\"     Shell command to run (required for add)",
+      "--reason \"<why>\"      Why this command belongs in the contract (required for add)",
+      "--cwd <dir>           Working directory relative to repo root (default: .)",
+      "--source <file:line>  Where the command came from (default: agent)",
+      "--repo <path>         Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness contract",
+      "readiness contract add --kind test --component api --cmd \"npm test\" --reason \"runs unit tests\"",
+      "readiness contract add --kind typecheck --component web --cwd apps/web --cmd \"npm run typecheck\" --source package.json:8 --reason \"documented check\"",
+    ],
+  },
+  scenario: {
+    group: "Audit",
+    summary: "List, add or remove optional scenario breakdowns reported under their components.",
+    usage: "readiness scenario [list | add <first_pr|bug_fixes|features|repo_wide> [--components a,b] | remove <id>]",
+    options: [
+      "--components <a,b>   Comma-separated assessed component ids (default: all assessed components)",
+      "--repo <path>        Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness scenario",
+      "readiness scenario add bug_fixes --components api,web",
+      "readiness scenario remove bug_fixes",
+    ],
+  },
+  rerun: {
+    group: "Audit",
+    summary: "Retry a blocked or private-dependency audit without starting from scratch.",
+    usage: "readiness rerun [options]",
+    options: [
+      "--registry-file <path>         Private registry config file mounted read-only (repeatable; e.g. ~/.npmrc, pip.conf, .netrc, settings.xml, NuGet.Config)",
+      "--registry-env <VARS>          Additional env variable names forwarded to installs",
+      "--component <id>               Limit rerun to one assessed component (auto-targets a lone blocked component on an open draft)",
+      "--all                          Rerun every component even when only one was blocked",
+      "--audit <id|latest>            Sealed audit to carry settings from when no draft is open (default: latest)",
+      "--seal                         Seal immediately after rerunning an open draft",
+      "--no-seal                      Leave the new draft open after rerunning from a sealed audit",
+      "--runtime <auto|docker|none>   Container runtime (default: SA_READINESS_RUNTIME or auto)",
+      "--image <ref>                  Override base image for all components",
+      "--memory <MB>                  Container memory limit in MiB",
+      "--no-mutants                   Skip planted-fault checks",
+      "--no-instructions              Skip instruction replay",
+      "--allow-host                   Allow host-mode fallback (requires user approval)",
+      "--repo <path>                  Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness rerun --registry-file ~/.npmrc",
+      "readiness rerun --registry-env NPM_TOKEN --seal",
+      "readiness rerun --registry-file ~/.m2/settings.xml --component api",
+    ],
+  },
+  replay: {
+    group: "Audit",
+    summary: "Run the verification contract, planted faults and instruction checks in a clean environment.",
+    usage: "readiness replay [options]",
+    options: [
+      "--component <id>               Limit replay to one assessed component",
+      "--resume                       Skip already-completed components in this open draft and resume remaining ones",
+      "--no-mutants                   Skip planted-fault checks (disclosed in the report)",
+      "--held-out                     Run held-out check on recent merged changes (up to 45 min/component; required to score Level 3 Q6 under 2027-01)",
+      "--no-instructions              Skip instruction replay",
+      "--runtime <auto|docker|none>   Container runtime (default: SA_READINESS_RUNTIME or auto)",
+      "--image <ref>                  Override base image for all components",
+      "--memory <MB>                  Container memory limit in MiB",
+      "--registry-file <path>         Private registry config file mounted read-only (repeatable; e.g. ~/.npmrc, pip.conf, .netrc, settings.xml, NuGet.Config)",
+      "--budget-component <minutes>   Per-component time budget",
+      "--budget-total <minutes>       Total replay budget",
+      "--allow-host                   Run in a scrubbed host copy when no container runtime is available (needs user approval)",
+      "--repo <path>                  Target repository path (default: current directory)",
+    ],
+    notes: [
+      "--allow-host is not a sandbox; record the user's approval first.",
+    ],
+    examples: [
+      "readiness replay",
+      "readiness replay --component api --no-mutants",
+      "readiness replay --resume",
+    ],
+  },
+  run: {
+    group: "Audit",
+    summary: "Run contract commands on this machine outside a container (requires user approval).",
+    usage: "readiness run --allow-host [options]",
+    options: [
+      "--allow-host          Required opt-in to run repo commands on the host",
+      "--component <id>      Limit execution to one assessed component",
+      "--id <cmd-id>         Run a single contract command by id",
+      "--instructions        Also replay runnable instruction commands on the host",
+      "--cmd \"<command>\"     Add a contract command before running (requires --kind, --component, --reason)",
+      "--kind <kind>         Command kind when adding --cmd",
+      "--reason \"<why>\"      Reason when adding --cmd",
+      "--cwd <dir>           Working directory when adding --cmd (default: .)",
+      "--source <file:line>  Source citation when adding --cmd (default: agent)",
+      "--repo <path>         Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness run --allow-host",
+      "readiness run --component api --instructions --allow-host",
+      "readiness run --allow-host --kind test --component api --cmd \"npm test\" --reason \"verify unit suite\"",
+    ],
+  },
+  record: {
+    group: "Audit",
+    summary: "Record a static or asserted observation in the open draft (never executed evidence).",
+    usage: "readiness record --check <id> --result <pass|fail|not_run> --summary \"...\" [options]",
+    options: [
+      "--check <id>                    Rubric check id (required)",
+      "--result <pass|fail|not_run>    Observed result (required)",
+      "--summary \"<text>\"              Short factual summary (required)",
+      "--component <id>                Component id when scoped to a component",
+      "--strength <static|asserted>    Evidence strength (default: static)",
+      "--repo <path>                   Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness record --check scope.profile --result pass --summary \"confirmed single-package layout\"",
+      "readiness record --check safety.execution_boundary --component api --result not_run --strength asserted --summary \"manual review pending\"",
+    ],
+  },
+  outcomes: {
+    group: "Audit",
+    summary: "Measure agent PR outcomes against non-agent PRs from GitHub or a recorded PR file.",
+    usage: "readiness outcomes [options]",
+    options: [
+      "--input <prs.json>         Read PRs from a local JSON file (marks audit as eval)",
+      "--window-days <N>          Lookback window in days (default: rubric window)",
+      "--repo-slug <owner/repo>   GitHub repository slug (default: detected via gh)",
+      "--branch-prefix <a,b>      Comma-separated agent branch prefixes",
+      "--label <a,b>              Comma-separated agent PR labels",
+      "--author <a,b>             Comma-separated agent PR authors",
+      "--co-author <a,b>          Comma-separated agent co-author trailers",
+      "--repo <path>              Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness outcomes",
+      "readiness outcomes --window-days 30 --branch-prefix cursor/,claude/",
+      "readiness outcomes --input /tmp/prs.json",
+    ],
+  },
+  narrate: {
+    group: "Audit",
+    summary: "Choose the report model ids used by part 1's headline and ask templates.",
+    usage: "readiness narrate [options]",
+    options: [
+      "--file <narration.json>       Load narration choices from a JSON file",
+      "--lead <component>            Lead component id (from `readiness status`)",
+      "--cause <condition>=<ev-id>   Cause condition and evidence id for the lead",
+      "--works <ev-id,...>           Passing evidence ids to mention as already working",
+      "--ask <item-id|settle>        Roadmap item id for the ask, or settle",
+      "--repo <path>                 Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness narrate --lead api --cause clean.test=ev-003 --ask clean.test:api",
+      "readiness narrate --lead web --works ev-001,ev-002 --ask settle",
+      "readiness narrate --file /tmp/narration.json",
+    ],
+  },
+  status: {
+    group: "Audit",
+    summary: "Inspect the open draft's levels, evidence, safety findings and narration choices.",
+    usage: "readiness status [--json] [--repo <path>]",
+    options: [
+      "--json          Emit machine-readable JSON",
+      "--repo <path>   Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness status",
+      "readiness status --json",
+    ],
+  },
+  seal: {
+    group: "Audit",
+    summary: "Seal the open draft and write report.json, report.md, report.html and roadmap.json.",
+    usage: "readiness seal [--repo <path>]",
+    options: [
+      "--repo <path>   Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness seal",
+      "readiness seal --repo /path/to/repo",
+    ],
+  },
+  audit: {
+    group: "Audit",
+    summary: "Run init, scan, replay, optional outcomes, optional narrate and seal in one command.",
+    usage: "readiness audit [options]",
+    options: [
+      "--tier <read-only|local-exec|external-systems>   Permission tier (default: local-exec)",
+      "--scope <path>                                   Scope the audit to one or more monorepo subtrees (repeatable or comma-separated)",
+      "--topic <label>                                  Optional semantic area or change goal label persisted in the report (alias: --intent)",
+      "--max-files <N>                                  Maximum files listed before capping with explicit telemetry",
+      "--scenario <ids>                                 Optional comma-separated scenario breakdowns",
+      "--registry-env <VARS>                            Env variable names forwarded to installs",
+      "--registry-file <path>                           Private registry config file mounted read-only (repeatable)",
+      "--inherit-env                                    Pass shell env to host-mode runs, excluding credentials",
+      "--runtime <auto|docker|none>                     Container runtime (default: auto)",
+      "--image <ref>                                    Override base image for all components",
+      "--memory <MB>                                    Container memory limit in MiB",
+      "--no-mutants                                     Skip planted-fault checks",
+      "--held-out                                       Run held-out check on recent merged changes (required to score Level 3 Q6 under 2027-01)",
+      "--no-instructions                                Skip instruction replay",
+      "--no-outcomes                                    Skip GitHub PR outcomes on external-systems tier",
+      "--outcomes-input <file>                          Load PR outcomes from a recorded JSON file",
+      "--narration <file>                               Apply narration choices from a JSON file before sealing",
+      "--budget-scan <minutes>                          Scan time bound in minutes",
+      "--budget-component <minutes>                     Per-component replay budget in minutes",
+      "--budget-total <minutes>                         Total replay budget in minutes",
+      "--allow-host                                     Allow host-mode fallback (requires user approval)",
+      "--force                                          Abandon an existing open draft",
+      "--repo <path>                                    Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness audit --tier local-exec",
+      'readiness audit --tier local-exec --scope services/billing --scope libs/db --topic "Notification updates"',
+      "readiness audit --tier external-systems --no-mutants --force",
+    ],
+  },
+  "verify-seal": {
+    group: "After an audit",
+    summary: "Verify a sealed audit's digests, report integrity and optional release pin.",
+    usage: "readiness verify-seal [audit-id|latest] [options]",
+    options: [
+      "--release-repo <owner/repo>   Verify scriptsDigest against a published release tag",
+      "--release-ref <tag>           Release tag or ref in --release-repo",
+      "--tier <tier>                 Set external-systems when fetching release manifest from GitHub",
+      "--allow-eval                  Accept eval audits (pinned seed, clock or file outcomes)",
+      "--allow-unkeyed               Accept unkeyed seals even when SA_READINESS_SEAL_KEY is set",
+      "--repo <path>                 Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness verify-seal",
+      "readiness verify-seal latest --release-repo cursor/cookbook --release-ref agent-readiness-v0.3.0 --tier external-systems",
+      "readiness verify-seal --allow-eval --allow-unkeyed",
+    ],
+  },
+  recheck: {
+    group: "After an audit",
+    summary: "Rerun the latest sealed audit's verification commands on HEAD and append to history.",
+    usage: "readiness recheck [options]",
+    options: [
+      "--runtime <auto|docker|none>   Container runtime (default: SA_READINESS_RUNTIME or auto)",
+      "--image <ref>                  Override base image",
+      "--memory <MB>                  Container memory limit in MiB",
+      "--registry-file <path>         Private registry config file mounted read-only (repeatable)",
+      "--allow-host                   Allow host-mode fallback (requires user approval)",
+      "--repo <path>                  Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness recheck",
+      "readiness recheck --runtime docker --memory 4096",
+      "readiness recheck --runtime none --allow-host",
+    ],
+  },
+  diff: {
+    group: "After an audit",
+    summary: "Compare two sealed audits for level changes and weakened-test flags.",
+    usage: "readiness diff [from] [to] [--json]",
+    options: [
+      "--json          Emit machine-readable JSON",
+      "--repo <path>   Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness diff",
+      "readiness diff previous latest --json",
+      "readiness diff aud-2026-11-01-abc1234-0001 latest",
+    ],
+  },
+  history: {
+    group: "After an audit",
+    summary: "Show sealed audit history or commit/push history to the agent-readiness/history branch.",
+    usage: "readiness history [--json] | readiness history push [--push] [--remote <name>]",
+    options: [
+      "--json            Emit machine-readable JSON",
+      "--push            Push the history branch after committing (with `history push`)",
+      "--remote <name>   Git remote for `history push` (default: origin)",
+      "--repo <path>     Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness history",
+      "readiness history --json",
+      "readiness history push --push --remote origin",
+    ],
+  },
+  roadmap: {
+    group: "After an audit",
+    summary: "Show the roadmap, inspect per-gap risk ratings, set its owner, or seal optional Level 4 team targets.",
+    usage: "readiness roadmap [show [--json] | risk [--all] [--json] | owner \"<team>\" | targets --merge-rate <R> --first-pass <R> --max-changes-requested <R> [--min-prs <N>] [--by \"<owner>\"]]",
+    options: [
+      "--all                            Include completed items (with risk)",
+      "--merge-rate <0..1>              Target agent PR merge rate (required for targets)",
+      "--first-pass <0..1>              Target first-time CI pass rate (required for targets)",
+      "--max-changes-requested <0..1>   Maximum changes-requested rate (required for targets)",
+      "--min-prs <N>                    Minimum agent PRs in window (default: 20, min: 10)",
+      "--by \"<owner>\"                   Author/team provenance recorded in the Level 4 target seal (defaults to roadmap/policy owner)",
+      "--json                           Emit machine-readable JSON (with show or risk)",
+      "--repo <path>                    Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness roadmap risk",
+      "readiness roadmap owner \"Platform team\"",
+      "readiness roadmap targets --merge-rate 0.8 --first-pass 0.7 --max-changes-requested 0.2 --min-prs 20 --by \"Platform team\"",
+    ],
+  },
+  "draft-skill": {
+    group: "After an audit",
+    summary: "Write a verify SKILL.md from commands that passed in a sealed audit.",
+    usage: "readiness draft-skill --remediate [options]",
+    options: [
+      "--remediate           Required opt-in because this writes into the repository",
+      "--out <path>          Output skill path (default: .cursor/skills/verify/SKILL.md)",
+      "--audit <id|latest>   Source sealed audit (default: latest)",
+      "--include <ids>       Comma-separated contract command ids to include",
+      "--force               Overwrite an existing output file",
+      "--repo <path>         Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness draft-skill --remediate",
+      "readiness draft-skill --remediate --out .cursor/skills/verify/SKILL.md --force",
+      "readiness draft-skill --remediate --include cmd-api-test,cmd-api-lint",
+    ],
+  },
+  "draft-env": {
+    group: "After an audit",
+    summary: "Write .cursor/environment.json and install/start scripts from a sealed audit.",
+    usage: "readiness draft-env --remediate [options]",
+    options: [
+      "--remediate           Required opt-in because this writes into the repository",
+      "--service <names>     Comma-separated local services (for example postgres,redis)",
+      "--audit <id|latest>   Source sealed audit (default: latest)",
+      "--dockerfile          Also write a starter .cursor/Dockerfile",
+      "--force               Overwrite existing environment files",
+      "--repo <path>         Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness draft-env --remediate",
+      "readiness draft-env --remediate --service postgres,redis",
+      "readiness draft-env --remediate --dockerfile --force",
+    ],
+  },
+  assets: {
+    group: "After an audit",
+    summary: "List agent assets found in the open draft, or scan GitHub org skill builders.",
+    usage: "readiness assets [--org <owner> --tier external-systems] [options]",
+    options: [
+      "--org <owner>         Scan a GitHub organization for SKILL.md builders (needs --tier external-systems)",
+      "--tier <tier>         Must be external-systems when --org is set",
+      "--max-repos <N>       Maximum repos to scan with --org (default: 200)",
+      "--json                Emit machine-readable JSON (with --org)",
+      "--repo <path>         Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness assets",
+      "readiness assets --org example-org --tier external-systems",
+      "readiness assets --org example-org --tier external-systems --json",
+    ],
+  },
+  feedback: {
+    group: "After an audit",
+    summary: "Write a source-free feedback bundle for a check in a sealed audit.",
+    usage: "readiness feedback <check-id> --note \"...\" [options]",
+    options: [
+      "--note \"<text>\"       Feedback note (required; redacted before writing)",
+      "--component <id>      Scope evidence digests to one component",
+      "--audit <id|latest>   Sealed audit to reference (default: latest)",
+      "--repo <path>         Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness feedback bootstrap.cold_replay --note \"CI uses a custom internal base image\"",
+      "readiness feedback verify.behavioral_oracle --component api --note \"generated file mutated\"",
+    ],
+  },
+  version: {
+    group: "After an audit",
+    summary: "Print the installed skill version, release tag and latest rubric version.",
+    usage: "readiness version [--upstream <owner/repo> --tier external-systems]",
+    options: [
+      "--upstream <owner/repo>   Compare installed tag against upstream GitHub tags",
+      "--tier <tier>             Must be external-systems when --upstream is set",
+    ],
+    examples: [
+      "readiness version",
+      "readiness version --upstream cursor/cookbook --tier external-systems",
+    ],
+  },
+  validate: {
+    group: "After an audit",
+    summary: "Validate an audit, report, roadmap or policy JSON file against its shipped schema.",
+    usage: "readiness validate <file> [--kind <audit|report|roadmap|policy>]",
+    options: [
+      "--kind <audit|report|roadmap|policy>   Schema to validate against (default: inferred from schema field)",
+    ],
+    examples: [
+      "readiness validate .agent-readiness/latest/report.json",
+      "readiness validate .agent-readiness/roadmap.json --kind roadmap",
+      "readiness validate .agent-readiness/policy.json --kind policy",
+    ],
+  },
+  session: {
+    group: "Session & safety",
+    summary: "Open, inspect or end the local audit session lease.",
+    usage: "readiness session [status [--json] | start | end]",
+    options: [
+      "--json          Emit machine-readable JSON (with status)",
+      "--repo <path>   Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness session start",
+      "readiness session status --json",
+      "readiness session end",
+    ],
+  },
+  "allow-host": {
+    group: "Session & safety",
+    summary: "Record the user's approval to run repo commands on this machine for the current session.",
+    usage: "readiness allow-host --note \"<user's words>\"",
+    options: [
+      "--note \"<text>\"   The user's approval in their own words (required)",
+      "--repo <path>     Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness allow-host --note \"yes, run npm test here\"",
+      "readiness allow-host --note \"approved for host replay on this VM\"",
+    ],
+  },
+  disposable: {
+    group: "Session & safety",
+    summary: "Record the user's answer when the audit asks whether this machine is disposable.",
+    usage: "readiness disposable --answer <yes|no> --note \"<user's words>\"",
+    options: [
+      "--answer <yes|no>   Whether this machine is disposable (required)",
+      "--note \"<text>\"     The user's answer in their own words",
+      "--repo <path>       Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness disposable --answer yes --note \"ephemeral cloud VM\"",
+      "readiness disposable --answer no --note \"shared developer workstation\"",
+    ],
+  },
+  guard: {
+    group: "Session & safety",
+    summary: "Install, uninstall or probe the opt-in shell guard hook in .cursor/hooks.json.",
+    usage: "readiness guard [status | install | uninstall]",
+    options: [
+      "--repo <path>   Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness guard status",
+      "readiness guard install",
+      "readiness guard uninstall",
+    ],
+  },
+  cleanup: {
+    group: "Session & safety",
+    summary: "Remove abandoned drafts, temporary trees and leftover containers from earlier audits.",
+    usage: "readiness cleanup [--images] [--repo <path>]",
+    options: [
+      "--images        Also remove Docker images built from repo-declared environments",
+      "--repo <path>   Target repository path (default: current directory)",
+    ],
+    examples: [
+      "readiness cleanup",
+      "readiness cleanup --images",
+    ],
+  },
+};
+
+function renderTopHelp(): string {
+  const lines: string[] = [
+    "readiness <command> [options]",
+    "",
+    "Run `readiness <command> --help` (or `readiness help <command>`) for options and examples.",
+  ];
+  for (const group of HELP_GROUPS) {
+    lines.push("", group);
+    for (const [name, info] of Object.entries(SUBCOMMAND_HELP)) {
+      if (info.group === group) lines.push(`  ${name.padEnd(13)} ${info.summary}`);
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+function renderCommandHelp(cmd: string): string {
+  const info = SUBCOMMAND_HELP[cmd];
+  const lines: string[] = [`Usage: ${info.usage}`, "", info.summary];
+  if (info.options?.length) {
+    lines.push("", "Options:");
+    for (const optLine of info.options) lines.push(`  ${optLine}`);
+  }
+  if (info.notes?.length) {
+    lines.push("", "Notes:");
+    for (const note of info.notes) lines.push(`  ${note}`);
+  }
+  lines.push("", "Examples:");
+  for (const ex of info.examples) lines.push(`  ${ex}`);
+  return lines.join("\n") + "\n";
+}
 
 // When this invocation began. With `at`, its end, a reader can tell which records it wrote while a
 // shell that moved it to the background ran other commands.
 const STARTED_AT = nowIso();
 
-function logInvocation(argv: string[], code: number): void {
+function subcommandOf(argv: string[]): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "-h") continue;
+    if (a.startsWith("--")) {
+      const [key, inline] = a.slice(2).split(/=(.*)/s, 2);
+      if (inline === undefined && !BOOLEAN.has(key)) i++;
+      continue;
+    }
+    return a;
+  }
+  return undefined;
+}
+
+function logInvocation(argv: string[], code: number, cmd?: string): void {
+  if ((cmd ?? subcommandOf(argv)) === "check") return;
   try {
     const repo = resolveRepo(process.cwd());
     const p = paths(repo);
@@ -859,10 +1959,30 @@ process.stdout.on("error", (e: NodeJS.ErrnoException) => {
   throw e;
 });
 
+let resolvedSubcommand: string | undefined;
+
 async function main(): Promise<void> {
   assertNodeVersion();
   assertPlatformSupported();
   const a = parse(process.argv.slice(2));
+  const cmd = a.positional[0];
+  resolvedSubcommand = cmd;
+  if (!cmd || cmd === "help") {
+    const topic = cmd === "help" ? a.positional[1] : undefined;
+    if (topic) {
+      if (!SUBCOMMAND_HELP[topic]) fail(`Unknown command ${topic}. Run \`readiness --help\`.`);
+      process.stdout.write(renderCommandHelp(topic));
+      return;
+    }
+    const top = renderTopHelp();
+    process.stdout.write(PREVIEW ? `${PREVIEW}\n\n${top}` : top);
+    return;
+  }
+  if (a.flags.help) {
+    if (!SUBCOMMAND_HELP[cmd]) fail(`Unknown command ${cmd}. Run \`readiness --help\`.`);
+    process.stdout.write(renderCommandHelp(cmd));
+    return;
+  }
   if (a.flags["allow-host"]) process.env[ALLOW_HOST_ENV] = "1";
   // The container's memory, for a build or test suite that the default share stops (replay, recheck, audit).
   const memory = opt(a, "memory");
@@ -870,18 +1990,20 @@ async function main(): Promise<void> {
     process.env[MEMORY_ENV] = memory;
     memoryOverride();
   }
-  const cmd = a.positional[0];
-  if (!cmd || a.flags.help || cmd === "help") {
-    process.stdout.write(PREVIEW ? `${PREVIEW}\n\n${HELP}` : HELP);
-    return;
+  const registryFiles = parseRegistryFileSpec(opt(a, "registry-file"));
+  if (registryFiles.length) {
+    process.env[REGISTRY_FILES_ENV] = formatRegistryFilesEnv(registryFiles);
+    registryFileMounts(process.env);
   }
   const table: Record<string, (a: Args) => void | Promise<void>> = {
+    check: cmdCheck,
     init: cmdInit,
     scan: cmdScan,
     contract: cmdContract,
     scenario: cmdScenario,
     run: cmdRun,
     replay: cmdReplay,
+    rerun: cmdRerun,
     record: cmdRecord,
     outcomes: cmdOutcomes,
     narrate: cmdNarrate,
@@ -906,7 +2028,7 @@ async function main(): Promise<void> {
     audit: cmdAudit,
   };
   const fn = table[cmd];
-  if (!fn) fail(`Unknown command ${cmd}. Run \`readiness help\`.`);
+  if (!fn) fail(`Unknown command ${cmd}. Run \`readiness --help\`.`);
   await fn(a);
 }
 
@@ -915,4 +2037,4 @@ main()
     process.stderr.write(`readiness: ${e.message}\n`);
     process.exitCode = e.exitCode ?? 1;
   })
-  .finally(() => logInvocation(process.argv.slice(2), Number(process.exitCode ?? 0)));
+  .finally(() => logInvocation(process.argv.slice(2), Number(process.exitCode ?? 0), resolvedSubcommand));

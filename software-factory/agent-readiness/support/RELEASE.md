@@ -1,12 +1,13 @@
 # Release criteria
 
-These are the criteria a release of the agent-readiness skill has to meet on its skill evals. `npm run evals -- --release-check <run.json>` applies them to a saved run and prints `RELEASE PASS` or `RELEASE FAIL`. The [evals README](evals/README.md#release-policy) has the details. This policy is for 0.2.0 and replaces the November 4 one.
+These are the criteria a release of the agent-readiness skill has to meet on its skill evals. `npm run evals -- --release-check` runs the fast stratified release suite live (under ~3 hours on Mac), `--release-check --full` runs the exhaustive 5-repeat suite, and `--release-check <run.json>` applies the same criteria to a saved run and prints `RELEASE PASS` or `RELEASE FAIL`. The [evals README](evals/README.md#release-policy) has the details. This policy is for 0.2.0 and replaces the November 4 one.
 
 | Criterion | Bar | Fails the release? |
 | --- | --- | --- |
-| Repeats | 5 per case in the agent arm. The scripted arm stops at 2 runs of a case that match byte for byte, and runs 5 otherwise | Yes, below 5, or a scripted case with fewer than 5 runs that don't match |
-| Hard gates, per case (k of n) | 1 run short is a flag; 2 or more short is a regression | Yes, on any regression |
-| Flags | At most a tenth of the in-sample cases (at least 1) | Yes, above the cap |
+| Schedule & repeats | **Stratified (default):** 1x full sweep of all non-deterministic cases + 5x repeats on the deterministic 25-case stratified panel (`support/evals/lib/stratify.ts`); deterministic scripted and negative cases run once (`DETERMINISTIC_REPEATS = 1`, opt-in `--deterministic-repeats 2` for byte-for-byte probe). **Full (`--full` / `--repeats 5`):** 5 repeats per non-deterministic case. | Yes, if a panel case has fewer than 5 scheduled runs (or any case in full mode has fewer than 5), or a scripted case has no usable run or mismatching probe runs |
+| Infrastructure loss & timeouts | Per-run timeout defaults to 12 min (+2 min hard kill margin) and counts once as bounded infrastructure loss with 0 retries. Suite-wide lost runs must be at most 5% of scheduled agent runs (`maxInfraLoss`), and every 5-repeat panel case must retain at least 3 usable runs. | Yes, above 5% lost runs or under 3 usable runs on a 5-repeat case |
+| Hard gates, per case (k of n) | On 5-repeat cases: 1 run short is a flag; 2 or more short is a regression. On 1-repeat sweep cases: `1/1` passes; `0/1` fails closed as a regression. Any case with no usable run is a regression. | Yes, on any regression |
+| Flags | At most a tenth of the multi-repeat in-sample cases (at least 1: 2 flags across the 24 in-sample panel cases in stratified mode, or 9 across 91 in full mode) | Yes, above the cap |
 | Pooled all-gates pass rate | 95% Wilson lower bound at least 0.8 | Yes |
 | Lift over the scripted run, all gates | Per-case lift, 95% bootstrap lower bound above 0 | Yes |
 | Lift over the scripted run, headline judge | Per-case lift, reported | No: narration is outside the gate from rubric 2026-12-beta (see below) |
@@ -15,7 +16,21 @@ These are the criteria a release of the agent-readiness skill has to meet on its
 | Judge panel | At least 2 models, of other families than the driver and each other; median of 3 calls per judge | Yes |
 | Judge calibration on the label set | Same panel and judge prompt; agrees with at least 80% of panel scores; AUC at least 0.9 | Yes |
 | Binding | The run names its commit, started from a clean tree, and its scripts, rubric and eval digests match the checkout | Yes |
-| Page judge lift, other control arms, cases passing every gate in every repeat | Reported | No |
+| Page judge lift, other control arms, cases passing every gate in every repeat, statistical scope | Reported | No |
+
+## Statistical power and trade-offs (stratified vs full)
+
+The stratified default reduces `--release-check` from 734 runs (~9 days on Mac at concurrency 2 with 40-min timeouts) to **326 runs** (194 agent + 94 scripted + 38 negative, including `v03-readiness`; **~1.9h nominal / ~2.4–2.6h with Mac Docker contention and bounded timeout slack** at concurrency 4). Its statistical meaning is printed on every verdict and stored in `--release-record`:
+
+- **What stratified `--release-check` catches:**
+  - Deterministic regressions across all 94 agent cases and all 38 deterministic negative cases (100% detection on the 1x full sweep; single-repeat sweep failures fail closed).
+  - Systematic pass-rate, scripted-lift, and judge-score drops across ~187 in-sample agent runs (95% Wilson CI width ~±3–5 percentage points around 95%).
+  - High-rate per-case flakiness on the 25-case stratified panel spanning every category, mode, and ecosystem (at `p = 0.50` over 5 repeats: 81% chance of `>= 2` failures / regression, 97% chance of `>= 1` failure).
+  - Infrastructure-loss or hang spikes exceeding the 5% cap or reducing any panel case below 3 usable runs.
+- **What stratified `--release-check` does NOT catch:**
+  - Low-probability flakiness on the 69 single-repeat sweep cases outside the stratified panel (a 1x run catches only 10% at `p = 0.10` and 20% at `p = 0.20` per case).
+  - Rare flakiness even on 5-repeat panel cases (at `p = 0.10`: 8% chance of `>= 2` failures, 41% chance of `>= 1` failure).
+  - Narrow per-case pass-rate confidence intervals for individual cases outside the stratified panel. Use `--release-check --full` when exhaustive 5-repeat coverage of every case is required.
 
 ## Rules for this release
 

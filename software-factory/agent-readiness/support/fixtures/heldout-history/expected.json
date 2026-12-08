@@ -8,7 +8,7 @@
         "heldout-history": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:heldout-history",
       "noBlocker": true,

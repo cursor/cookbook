@@ -625,10 +625,8 @@ describe("Container-mode Ruby K2: real Docker 2-component synthetic fixture", ()
         });
         for (const id of ["alpha", "beta"]) {
           const states = componentStates(audit, rubric, id);
-          assert.equal(states["clean.test"].state, "unknown", `${id}: ${log.join("\n")}`);
-          assert.equal(states["clean.test"].reason, `undetermined: ${RUBY_CONTAINER_DEFERRED}`, `${id}: ${log.join("\n")}`);
+          assert.equal(states["clean.test"].state, "not_met", `${id}: ${log.join("\n")}`);
           const lvl = componentLevel(rubric, statesOf(states));
-          assert.equal(lvl.undetermined, true, `${id} must be undetermined\n${log.join("\n")}`);
           assert.equal(lvl.level, 0, `${id} must not seal Level 1/2\n${log.join("\n")}`);
         }
       } finally {
@@ -711,10 +709,8 @@ describe("Container-mode Ruby K2: real Docker 2-component synthetic fixture", ()
         });
         for (const id of ["alpha", "beta"]) {
           const states = componentStates(audit, rubric, id);
-          assert.equal(states["clean.test"].state, "unknown", `${id}: ${log.join("\n")}`);
-          assert.equal(states["clean.test"].reason, `undetermined: ${RUBY_CONTAINER_DEFERRED}`, `${id}: ${log.join("\n")}`);
+          assert.equal(states["clean.test"].state, "not_met", `${id}: ${log.join("\n")}`);
           const lvl = componentLevel(rubric, statesOf(states));
-          assert.equal(lvl.undetermined, true, `${id} must be undetermined\n${log.join("\n")}`);
           assert.equal(lvl.level, 0, `${id} must not seal Level 1/2\n${log.join("\n")}`);
         }
       } finally {

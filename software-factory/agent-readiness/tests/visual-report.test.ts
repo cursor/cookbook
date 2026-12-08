@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { renderHtml } from "../skill/agent-readiness/scripts/lib/render-html.ts";
-import { ladderLine, nextMove, pageNumbers, shortReason, trendLine } from "../skill/agent-readiness/scripts/lib/format.ts";
+import { changeSummary, ladderLine, nextMove, pageNumbers, shortReason, trendLine } from "../skill/agent-readiness/scripts/lib/format.ts";
+import { baselineAndLastAudits } from "../skill/agent-readiness/scripts/lib/history.ts";
+import { AR01_Q3_ESTIMATE_RULE, AR01_Q3_MIN_FOR_PASS, calibratedFaultEstimate, sourceFileReach } from "../skill/agent-readiness/scripts/lib/mutate.ts";
 import { renderMarkdown, scaleLine } from "../skill/agent-readiness/scripts/lib/render.ts";
 import { validatePart1 } from "../support/evals/lib/part1.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
@@ -52,10 +54,13 @@ describe("the cascade in report.md", () => {
   });
 
   test("roadmap steps are grouped by the level they reach, up to Level 4", () => {
-    const md = renderMarkdown(reportFor(makeAudit(mixed)), rubric);
-    const idx = ["### Level 1, bootable (next)", "### Level 2, verifiable (later)", "### Level 3, delegable (later, experimental)", "### Level 4, scalable (later, experimental)"].map((h) => md.indexOf(h));
-    assert.ok(idx.every((i, n) => i >= 0 && (n === 0 || i > idx[n - 1])), String(idx));
-    assert.match(md.slice(idx[0], idx[1]), /Set up the service the tests expect on port 5432 for agents in api/);
+    const md2027 = renderMarkdown(reportFor(makeAudit(mixed)), loadRubric("2027-01"));
+    const idx2027 = ["### Level 1, bootable (next)", "### Level 2, verifiable (later)", "### Level 3, delegable (later)", "### Level 4, scalable (later)"].map((h) => md2027.indexOf(h));
+    assert.ok(idx2027.every((i, n) => i >= 0 && (n === 0 || i > idx2027[n - 1])), String(idx2027));
+    assert.match(md2027.slice(idx2027[0], idx2027[1]), /Set up the service the tests expect on port 5432 for agents in api/);
+    const mdLegacy = renderMarkdown(reportFor(makeAudit({ ...mixed, rubric: "2026-10-alpha" })), rubric);
+    const idxLegacy = ["### Level 1, bootable (next)", "### Level 2, verifiable (later)", "### Level 3, delegable (later, experimental)", "### Level 4, scalable (later, experimental)"].map((h) => mdLegacy.indexOf(h));
+    assert.ok(idxLegacy.every((i, n) => i >= 0 && (n === 0 || i > idxLegacy[n - 1])), String(idxLegacy));
   });
 });
 
@@ -127,7 +132,9 @@ describe("report.html", () => {
     assert.match(html, /@media print\{\.theme,#theme:checked\+\.theme\{color-scheme:light;/);
     assert.match(html, /@media print\{[^@]*\.toggle\{display:none\}/);
     assert.match(html, /<svg role="img" aria-label="Level 0 of 4, Not bootable"/);
-    assert.match(html, /<p class="ladder-text small">Level ladder: <b>0 not bootable<\/b> → 1 bootable → 2 verifiable → 3 delegable \(experimental\) → 4 scalable \(experimental\)<\/p>/);
+    assert.match(html, /<p class="ladder-text small">Level ladder: <b>0 not bootable<\/b> → 1 bootable → 2 verifiable → 3 delegable → 4 scalable<\/p>/);
+    const legacyHtml = renderHtml(reportFor(makeAudit({ ...mixed, rubric: "2026-12-beta" })));
+    assert.match(legacyHtml, /<p class="ladder-text small">Level ladder: <b>0 not bootable<\/b> → 1 bootable → 2 verifiable → 3 delegable \(experimental\) → 4 scalable \(experimental\)<\/p>/);
   });
 
   test("page 1 says what holds a component without the missed-fault list", () => {
@@ -137,15 +144,20 @@ describe("report.html", () => {
     assert.equal(shortReason("caught 0 of 5 planted faults; missed: change_constant at src/retry.js:5"), "caught 0 of 5 planted faults");
   });
 
-  test("page 1 leads with the next move and labels Levels 3 and 4 experimental", () => {
+  test("page 1 leads with the next move, scores Levels 3 and 4 under 2027-01, and preserves experimental labels for 2026-* rubrics", () => {
     const r = reportFor(makeAudit(mixed));
     const html = renderHtml(r);
-    const md = renderMarkdown(r, rubric);
+    const md = renderMarkdown(r, loadRubric("2027-01"));
     const move = nextMove(r)!;
     assert.ok(html.indexOf('id="next-move"') < html.indexOf('id="improved"'));
     assert.match(md.slice(0, md.indexOf("## 2.")), new RegExp(`> \\*\\*Next move, step ${move.step}:\\*\\* `));
-    assert.match(md, /### Level 3, delegable \(later, experimental\)/);
-    assert.match(md.slice(0, md.indexOf("## 2.")), /Level 2 is the proven top of this version\./);
+    assert.match(md, /### Level 3, delegable \(later\)/);
+    assert.doesNotMatch(md.slice(0, md.indexOf("## 2.")), /Level 2 is the proven top of this version\./);
+
+    const legacy = reportFor(makeAudit({ ...mixed, rubric: "2026-12-beta" }));
+    const legacyMd = renderMarkdown(legacy, loadRubric("2026-12-beta"));
+    assert.match(legacyMd, /### Level 3, delegable \(later, experimental\)/);
+    assert.match(legacyMd.slice(0, legacyMd.indexOf("## 2.")), /Level 2 is the proven top of this version\./);
   });
 
   test("follows the cascade, shows the sealed headline, and every evidence link has a row to land on", () => {
@@ -157,5 +169,92 @@ describe("report.html", () => {
     assert.ok(html.includes("api sets the level: &lt;its tests&gt; &amp; more"));
     for (const [, id] of html.matchAll(/href="#(ev-\d+)"/g)) assert.ok(html.includes(`<tr id="${id}">`), id);
     assert.match(html, /This is the first audit/);
+  });
+
+  test("renders unowned code share, baseline + last audit delta, flaky rerun signal, and source-file fault reach in Markdown and HTML", () => {
+    const firstLine = line("aud-1", "2026-10-01", { api: 0, worker: 0, shared: 0 }, 0);
+    const secondLine = line("aud-2", "2026-10-15", { api: 1, worker: 1, shared: 2 }, 1);
+    const pair = baselineAndLastAudits([firstLine, secondLine]);
+    assert.equal(pair.baseline?.id, "aud-1");
+    assert.equal(pair.last?.id, "aud-2");
+    assert.equal(pair.distinct, true);
+
+    const prevReport = reportFor(makeAudit({ components: [{ id: "api", share: 0.56, faults: "fail" }, { id: "worker", share: 0.27, faults: "fail" }, { id: "shared", share: 0.15, faults: "pass" }] }), [firstLine]);
+    const audit = makeAudit({
+      id: "aud-3",
+      rubric: "2026-12-beta",
+      components: [{ id: "api", share: 0.5, faults: "pass" }, { id: "worker", share: 0.2, faults: "pass" }, { id: "shared", share: 0.1, faults: "pass" }],
+    });
+    audit.profile!.ownership = { changes: 100, unowned: 20, unownedShare: 0.2, unownedTop: ["docs/", "scripts/"], counted: true };
+    // Simulate Wave 2B optional reach fields on faults evidence.
+    const apiFaults = audit.evidence.find((e) => e.component === "api" && e.condition === "faults")!;
+    (apiFaults as unknown as Record<string, unknown>).estimate = { planted: 10, decided: 10, caught: 9, rate: 0.9, low: 0.6, high: 0.99, verdict: "strong", carried: 0, filesReached: 4, sourceFiles: 12 };
+    // Simulate flaky test rerun evidence (superseded fail followed by pass on same command/network).
+    const apiTest = audit.evidence.find((e) => e.component === "api" && e.kind === "test")!;
+    audit.evidence.push({ ...apiTest, id: "ev-098", result: "fail", summary: "test failed before rerun", supersededBy: apiTest.id });
+
+    const r = reportFor(audit, [firstLine, secondLine], null, prevReport);
+    const beta = loadRubric("2026-12-beta");
+    assert.deepEqual(validateAgainst("report", r), []);
+    assert.deepEqual(validatePart1(r, beta), []);
+    // Baseline + last audit delta in Part 1 numbers and changeSummary
+    assert.match(changeSummary(r) ?? "", /Up from Level 1 since Oct 27 \(up from Level 0 since baseline \(Oct 1\)\)/);
+    assert.match(pageNumbers(r)[0].comparison, /first audit: 0 of 3; last audit: 1 of 3/);
+    // Fault reach on component
+    assert.deepEqual(r.components.included.find((c) => c.id === "api")!.faultReach, { reached: 4, total: 12 });
+    // Flaky signal in Part 5
+    assert.equal(r.details.flaky?.detected, true);
+    assert.ok(r.details.signals.some((s) => s.id === "flaky_tests" && s.found === true));
+
+    const md = renderMarkdown(r, beta);
+    const html = renderHtml(r);
+    // Unowned code share in both MD and HTML
+    assert.match(md, /Unowned changes:.*20% of recent changes sit outside any component or satellite \(mostly docs\/ and scripts\/\)/);
+    assert.match(html, /Unowned changes:.*20% of recent changes sit outside any component or satellite \(mostly docs\/ and scripts\/\)/);
+    assert.match(md, /Unowned code share: 20%/);
+    assert.match(html, /Unowned code share:.*20%/);
+    // Baseline + last delta in both MD and HTML
+    assert.match(md, /up from Level 0 since baseline \(Oct 1\)/);
+    assert.match(html, /up from Level 0 since baseline \(Oct 1\)/);
+    // Flaky test rerun signal in both MD and HTML
+    assert.match(md, /\| Flaky test reruns \| yes \|/);
+    assert.match(html, /<td>Flaky test reruns<\/td><td>yes<\/td>/);
+    assert.match(md, /flaky tests \(rerun evidence reported in part 5, not scored\)/);
+    assert.match(html, /flaky tests \(rerun evidence reported in part 5, not scored\)/);
+    // Source-file fault reach in both MD and HTML
+    assert.match(md, /faults planted in 4 of 12 source files/);
+    assert.match(html, /faults planted in 4 of 12 source files/);
+    assert.match(md, /Fault reach: api: faults planted in 4 of 12 source files\./);
+    assert.match(html, /Fault reach: api: faults planted in 4 of 12 source files\./);
+  });
+
+  test("Wave 2B calibratedFaultEstimate with sourceFileReach flows directly into Wave 2C model.ts and renderers", () => {
+    const audit = makeAudit({
+      id: "aud-wave2-integration",
+      rubric: "2026-12-beta",
+      components: [{ id: "api", share: 1, faults: "pass" }],
+    });
+    const reach = sourceFileReach(
+      ["src/a.js", "src/b.js", "src/c.js", "src/d.js", "src/e.js"],
+      [
+        { file: "src/a.js", result: "caught" },
+        { file: "src/b.js", result: "caught" },
+        { file: "src/c.js", result: "survived" },
+      ],
+    );
+    const apiFaults = audit.evidence.find((e) => e.component === "api" && e.condition === "faults")!;
+    apiFaults.estimate = calibratedFaultEstimate({
+      caught: 10,
+      decided: 10,
+      rule: AR01_Q3_ESTIMATE_RULE,
+      minForPass: AR01_Q3_MIN_FOR_PASS,
+      reach,
+    });
+    const beta = loadRubric("2026-12-beta");
+    const r = reportFor(audit);
+    assert.deepEqual(validateAgainst("report", r), []);
+    assert.deepEqual(r.components.included.find((c) => c.id === "api")!.faultReach, { reached: 2, planted: 3, total: 5 });
+    assert.match(renderMarkdown(r, beta), /Fault reach: api: faults planted in 3 of 5 source files \(2 of 5 verified reached by caught faults\)\./);
+    assert.match(renderHtml(r), /Fault reach: api: faults planted in 3 of 5 source files \(2 of 5 verified reached by caught faults\)\./);
   });
 });

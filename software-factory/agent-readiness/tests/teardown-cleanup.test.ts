@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 import { cleanupLeftovers } from "../skill/agent-readiness/scripts/lib/cleanup.ts";
 import { hostExecutor, newBudget, openWithMountRetry, runContract } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { Executor, Executors } from "../skill/agent-readiness/scripts/lib/replay.ts";
-import { OWNER_FILE, removeOrphanedTempDirs, removeTree, runTeardown, tempDir } from "../skill/agent-readiness/scripts/lib/teardown.ts";
+import { OWNER_FILE, isDeadProcessState, isProcessAlive, killProcessTree, removeOrphanedTempDirs, removeTree, runTeardown, tempDir, verifyZeroOrphans } from "../skill/agent-readiness/scripts/lib/teardown.ts";
 import type { ContractCommand } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { paths } from "../skill/agent-readiness/scripts/lib/workspace.ts";
 import { readiness } from "../support/tools/fixture.ts";
@@ -309,6 +309,34 @@ describe("resilient temp-tree cleanup and teardown", () => {
       removeTree(base2);
       removeTree(tree);
       removeTree(copy);
+    }
+  });
+
+  test("killProcessTree and verifyZeroOrphans terminate background services and verify zero remaining orphans", () => {
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { detached: true, stdio: "ignore" });
+    assert.ok(child.pid && child.pid > 0);
+    assert.equal(isProcessAlive(child.pid), true);
+    const before = verifyZeroOrphans([{ pid: child.pid, pgid: child.pid, label: "bg-service" }]);
+    assert.equal(before.clean, false);
+    assert.equal(before.orphans.length, 1);
+
+    const killed = killProcessTree(child.pid, 1500, child.pid);
+    assert.equal(killed.killed, true);
+    assert.equal(killed.stillAlive, false);
+
+    const after = verifyZeroOrphans([{ pid: child.pid, pgid: child.pid, label: "bg-service" }]);
+    assert.equal(after.clean, true);
+    assert.deepEqual(after.orphans, []);
+
+    const withContainerOrphan = verifyZeroOrphans([], () => ["network readiness-net-orphan"]);
+    assert.equal(withContainerOrphan.clean, false);
+    assert.deepEqual(withContainerOrphan.orphans, ["network readiness-net-orphan"]);
+
+    for (const dead of ["Z", "Z+", "ZN", "X", "  Z  ", ""]) {
+      assert.equal(isDeadProcessState(dead), true, `state ${JSON.stringify(dead)} counts as dead/zombie`);
+    }
+    for (const live of ["S", "R", "S+", "Ss", "U"]) {
+      assert.equal(isDeadProcessState(live), false, `state ${JSON.stringify(live)} counts as alive`);
     }
   });
 });

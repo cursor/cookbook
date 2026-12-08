@@ -9,7 +9,7 @@
         "pricing": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:paging",
       "noBlocker": true,

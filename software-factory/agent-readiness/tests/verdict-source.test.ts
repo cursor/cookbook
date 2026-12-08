@@ -29,14 +29,15 @@ const RULES: { name: string; re: RegExp; allowed: Record<string, { count: number
       "lib/waivers.ts": { count: 1, why: "instruction items" },
       "lib/assets.ts": { count: 1, why: "instruction items" },
       "lib/skill.ts": { count: 1, why: "remediation drafts read every failure's diagnosis; they set no result" },
+      "lib/check.ts": { count: 5, why: "unsealed local check: instruction items, whose result is their verdict, and Layer 1 command status in formatCheckReport" },
     },
   },
   {
     name: 'an attribution written as the repo\'s ("verdict: "repo"")',
     re: /verdict: "repo"/g,
     allowed: {
-      "lib/attribute.ts": { count: 7, why: "the attribution, each with its ground, and the rules a row recorded before grounds was attributed by" },
-      "lib/replay.ts": { count: 2, why: "a declared image whose Dockerfile step failed, a static fact; the offline confirmation that failed again with the network cut and wasn't blocked, an experiment whose ground lists its three runs" },
+      "lib/attribute.ts": { count: 8, why: "the attribution, each with its ground, including offline-network confirmation, and the rules a row recorded before grounds was attributed by" },
+      "lib/replay.ts": { count: 1, why: "a declared image whose Dockerfile step failed, a static fact" },
       "lib/types.ts": { count: 1, why: "the type" },
     },
   },
@@ -44,7 +45,7 @@ const RULES: { name: string; re: RegExp; allowed: Record<string, { count: number
     name: 'a condition written as not met ("state: "not_met"")',
     re: /state: "not_met"/g,
     allowed: {
-      "lib/score.ts": { count: 9, why: "the conditions, each typed to carry its grounds" },
+      "lib/score.ts": { count: 10, why: "the conditions (plus the shared failCond helper for Wave 3A/3B conditions), each typed to carry its grounds" },
       "lib/levels.ts": { count: 2, why: "outcome targets missed, measured from agent PR counts, which the schema exempts from grounds" },
     },
   },

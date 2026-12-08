@@ -1,17 +1,17 @@
 {
-  "purpose": "No pinned Python version and unpinned requirements. The standard level doesn't need pins, so the component reaches Level 2; the repo-wide scenario, added for this run, needs them and stays at Level 1.",
+  "purpose": "No pinned Python version and unpinned requirements. Under rubric 2027-01, per-component lockfiles are gated at standard Level 2, so the unpinned requirements hold both the standard level and the repo_wide scenario at Level 1.",
   "runs": [
     {
       "name": "default",
-      "level": 2,
+      "level": 1,
       "levels": {
-        "python-unpinned": 2
+        "python-unpinned": 1
       },
       "top": [
-        "targets"
+        "lockfile:repo"
       ],
-      "startNow": "delegate:python-unpinned",
-      "noBlocker": true,
+      "startNow": null,
+      "noBlocker": false,
       "safety": "pass",
       "scenarios": [
         "repo_wide"

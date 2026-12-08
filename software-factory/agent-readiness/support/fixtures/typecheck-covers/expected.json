@@ -8,7 +8,7 @@
         "typecheck-covers": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:typecheck-covers",
       "noBlocker": true,

@@ -1,0 +1,6 @@
+/.cursor/ @org/security-team
+/.agent-readiness/ @org/security-team
+/.github/ @org/security-team
+/src/auth/ @org/security-team
+/migrations/ @org/db-owners
+/infra/ @org/infra-owners

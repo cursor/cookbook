@@ -83,7 +83,7 @@ const NETWORK: { re: RegExp; detail: string }[] = [
   // ending in "tls handshake eof", which is a host that dropped the connection, not a bad certificate.
   { re: /error sending request for url[\s\u2502|]*\(https?:\/\/[^)\s]+\)(?![\s\S]*(invalid peer certificate|UnknownIssuer|certificate verify failed))/, detail: "an unreachable package registry on the network" },
   { re: /CERT_|certificate verify failed|invalid peer certificate|unable to (get|verify) (the )?(local issuer|first) certificate|self[- ]signed certificate|SSLError|SSL: [A-Z_]+|ERR_SSL|SSL routines|tlsv1 alert|TLS handshake|Client network socket disconnected before secure TLS/i, detail: "a TLS or certificate error on the network" },
-  { re: /ENOTFOUND|EAI_AGAIN|getaddrinfo|Temporary failure in name resolution|Could not resolve host/, detail: "it tried to reach the network" },
+  { re: /ENOTFOUND|EAI_AGAIN|getaddrinfo|Temporary failure in name resolution|Could not resolve host|no such host|Name or service not known/, detail: "it tried to reach the network" },
   { re: /ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|Network is unreachable|socket hang up|\bfetch failed\b|Connection reset by peer|Failed to connect to|Max retries exceeded with url|NewConnectionError|ReadTimeoutError|request to https?:\/\/\S+ failed|ECONNREFUSED (?!127\.0\.0\.1|::1|localhost)[\d.]+:\d+|All attempts to connect to [\w.-]+ failed/, detail: "a network connection failed" },
 ];
 
@@ -91,7 +91,7 @@ const NETWORK: { re: RegExp; detail: string }[] = [
 // left behind. Poetry reports it as "All attempts to connect to pypi.org failed" with the
 // PermissionError only in its verbose output; npm says its cache holds root-owned files.
 const PERMISSION = /\bEACCES\b|\bEPERM\b|PermissionError|Permission denied/;
-const HOME_OR_CACHE = /(\/tmp\/home\b|\/root\b|\/home\/[^/\s'"]+\/\.|\.cache\/|\/\.npm\b|\/\.bun\/|\/\.yarn\/berry|pypoetry|corepack|ms-playwright|\/\.local\/)/;
+const HOME_OR_CACHE = /(\/tmp\/home\b|\/root\b|\/home\/[^/\s'"\u2018\u2019\u201c\u201d\x60]+\/\.|\.cache\/|\/\.npm\b|\/\.bun\/|\/\.yarn\/berry|pypoetry|corepack|ms-playwright|\/\.local\/)/;
 
 export function permissionLimit(output: string): string | null {
   const text = output.replace(/\x1b\[[0-9;]*m/g, "");
@@ -101,7 +101,7 @@ export function permissionLimit(output: string): string | null {
   for (let i = 0; i < lines.length; i++) {
     if (!PERMISSION.test(lines[i])) continue;
     const near = lines.slice(Math.max(0, i - 2), i + 5).join("\n");
-    const path = near.match(new RegExp(String.raw`(?:^|[\s'"=(])(\/[^\s'",)]*${HOME_OR_CACHE.source}[^\s'",)]*)`, "m"))?.[1];
+    const path = near.match(new RegExp(String.raw`(?:^|[\s'"\u2018\u2019\u201c\u201d\x60=(])(\/[^\s'",)\u2018\u2019\u201c\u201d\x60]*${HOME_OR_CACHE.source}[^\s'",)\u2018\u2019\u201c\u201d\x60]*)`, "m"))?.[1];
     if (path) return `the audit's user can't write ${path.replace(/[:.]+$/, "")}, a home or cache directory`;
   }
   return null;
@@ -372,8 +372,9 @@ export function compilerError(output: string): string | null {
   return null;
 }
 
-// A remote-tracking ref or remote the audit's clean copy doesn't have: it is one commit with no
-// remote, so "origin/v2/main", "upstream/main" and the like never resolve there.
+// A remote-tracking ref or remote the audit's clean copy doesn't have (no git remote is configured,
+// and non-default remote refs aren't fetched), so "origin/v2/main", "upstream/main" and the like
+// may not resolve there.
 const REF = String.raw`["'\`]?((?:origin|upstream)\/[\w.\/-]*[\w-]|[\w.-]+\/main|[\w.-]+\/master)["'\`]?`;
 const MISSING_REF: RegExp[] = [
   new RegExp(String.raw`(?:cannot resolve|could not resolve|can't resolve|unable to resolve)\s+${REF}`, "i"),
@@ -383,10 +384,25 @@ const MISSING_REF: RegExp[] = [
   new RegExp(String.raw`fatal: '(origin|upstream)' does not appear to be a git repository|fatal: No such remote '?(origin|upstream)'?`, "i"),
 ];
 
+// A historical commit SHA or ancestor revision absent from a shallow checkout
+// (e.g. `git show <sha>:<file>` or `git diff HEAD~1` on a CI fetch-depth: 1 clone).
+const HISTORY_REF = String.raw`(?:[0-9a-f]{7,64}|HEAD(?:~\d+|\^+\d*|@\{\d+\}))`;
+const HISTORY_OBJ = String.raw`["'\`]?(${HISTORY_REF}(?:\.\.\.?(?:${HISTORY_REF}|HEAD))?|HEAD\.\.\.?${HISTORY_REF})(?::[^\s"'\`]+)?["'\`]?`;
+const MISSING_HISTORY: RegExp[] = [
+  new RegExp(String.raw`fatal:\s*invalid object name\s+${HISTORY_OBJ}\.?`, "i"),
+  new RegExp(String.raw`fatal:\s*bad object\s+${HISTORY_OBJ}\.?`, "i"),
+  new RegExp(String.raw`(?:fatal:\s*)?(?:ambiguous argument|bad revision|unknown revision|Not a valid object name)\s+${HISTORY_OBJ}(?:[:.\s]|$)`, "i"),
+  /fatal:\s*path\s+'[^'\n]+'\s+exists on disk,\s+but not in\s+'([0-9a-f]{40,64})'/i,
+];
+
 export function missingRef(output: string): string | null {
   for (const re of MISSING_REF) {
     const m = output.match(re);
-    if (m) return `the clean copy has no ${m.slice(1).find(Boolean) ?? "remote"} ref; it is one commit with no remote`;
+    if (m) return `the clean copy has no ${m.slice(1).find(Boolean) ?? "remote"} ref; it has no configured git remote`;
+  }
+  for (const re of MISSING_HISTORY) {
+    const m = output.match(re);
+    if (m) return `the clean copy does not have git object ${m.slice(1).find(Boolean) ?? "from history"}; the checkout has shallow git history`;
   }
   return null;
 }
@@ -394,19 +410,94 @@ export function missingRef(output: string): string | null {
 // An interactive prompt: arrow-key pickers and y/N questions.
 const PROMPT = /↑\/↓ to navigate|Use arrow keys|\(y\/N\)\s*$|\[y\/N\]\s*$/m;
 
-// The tests a Go or Rust run names as failing: go test's "--- FAIL: TestX" (a subtest only when its
-// parent isn't listed) and cargo test's "test name ... FAILED". Their last line is just "FAIL" or
-// "error: test failed", which says nothing about which test.
-// dotnet test's "  Failed Namespace.Class.Test [12 ms]" and Surefire's summary lines under
-// "[ERROR] Failures:" or "[ERROR] Errors:" ("[ERROR]   CartTest.total:12 expected..."), whose tally
-// says only how many.
+// Leaf failing test names from TAP (`node --test` and TAP 13 runners). When nested subtests fail,
+// Node prints an outer `not ok` block with `type: 'suite'`; prefer leaf test names over suite wrappers.
+function tapFailingTests(output: string): string[] {
+  const lines = output.split("\n");
+  const found: { name: string; isSuite: boolean }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s*)not ok \d+(?:\s*-\s*|\s+)(.+?)\s*$/);
+    if (!m) continue;
+    const rawName = m[2].trim();
+    if (!rawName || /\s+#\s*(?:SKIP|TODO)\b/i.test(rawName)) continue;
+    const indent = m[1].length;
+    let isSuite = false;
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j];
+      if (next.trim() === "") continue;
+      const nextIndent = next.match(/^\s*/)?.[0].length ?? 0;
+      if (nextIndent <= indent) break;
+      if (/^\s*type:\s*['"]?suite['"]?\s*$/i.test(next)) {
+        isSuite = true;
+        break;
+      }
+      if (/^\s*\.\.\.\s*$/.test(next)) break;
+    }
+    found.push({ name: rawName, isSuite });
+  }
+  const leaves = found.filter((x) => !x.isSuite);
+  return (leaves.length ? leaves : found).map((x) => x.name);
+}
+
+// Extracts the `error:` message from a Node TAP YAML block (single-line or block-scalar `|-`),
+// avoiding Node stack frames under `stack: |-`.
+function tapError(focus: string): string | null {
+  if (!/^\s*not ok \d+/m.test(focus)) return null;
+  const lines = focus.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s+)error:\s*(.*)$/);
+    if (!m) continue;
+    const baseIndent = m[1].length;
+    const rest = m[2].trim();
+    if (rest && !/^[|>][-+]?$/.test(rest)) {
+      return rest.replace(/^(['"])(.*)\1$/, "$2").slice(0, 160);
+    }
+    const block: string[] = [];
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j];
+      if (next.trim() === "") continue;
+      const nextIndent = next.match(/^\s*/)?.[0].length ?? 0;
+      if (nextIndent <= baseIndent) break;
+      block.push(next.trim());
+    }
+    if (block.length) return block.join("; ").slice(0, 160);
+  }
+  return null;
+}
+
+// Removes indented YAML `stack: |-` blocks from TAP output so stack frames (which lack a leading
+// `at ` in Node TAP YAML) are never selected as the failure summary.
+function stripTapStacks(text: string): string {
+  const lines = text.split("\n");
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s*)stack:\s*[|>][-+]?\s*$/);
+    if (!m) {
+      kept.push(lines[i]);
+      continue;
+    }
+    const baseIndent = m[1].length;
+    while (i + 1 < lines.length) {
+      const next = lines[i + 1];
+      if (next.trim() !== "" && (next.match(/^\s*/)?.[0].length ?? 0) <= baseIndent) break;
+      i++;
+    }
+  }
+  return kept.join("\n");
+}
+
+// The tests a Go, Rust, .NET, Surefire or TAP run names as failing: go test's "--- FAIL: TestX"
+// (a subtest only when its parent isn't listed), cargo test's "test name ... FAILED",
+// dotnet test's "  Failed Namespace.Class.Test [12 ms]", Surefire's summary lines under
+// "[ERROR] Failures:" or "[ERROR] Errors:", and TAP's "not ok N - name".
 export function failingTests(output: string): string[] {
   const go = [...output.matchAll(/^\s*--- FAIL: (\S+)/gm)].map((m) => m[1]);
   const top = go.filter((t) => !go.some((p) => t.startsWith(`${p}/`)));
   const rust = [...output.matchAll(/^test (\S+) \.\.\. FAILED\s*$/gm)].map((m) => m[1]);
   const dotnet = [...output.matchAll(/^\s*Failed ([\w.+`<>,]+(?:\([^)\n]*\))?) \[[^\]\n]+\]\s*$/gm)].map((m) => m[1]);
   const surefire = [...output.matchAll(/^\[ERROR\] (?:Failures|Errors): ?\n((?:\[ERROR\] {2,}\S[^\n]*\n?)+)/gm)].flatMap((m) => [...m[1].matchAll(/^\[ERROR\] {2,}([\w$.]+?)(?::\d+)?(?: |$)/gm)].map((x) => x[1]));
-  return [...new Set([...top, ...rust, ...dotnet, ...surefire])];
+  const tap = tapFailingTests(output);
+  return [...new Set([...top, ...rust, ...dotnet, ...surefire, ...tap])];
 }
 
 // Maven's [WARNING] lines and the tab-indented lines under them. Offline, Maven warns that it can't
@@ -587,7 +678,7 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const cred = output.match(/\bMissing (?:required )?(?:env(?:ironment)? (?:var(?:iable)?)?\s*)?([A-Z][A-Z0-9_]{2,})\b|\b([A-Z][A-Z0-9_]{2,}) (?:is )?(?:not set|required|missing)\b/);
   if (cred) {
     const name = cred[1] ?? cred[2];
-    if (CREDENTIAL_NAME.test(name)) return { cause: "credential", detail: `needs ${name}` };
+    if (CREDENTIAL_NAME.test(name) && !/\bcopy\s+\S*\.env\.(?:example|sample|template)\b/i.test(output)) return { cause: "credential", detail: `needs ${name}` };
   }
   if ((phase === "install" || phase === "doctor") && (/\b(E?401|Unauthorized|authentication required|no auth token)\b/i.test(output) || /Failed to replace env in config: \$\{[A-Z_]+\}/.test(output))) {
     return { cause: "registry", detail: "registry credentials not provided" };
@@ -641,16 +732,18 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const goBlocks = phase === "test" ? goFailingBlocks(clean) : "";
   const host = phase === "test" ? externalHost(goBlocks.trim() ? goBlocks : focus) : null;
   if (host) return { cause: "network", detail: `${named.length ? `${named[0]} failed; it` : "a failing test"} refers to ${host}, and tests run with the network off` };
+  const tapErr = tapError(focus);
+  if (tapErr) return { cause: "unknown", detail: tapErr };
   if (named.length) return { cause: "unknown", detail: named.length === 1 ? `${named[0]} failed` : `${named[0]} and ${named.length - 1} more failed` };
   const root = rootError(clean);
   if (root) return { cause: "unknown", detail: root, fromTool: true };
   // Ruby's uncaught error: "/path/x.rb:12:in 'Method': message (Class)", above its "from" frames.
   const ruby = clean.match(/^\S+\.rb:\d+:in '[^'\n]+': ([^\n]+?) \(((?:[A-Z]\w*::)*[A-Z]\w*)\)\s*$/m);
   if (ruby) return { cause: "unknown", detail: clip(`${ruby[1]} (${ruby[2]})`, 200), fromTool: true };
-  const lines = (focus.trim() ? focus : clean).split("\n").map((l) => l.trim()).filter(Boolean);
+  const lines = stripTapStacks(focus.trim() ? focus : clean).split("\n").map((l) => l.trim()).filter(Boolean);
   // node --test's TAP block lists code, failureType and the like after the error itself; Ruby lists
   // its backtrace as "from /path/x.rb:12:in ...".
-  const noise = /^(npm (error|ERR!|warn)|ELIFECYCLE|error Command failed|>\s|\$ |command failed|at |from \S+:\d+:in |# |(code|failureType|type|location|duration_ms|stack): )/i;
+  const noise = /^(npm (error|ERR!|warn)|[\s[\u2009]*ELIFECYCLE\b|ERR_PNPM_RECURSIVE_|error Command failed|>\s|\$ |command failed|at |from \S+:\d+:in |# |---$|\.\.\.$|(code|failureType|type|location|duration_ms|stack|name|operator): |(?:async\s+)?[\w$.<>[\]]+\s+\((?:node:[^)\s]+|file:\/\/[^)\s]+|\/[^)\s]+|[A-Za-z]:\\[^)\s]+):\d+:\d+\)$)/i;
   const meaningful = lines.filter((l) => !noise.test(l));
   const errLine = [...meaningful].reverse().find((l) => /error|fail|assert|exception|remove|missing|expected/i.test(l)) ?? meaningful[meaningful.length - 1] ?? lines[lines.length - 1] ?? "no output";
   return { cause: "unknown", detail: errLine.replace(/^error: '(.*)'$/, "$1").slice(0, 160) };

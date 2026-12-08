@@ -40,6 +40,20 @@ describe("the skill's docs agree with the code", () => {
     const supported = LANGUAGES.flatMap((l) => l.stacks).filter((s) => s.tier === "supported").map((s) => s.label);
     for (const label of supported.filter((l) => !/\s/.test(l))) assert.ok(!example.includes(label), `levels.md says ${label} can't be assessed`);
   });
+
+  test("SKILL.md and remediate.md make readiness check the unsealed inner loop and reserve sealed audits for milestones/CI", () => {
+    const skill = read("SKILL.md");
+    assert.match(skill, /readiness check/);
+    assert.match(skill, /never writes `\.agent-readiness\/`|Never writes `\.agent-readiness\/`/i);
+    assert.match(skill, /never awards a readiness level/i);
+    assert.match(skill, /scripts\/readiness <command>/);
+
+    const remediate = read("remediate.md");
+    assert.match(remediate, /readiness check/);
+    assert.match(remediate, /readiness check --layer 0/);
+    assert.match(remediate, /strictly unsealed/i);
+    assert.match(remediate, /one final sealed audit/i);
+  });
 });
 
 const guard = guards(import.meta.url);
@@ -69,5 +83,14 @@ describe("the README Quickstart agrees with the release", () => {
     }
     assert.match(workflowMismatch("static-checks.yml", `# ${tag}\n# No release tag exists yet, so pin that commit.\n`, tag) ?? "", /says no release tag exists/);
     assert.match(workflowMismatch("static-checks.yml", "# agent-readiness-v0.1.0\n", tag) ?? "", new RegExp(`doesn't name ${tag.replace(/\./g, "\\.")}`));
+  });
+
+  test("README documents client-agnostic install paths and both POSIX and direct Node invocations", () => {
+    const readme = readFileSync(join(import.meta.dirname, "..", "README.md"), "utf8");
+    for (const path of [".cursor/skills/", ".claude/skills/", ".agents/skills/"]) {
+      assert.ok(readme.includes(path), `README Quickstart should document ${path}`);
+    }
+    assert.ok(readme.includes(".cursor/skills/agent-readiness/scripts/readiness audit --tier local-exec"), "README should show the POSIX launcher");
+    assert.ok(readme.includes("node --experimental-strip-types --no-warnings .cursor/skills/agent-readiness/scripts/readiness.ts audit --tier local-exec"), "README should keep the direct node fallback for Windows");
   });
 });

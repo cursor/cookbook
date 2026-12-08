@@ -4,8 +4,10 @@ import { currentEvidence } from "./evidence.ts";
 import { explanationsOf, imagesUsed, waiversOf } from "./explain.ts";
 import { list } from "./format.ts";
 import { heldOutReport } from "./heldout.ts";
+import { baselineAndLastAudits } from "./history.ts";
 import { pinnedRef } from "./images.ts";
 import { LANGUAGE_LABELS, notCheckedFor } from "./languages/index.ts";
+import { level3Run, previousAtLevel3 } from "./levels.ts";
 import type { LevelResult, OutcomeReason } from "./levels.ts";
 import { describeRate, rate, windowLabel } from "./outcomes.ts";
 import { PREVIEW } from "./preview.ts";
@@ -20,7 +22,7 @@ import { sampledScope } from "./scope.ts";
 import type { ComponentResult } from "./seal.ts";
 import { NOT_SUPPORTED, STACKS, SUPPORTED_DOC } from "./support.ts";
 import { citeOf } from "./cite.ts";
-import type { Asset, Audit, CapReason, CommandKind, CondId, Component, ComponentLevel, Evidence, HistoryLine, Level, LevelStatus, MaskedValue, Narration, OutcomeStats, OutcomesSnapshot, Targets, ProofEnvKind, ReportAction, ReportChanges, ReportJson, RevertsSnapshot, Roadmap, RoadmapItem, ScenarioId, SettleBy } from "./types.ts";
+import type { Asset, Audit, CapReason, CommandKind, CondId, Component, ComponentLevel, Evidence, FaultReach, FlakyReport, FlakySignalItem, HistoryLine, Level, LevelStatus, MaskedValue, Narration, OutcomeStats, OutcomesSnapshot, PostLevel2Gap, ProofEnvKind, ReportAction, ReportChanges, ReportJson, RevertsSnapshot, Roadmap, RoadmapItem, SafetyDisposition, SafetyGuidanceItem, ScenarioId, SettleBy, Signal, Targets } from "./types.ts";
 import { fmtShortDate, pct, shellQuote, wordCount } from "./util.ts";
 import { WAIVER_FILE } from "./waivers.ts";
 import { CONFIG_FILE } from "./config.ts";
@@ -104,11 +106,14 @@ function metricLabel(metric: string, scope = "repo"): string {
   return `Merged ${prs}`;
 }
 
-// How part 3's revert row was measured, so a reader knows what it can miss and that nothing gates on it.
-export function revertNote(r: RevertsSnapshot): string {
+// How part 3's revert row was measured, so a reader knows what it can miss and whether a level gates on it.
+export function revertNote(r: RevertsSnapshot, rubric?: Rubric): string {
   if (r.unavailable) return `Reverts weren't measured: ${r.unavailable}.`;
   const recent = r.mergedRecently ? ` ${r.mergedRecently} of the merged agent PRs merged less than ${r.days} days before the window ended, so they had less time to be reverted.` : "";
-  return `Reverted within ${r.days} days counts merged PRs whose first revert landed within ${r.days} days of the merge. A revert is a merged PR whose body says "Reverts #123" or whose title is Revert "<the PR's title>", or a commit on the default branch that says "This reverts commit <the merge commit>"; a revert squashed without that line isn't seen, so these are detected reverts.${recent}${r.limited ? ` ${r.limited}.` : ""} Reported only: no level or target uses it yet.`;
+  const scoring = rubric?.level3.maxRevertRate !== undefined
+    ? `Scored at Level 3 (ceiling ${Math.round(rubric.level3.maxRevertRate * 100)}%) and Level 4.`
+    : "Reported only: no level or target uses it yet.";
+  return `Reverted within ${r.days} days counts merged PRs whose first revert landed within ${r.days} days of the merge. A revert is a merged PR whose body says "Reverts #123" or whose title is Revert "<the PR's title>", or a commit on the default branch that says "This reverts commit <the merge commit>"; a revert squashed without that line isn't seen, so these are detected reverts.${recent}${r.limited ? ` ${r.limited}.` : ""} ${scoring}`;
 }
 
 function watchLine(item: RoadmapItem, rubric: Rubric, outcomes: OutcomesSnapshot | null): string {
@@ -121,7 +126,7 @@ function watchLine(item: RoadmapItem, rubric: Rubric, outcomes: OutcomesSnapshot
   return `${label}. Baseline: ${baseline}. Now: ${now.baseline}, ${now.window}.`;
 }
 
-function action(item: RoadmapItem, rank: number, rubric: Rubric, roadmap: Roadmap, startNow: boolean, outcomes: OutcomesSnapshot | null): ReportAction {
+function action(item: RoadmapItem, rank: number, rubric: Rubric, roadmap: Roadmap, startNow: boolean, outcomes: OutcomesSnapshot | null, validEvidence: ReadonlySet<string>): ReportAction {
   return {
     rank,
     itemId: item.id,
@@ -130,7 +135,7 @@ function action(item: RoadmapItem, rank: number, rubric: Rubric, roadmap: Roadma
     why: item.why,
     movesTheNeedle:
       item.kind === "fix"
-        ? `${item.impact > 0 ? `Takes ${item.unlocks}, covering ${pct(item.impact, 1)}% of recent changes` : item.unlocks.includes(" together with ") ? `Takes ${item.unlocks}` : `Changes no level on its own: ${item.unlocks}`}. ${item.expected.outcome}`
+        ? `${item.unlocks.includes(" together with ") ? `Takes ${item.unlocks}${item.impact > 0 ? `, covering ${pct(item.impact, 1)}% of recent changes` : ""}` : item.impact > 0 ? `Takes ${item.unlocks}, covering ${pct(item.impact, 1)}% of recent changes` : `Changes no level on its own: ${item.unlocks}`}. ${item.expected.outcome}`
         : `Unlocks ${item.unlocks}. ${item.expected.outcome}`,
     watch: watchLine(item, rubric, outcomes),
     research: researchFor(rubric, item),
@@ -140,20 +145,24 @@ function action(item: RoadmapItem, rank: number, rubric: Rubric, roadmap: Roadma
     dependsOn: item.dependsOn.map((d) => roadmap.items.find((i) => i.id === d)?.title ?? d),
     impact: item.impact,
     effort: item.effort,
-    evidence: item.evidence,
+    evidence: item.evidence.filter((id) => validEvidence.has(id)),
+    ...(item.risk ? { risk: item.risk } : {}),
   };
 }
 
 // The level of the scale a roadmap step is part of reaching: the lowest level whose conditions it
 // fixes. Steps such as naming an owner serve every level.
 function itemLevel(rubric: Rubric, item: RoadmapItem): Level | null {
-  // Targets define Level 3, and giving agents work is what produces the PRs it is measured on. A
-  // way to drive the app isn't scored, so it is part of no level.
+  // Targets define Level 3 on legacy rubrics (and optional Level 4 bars under 2027-01), and giving
+  // agents work produces the PRs it is measured on. A way to drive the app isn't scored.
   if (item.template === "drive") return null;
-  if (item.template === "targets" || item.kind === "rollout") return 3;
+  if (item.template === "targets") return rubric.level3.teamTargetsDecide === false ? 4 : 3;
+  if (item.kind === "rollout") return 3;
   const conds = item.fixes.map((f) => f.condition);
   if (conds.some((c) => rubric.level1.includes(c))) return 1;
   if (conds.some((c) => rubric.level2.includes(c))) return 2;
+  if (conds.some((c) => rubric.level3Conditions?.includes(c))) return 3;
+  if (conds.some((c) => rubric.level4Conditions?.includes(c))) return 4;
   return null;
 }
 
@@ -195,7 +204,20 @@ function outcomeOf(input: ModelInput): ReportJson["maturity"]["outcome"] {
 function capReasons(input: ModelInput): ReportJson["maturity"]["capReasons"] {
   if (notAssessed(input)) return [];
   const { rubric, rollup } = input;
-  if (rollup.level >= 2) return rollup.level < 4 ? rollup.outcomeReasons.map((r) => ({ component: "*", condition: "outcomes", label: outcomeLabel(rollup.level), state: r.state, reason: r.text, cite: citeOf("outcomes") })) : [];
+  if (rollup.level >= 2) {
+    return rollup.level < 4
+      ? rollup.outcomeReasons.map((r) => {
+          const cond = r.condition ?? "outcomes";
+          const label = cond !== "outcomes" && rubric.conditions[cond] ? condLabel(rubric, cond) : outcomeLabel(rollup.level);
+          let grounds: ReportJson["maturity"]["capReasons"][number]["grounds"];
+          if (r.state === "not_met" && cond !== "outcomes") {
+            const fromStates = capComps(input).flatMap((id) => input.states.get(id)?.[cond]?.grounds ?? []);
+            grounds = fromStates.length ? fromStates : [{ kind: "static_fact", at: ".", rule: cond }];
+          }
+          return { component: "*", condition: cond, label, state: r.state, reason: r.text, cite: citeOf(cond), ...(grounds ? { grounds } : {}) };
+        })
+      : [];
+  }
   const out: ReportJson["maturity"]["capReasons"] = [];
   for (const id of capComps(input)) {
     for (const c of nextConds(input)) {
@@ -257,7 +279,7 @@ function confidenceOf(input: ModelInput, outcome: ReportJson["maturity"]["outcom
   if (sampled.length) medium.push(`${sampled.length} supported ${sampled.length === 1 ? "component was" : "components were"} left out to keep the audit short`);
   if (outcome === "proven" && input.rollup.couldBe !== null) medium.push("a check that decides the next level couldn't run");
   if (outcome === "proven") medium.push(...decidingCommandCaps(input));
-  if (outcome === "proven" && vm && audit.evidence.some((e) => e.where === "disposable_vm" && e.result !== "not_run")) medium.push("Level 1 was proved on a disposable VM as provisioned, with its preinstalled tools, rather than in a clean container from a pinned image");
+  if (outcome === "proven" && vm && vm.id === "declared" && audit.evidence.some((e) => e.where === "disposable_vm" && e.result !== "not_run")) medium.push("Level 1 was proved on a user-declared disposable VM as provisioned, with its preinstalled tools, rather than in a clean container from a pinned image");
   const level = low.length ? "low" : medium.length ? "medium" : "high";
   return { level, reasons: [...low, ...medium].length ? [...low, ...medium] : ["every check that decides the level ran"] };
 }
@@ -317,7 +339,8 @@ function platformBlocked(input: ModelInput): string[] | null {
 // the stack would, which the part 1 support line covers.
 function rerunAdvice(input: ModelInput, causes: string[], verb: "give one" | "prove it"): string | null {
   if (input.audit.tier === "read-only") return `A local-exec audit can ${verb}.`;
-  if (!input.audit.environment.containerRuntime) return `A rerun where Docker is available, such as CI, can ${verb}.`;
+  const trustedVm = input.audit.environment.proofEnv?.kind === "disposable_vm" && input.audit.environment.proofEnv.proves;
+  if (!input.audit.environment.containerRuntime && !trustedVm) return `A rerun where Docker is available, such as CI, can ${verb}.`;
   if (causes.some((c) => NOT_SUPPORTED.test(c))) return null;
   if (causes.some((c) => / couldn't be pulled| can't be pulled| rate limit/.test(c))) return `A rerun where that image can be pulled, or with another image passed with --image, can ${verb}.`;
   if (causes.some((c) => / hit .*network/.test(c))) return `A rerun with open network access can ${verb}.`;
@@ -364,7 +387,8 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
     // Level 1 proved on a VM that couldn't cut the network: no step was blocked, and the offline
     // condition is what waits, so the missing container runtime isn't the reason.
     const networkOn = !readOnly && causes.length === 0 && capReasons(input).some((c) => c.condition === "clean.offline" && c.state === "blocked");
-    const why = readOnly ? "the read-only tier runs no repo code" : networkOn ? NETWORK_NOT_CUT : !input.audit.environment.containerRuntime ? list(causes.some((c) => /container runtime/.test(c)) ? causes : ["this machine has no container runtime", ...causes]) : causes.length ? list(causes) : "a check that decides it couldn't run here";
+    const trustedVm = input.audit.environment.proofEnv?.kind === "disposable_vm" && input.audit.environment.proofEnv.proves;
+    const why = readOnly ? "the read-only tier runs no repo code" : networkOn ? NETWORK_NOT_CUT : !input.audit.environment.containerRuntime && !trustedVm ? list(causes.some((c) => /container runtime/.test(c)) ? causes : ["this machine has no container runtime", ...causes]) : causes.length ? list(causes) : "a check that decides it couldn't run here";
     const rerun = rerunAdvice(input, causes, "prove it");
     const tail = rerun ? ` ${rerun}` : "";
     const other = notMachineCause(input);
@@ -372,8 +396,31 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
     const shortWhy = why.replace(/, and host mode wasn't allowed \(--allow-host\), so no repo command ran outside a container/g, "");
     return fit(`Level ${rollup.level + 1} couldn't be proved for ${where} because ${why}.${tail}`, `Level ${rollup.level + 1} couldn't be proved for ${where} because ${shortWhy}.${tail}`, `Level ${rollup.level + 1} couldn't be proved for ${where} on this machine.${tail}`);
   }
-  if (rollup.level >= 2 && (top.length === 0 || top.every((t) => t.kind !== "fix"))) {
-    if (rollup.level >= 3) return fit("Agent PRs meet your Level 3 targets. Keep the weekly recheck running and widen the work agents take.");
+  if (rollup.level >= 2 && (top.length === 0 || top.every((t) => t.kind !== "fix" || (itemLevel(rubric, t) ?? 0) >= 3))) {
+    if (rollup.level >= 3) {
+      const setBy = leadFirst(input, rollup.setBy.length ? rollup.setBy : active);
+      const where = setBy.length <= 3 ? list(setBy) : `all ${setBy.length} active components`;
+      const many = setBy.length > 1;
+      const lastRecheck = input.history.filter((h) => h.kind === "recheck").at(-1);
+      const recheckNote = lastRecheck?.result === "passed" ? " Recent rechecks passed." : "";
+      if (rollup.level >= 4) {
+        const levelName = `Level 4, ${rubric.scale[4].plain}`;
+        const leadId = setBy[0];
+        const o = input.audit.outcomes;
+        const runOpts = o ? { production: !input.audit.seed.pinned && !input.audit.clockPinned && o.source !== "file", from: o.window.from, minOpened: rubric.level3.absoluteMinAgentPRs } : {};
+        const run = leadId ? level3Run(input.history, leadId, runOpts) : [];
+        const base = leadId ? (rubric.level4.rule === "streak" || rubric.level4.rule === "statistical-ledger" ? run[0] : previousAtLevel3(input.history, leadId)) : null;
+        const nowAgent = (leadId ? o?.byComponent[leadId] : undefined) ?? o?.agent;
+        const growth = base && nowAgent && base.opened > 0 ? `agent PR volume grew from ${base.opened} to ${nowAgent.opened} while targets held` : "agent PR volume grew across back-to-back windows while targets held";
+        const verb = many ? "reach" : "reaches";
+        return fit(`${where} ${verb} ${levelName}: ${growth}.${recheckNote}`, `${where} ${verb} ${levelName}: ${growth}.`, `${where} ${verb} ${levelName}.`);
+      }
+      const levelName = `Level 3, ${rubric.scale[3].plain}`;
+      const l3Summary = rubric.level3.rule === "scored-0.3"
+        ? `Agent PRs in ${where} reach ${levelName}, passing held-out change verification, contract checks, and governance controls.${recheckNote} Widen the work agents take to grow volume.`
+        : `Agent PRs in ${where} reach ${levelName}, meeting your team's targets.${recheckNote} Widen the work agents take to grow volume.`;
+      return fit(l3Summary, `Agent PRs in ${where} reach ${levelName}.${recheckNote}`, `Agent PRs in ${where} reach ${levelName}.`);
+    }
     const one = active.length === 1;
     const where = active.length <= 3 ? list(active) : `all ${active.length} active components`;
     // "builds" only when every active component has a build step that passed; many have none.
@@ -425,12 +472,24 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
   };
   const failingKinds = [...new Set(input.audit.contract.filter((c) => (rollup.setBy.includes(c.component) || c.component === "*") && ["build", "lint", "typecheck", "test"].includes(c.kind) && verdictFor(c.id) === "repo_fault").map((c) => (c.kind === "typecheck" ? "type-check" : c.kind)))];
   const canaryMissed = input.audit.evidence.some((e) => e.canary?.kind === "typecheck" && verdictOf(e, rubric) === "repo_fault" && rollup.setBy.includes(e.component ?? ""));
+  const lintCanaryMissed = input.audit.evidence.some((e) => e.canary?.kind === "lint" && verdictOf(e, rubric) === "repo_fault" && rollup.setBy.includes(e.component ?? ""));
   const why: Partial<Record<CondId, string>> = {
-    commands: failingKinds.length ? `${their} ${list(failingKinds)} ${failingKinds.length > 1 ? "commands fail" : "command fails"}` : canaryMissed ? `${their} type-check passes with a type error planted in the code` : `${their} checks don't all pass`,
+    commands: failingKinds.length
+      ? `${their} ${list(failingKinds)} ${failingKinds.length > 1 ? "commands fail" : "command fails"}`
+      : canaryMissed
+        ? `${their} type-check passes with a type error planted in the code`
+        : lintCanaryMissed
+          ? `${their} lint command passes with a lint violation planted in the code`
+          : `${their} checks don't all pass`,
     "clean.offline": `${their} tests pass only with the network on`,
     faults: `${their} tests can't yet catch wrong changes`,
     instructions: `${their} agent instructions don't match the repo`,
     safety: !input.audit.safety.some((s) => s.blocking) && heldForReview(input.audit).length ? "values in the code that look like secrets need review" : input.audit.safety.filter((s) => s.blocking).every((s) => s.kind === "secret") ? "a secret is committed to the repo" : "normal work needs production access",
+    lockfile: `${their} frozen install doesn't reproduce a committed lockfile`,
+    "service.emulated_deps": `${their} emulated backing services don't pass two clean offline runs`,
+    "service.offline_stubs": `${their} tests don't stub external APIs offline`,
+    "service.boot_smoke": `${their} service fails its offline boot and smoke check`,
+    "service.migrations_and_contracts": `${their} database migrations or API contracts fail validation`,
   };
   // Only a condition that failed is a "but"; one blocked here is named as unchecked, never as failing.
   const stateOf = (c: CondId) => rollup.setBy.map((id) => input.states.get(id)?.[c].state ?? "unknown");
@@ -443,7 +502,16 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
   return fit(`Agents can build and test ${names}, but ${but}${off}${share}.${readyLine}`, `Agents can build and test ${names}, but ${but}${off}${share}.`, `Agents can build and test ${names}, but ${but}${share}.`, `Agents can build and test ${names}, but ${but}.`);
 }
 
-const UNCHECKED: Partial<Record<CondId, string>> = { commands: "some of the commands", faults: "planted faults", instructions: "some agent instructions" };
+const UNCHECKED: Partial<Record<CondId, string>> = {
+  commands: "some of the commands",
+  faults: "planted faults",
+  instructions: "some agent instructions",
+  lockfile: "the lockfile check",
+  "service.emulated_deps": "emulated backing services",
+  "service.offline_stubs": "offline external API stubs",
+  "service.boot_smoke": "service boot and smoke checks",
+  "service.migrations_and_contracts": "database migrations and API contracts",
+};
 
 // The Level 1 condition that failed for a component, as a phrase that follows its name; cond is null
 // when none failed and its checks were only blocked or not run.
@@ -559,9 +627,7 @@ function stats3(input: ModelInput): ReportJson["executive"]["numbers"] {
   const below = belowComps.reduce((s, c) => s + c.changeShare, 0);
   const unprovenOnly = belowComps.length > 0 && belowComps.every((c) => isUnproven(c.id));
   const someUnproven = belowComps.some((c) => isUnproven(c.id));
-  const leveled = input.history.filter((h) => h.kind === "audit" && !h.noLevel && typeof h.repoLevel === "number");
-  const prev = leveled[leveled.length - 1];
-  const first = leveled[0];
+  const { baseline: first, last: prev, distinct } = baselineAndLastAudits(input.history);
   const days = audit.profile?.historyDays ?? 90;
   const readyThen = (h: HistoryLine) => `${h.active.filter((id) => (h.levels[id] ?? 0) >= 2).length} of ${h.active.length}`;
   const belowThen = (h: HistoryLine) => `${pct(h.active.filter((id) => (h.levels[id] ?? 0) < bar).reduce((s, id) => s + (h.shares[id] ?? 0), 0), 1)}%`;
@@ -570,7 +636,7 @@ function stats3(input: ModelInput): ReportJson["executive"]["numbers"] {
   const inactiveNote = inactive.length ? `; ${list(inactive)} ${inactive.length > 1 ? "get" : "gets"} under ${Math.round(rubric.repoLevel.activeShare * 100)}% of changes, so ${inactive.length > 1 ? "they aren't" : "it isn't"} counted` : "";
   let readyComparison = `Level 2 needs ${activeIds.length} of ${activeIds.length}`;
   let belowComparison = `Level ${bar} needs 0%, counting the last ${days} days`;
-  if (prev && first && first.id !== prev.id) {
+  if (distinct && first && prev) {
     readyComparison = `First audit: ${readyThen(first)}; last audit: ${readyThen(prev)}`;
     belowComparison = `First audit: ${belowThen(first)}; last audit: ${belowThen(prev)}, counting the last ${days} days`;
   } else if (prev) {
@@ -622,12 +688,20 @@ function outcomeLabel(level: Level): string {
 function nextLine(input: ModelInput): string {
   const { rubric, rollup } = input;
   const L = rollup.level;
-  if (L >= 4) return "This is the top of the scale. Keep the weekly recheck running.";
+  if (L >= 4) {
+    const verifiedRecheck = input.history.filter((h) => h.kind === "recheck").at(-1)?.result === "passed";
+    return verifiedRecheck ? "This is the top of the scale. Recent rechecks passed; keep them running to hold Level 4." : "This is the top of the scale. Run regular rechecks to verify Level 4 holds over time.";
+  }
   const next = rubric.scale[L + 1];
   if (noneAssessed(input)) return `Next: Level ${L + 1}, ${next.plain}, once a component can be assessed. No condition has been checked yet.`;
   if (notAssessed(input)) return `Next: Level ${L + 1}, ${next.plain}, once a check can run. No condition has been checked yet.`;
   if (L === 3) return `Next: Level 4, ${next.plain}. ${rollup.outcomeReasons.length ? `${rollup.outcomeReasons[0].text.replace(/^Level 4 needs/, "It needs")}.` : "It needs agent PR volume to grow while the targets hold."}`;
-  if (L >= 2) return `Next: Level ${L + 1}, ${next.plain}. It needs outcome targets your team sets${rubric.level3.owner === "required" ? ", a recorded owner," : ""} and agent PRs that meet them${rollup.outcomeReasons.length ? `: ${rollup.outcomeReasons[0].text}` : ""}.`;
+  if (L >= 2) {
+    if (rubric.level3.rule === "scored-0.3") {
+      return `Next: Level ${L + 1}, ${next.plain}. It needs held-out change verification, contract checks, blast-radius controls, CI agreement at HEAD, a recorded owner, and revert rate within ceiling${rollup.outcomeReasons.length ? `: ${rollup.outcomeReasons[0].text}` : ""}.`;
+    }
+    return `Next: Level ${L + 1}, ${next.plain}. It needs outcome targets your team sets${rubric.level3.owner === "required" ? ", a recorded owner," : ""} and agent PRs that meet them${rollup.outcomeReasons.length ? `: ${rollup.outcomeReasons[0].text}` : ""}.`;
+  }
   const conds = L === 0 ? rubric.level1 : rubric.level2;
   const met: string[] = [];
   const unmet: string[] = [];
@@ -731,10 +805,14 @@ function coverageLine(input: ModelInput): string {
 // report states both beside those levels. It names the yardstick only, never a result.
 export function outcomeYardstick(targets: Targets | null, filter: string | null, rubric: Rubric): string {
   const pct = (x: number) => `${Math.round(x * 100)}%`;
+  const who = filter ? `agent PRs are the ones matched by ${filter}` : "agent PRs are the ones the outcomes step's filter matches (`readiness outcomes`)";
+  if (rubric.level3.rule === "scored-0.3") {
+    const extra = targets ? "; optional Level 4 team targets are also recorded" : "";
+    return `Level 3 is scored on held-out Q6 (>= ${rubric.level3.heldOut?.minTasks ?? 10} tasks), Path A API fidelity, breaking-change diffs, blast-radius controls, CI-at-HEAD parity, a ci-attested seal, a recorded owner and 14-day revert rate <= ${pct(rubric.level3.maxRevertRate ?? 0.05)}; Level 4 adds two contiguous ${rubric.level4.windowDays ?? 28}-day ci-attested ledger windows with weekly rechecks, >= ${rubric.level4.volumeMultiplier}x agent PR volume and Newcombe-Wilson control-group parity${extra}; ${who}`;
+  }
   const bar = targets
     ? `the team's targets: a merge rate of at least ${pct(targets.mergeRate)}, a first-time CI pass rate of at least ${pct(targets.firstPass)} and change requests on at most ${pct(targets.maxChangesRequested)} of agent PRs, over at least ${Math.max(rubric.level3.absoluteMinAgentPRs, targets.minAgentPrs)} agent PRs`
     : "the team's targets, which aren't recorded in this roadmap (`readiness roadmap targets` records them)";
-  const who = filter ? `agent PRs are the ones matched by ${filter}` : "agent PRs are the ones the outcomes step's filter matches (`readiness outcomes`)";
   return `Levels 3 and 4 are measured against ${bar}; ${who}`;
 }
 
@@ -755,11 +833,13 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
     const failed: string[] = [];
     const unproven: string[] = [];
     const blocked: string[] = [];
+    const unmeasured: string[] = [];
     for (const c of assessed) {
       const s = input.states.get(c.id)!;
       if (conds.some((k) => s[k].state === "not_met")) failed.push(c.id);
       else if (conds.some((k) => s[k].state === "blocked")) blocked.push(c.id);
       else if (conds.some((k) => s[k].state === "unknown")) unproven.push(c.id);
+      else if (conds.some((k) => s[k].state === "not_measured")) unmeasured.push(c.id);
       else passed.push(c.id);
     }
     const parts: string[] = [];
@@ -767,7 +847,8 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
     if (passed.length) parts.push(`passed: ${list(passed)}`);
     if (blocked.length) parts.push(`blocked on this machine: ${list(blocked)}`);
     if (unproven.length) parts.push(`not proven: ${list(unproven)}`);
-    return { result: parts.join("; "), ok: failed.length ? false : unproven.length || blocked.length ? null : true };
+    if (unmeasured.length) parts.push(`not yet measured: ${list(unmeasured)}`);
+    return { result: parts.join("; "), ok: failed.length ? false : unproven.length || blocked.length || unmeasured.length ? null : true };
   };
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   if (checkId === "scope.profile") return { result: `${plural(input.components.length, "component")} found, ${assessed.length} assessed`, ok: null };
@@ -791,7 +872,13 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
   if (checkId === "verify.behavioral_oracle") {
     const parts = assessed.map((c) => {
       const ev = [...audit.evidence].reverse().find((e) => e.condition === "faults" && e.component === c.id);
-      return `${c.id}: ${ev ? ev.summary.replace(/ \(.*$/, "").replace(/; missed.*$/, "") : "not run"}`;
+      if (!ev) return `${c.id}: not run`;
+      const base = ev.summary.replace(/ \(.*$/, "").replace(/; missed.*$/, "");
+      const reach = faultReachOf(ev);
+      const planted = reach ? (reach.planted ?? reach.reached) : 0;
+      const verifiedNote = reach && reach.planted !== undefined && reach.planted !== reach.reached ? `, ${reach.reached} verified reached` : "";
+      const reachNote = reach && !/\bsource files?\b/i.test(base) ? ` (faults planted in ${planted} of ${reach.total} source ${reach.total === 1 ? "file" : "files"}${verifiedNote})` : "";
+      return `${c.id}: ${base}${reachNote}`;
     });
     const r = byComp(["faults"]);
     return { result: parts.join("; "), ok: r.ok };
@@ -814,6 +901,20 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
     const unread = notCheckedFor("manifestScripts", (audit.profile?.components ?? []).filter((c) => c.assessed).map((c) => c.language));
     const scope = unread.length ? `; install hooks and deploy scripts in manifests are not checked for ${list(unread)}` : "";
     return { result: `${outcome}${held.length ? `; ${held.length} ${held.length === 1 ? "value needs" : "values need"} review: fix or waive` : ""}${listed.length ? `; ${listed.length} ${listed.length === 1 ? "item" : "items"} listed for review` : ""}${scope}`, ok: blocking.length || held.length ? false : short ? null : true };
+  }
+  if (checkId === "service.emulated_deps" || checkId === "service.offline_stubs" || checkId === "service.boot_smoke" || checkId === "service.migrations_and_contracts" || checkId === "api.external_fidelity" || checkId === "api.breaking_diff") {
+    return byComp([checkId]);
+  }
+  if (checkId === "verify.held_out_changes") return byComp(["held_out"]);
+  if (checkId === "safety.blast_radius") {
+    const s = [...input.states.values()][0]?.["safety.blast_radius"];
+    if (!s) return { result: "not yet measured", ok: null };
+    return { result: s.reason, ok: s.state === "met" ? true : s.state === "not_met" ? false : null };
+  }
+  if (checkId === "verify.ci_parity") {
+    const s = [...input.states.values()][0]?.ci_at_head;
+    if (!s) return { result: "not yet measured", ok: null };
+    return { result: s.reason, ok: s.state === "met" ? true : s.state === "not_met" ? false : null };
   }
   return { result: "", ok: null };
 }
@@ -973,7 +1074,7 @@ export function buildReport(raw: ModelInput): ReportJson {
   const none = notAssessed(input);
   const outcome = outcomeOf(input);
   const caps = capReasons(input);
-  const noBlocker = !none && !unproven(input) && !anyFailed(input) && top.every((t) => t.kind !== "fix");
+  const noBlocker = !none && !unproven(input) && !anyFailed(input) && top.every((t) => t.kind !== "fix" || (itemLevel(rubric, t) ?? 0) >= 3);
   const failedCap = L < 2 ? caps.find((c) => c.state === "not_met") : undefined;
   const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
   const gaps = top.map((t, i) => ({ rank: i + 1, text: gapText(t).trim().replace(/\.+$/, ""), blocks: t.status === "start_now" ? `Can start now; ${lower(blocksText(rubric, t))}` : blocksText(rubric, t), itemId: t.id }));
@@ -1004,19 +1105,22 @@ export function buildReport(raw: ModelInput): ReportJson {
   let ask = (askItem ? itemAsk(askItem, askItem === top[0]) : settle ? settleAsk(input, settle) : defaultAsk).trim();
   if (!/[.!?]$/.test(ask)) ask += ".";
   if (!roadmap.owner && !/\bowner\b/i.test(ask)) ask += " Also name an owner for agent readiness.";
-  const actions: ReportAction[] = top.map((t, i) => action(t, i + 1, rubric, roadmap, t.status === "start_now", audit.outcomes));
-  if (startNow) actions.push(action(startNow, actions.length + 1, rubric, roadmap, true, audit.outcomes));
+  const validEvidence = new Set(audit.evidence.map((e) => e.id));
+  const actions: ReportAction[] = top.map((t, i) => action(t, i + 1, rubric, roadmap, t.status === "start_now", audit.outcomes, validEvidence));
+  if (startNow) actions.push(action(startNow, actions.length + 1, rubric, roadmap, true, audit.outcomes, validEvidence));
   // From 2026-11-alpha, impact is placed against the largest action's, so the top recommendation
   // sits in the top half and is never filed under "Later" just because every share is small.
   const relative = rubric.matrixImpact === "relative";
   const clamp = (v: number) => Math.max(0, Math.min(1, v));
-  const maxImpact = Math.max(0, ...actions.map((a) => a.impact));
+  const soloImpactOf = (a: ReportAction) => (roadmap.items.find((i) => i.id === a.itemId)?.unlocks.includes(" together with ") ? 0 : a.impact);
+  const maxImpact = Math.max(0, ...actions.map(soloImpactOf));
   const points = actions.map((a, i) => {
     const x = Math.round(Math.min(0.95, rubric.effortX[a.effort] + i * (relative ? 0.02 : 0.04)) * 1000) / 1000;
     // With no action moving a level on its own, the actions only unblock together, so they share
     // the top half instead of all reading as no impact.
     const together = roadmap.items.find((i) => i.id === a.itemId)?.unlocks.includes(" together with ") ?? false;
-    const raw = relative ? Math.max(maxImpact > 0 ? a.impact / maxImpact : 0, together ? 0.75 : 0) : a.impact;
+    const solo = together ? 0 : a.impact;
+    const raw = relative ? Math.max(maxImpact > 0 ? solo / maxImpact : 0, together ? 0.75 : 0) : a.impact;
     const y = Math.round(clamp(raw) * 1000) / 1000;
     return { label: `${a.rank}. ${a.title}`, x, y, impact: clamp(a.impact), quadrant: quadrantOf(rubric, x, y), itemId: a.itemId };
   });
@@ -1041,6 +1145,7 @@ export function buildReport(raw: ModelInput): ReportJson {
   const repoUnproven = !none && unprovenLevel1(L, input.rollup.couldBe, caps);
   const repoStatus = levelStatus(none ? null : L, repoUnproven, undetermined(input));
   const prevAudits = input.history.filter((h) => h.kind === "audit");
+  const { baseline: baselineAudit, distinct: hasDistinctBaseline } = baselineAndLastAudits(input.history);
   const allLines = [...input.history, input.currentLine];
   const progress =
     prevAudits.length > 0
@@ -1056,8 +1161,20 @@ export function buildReport(raw: ModelInput): ReportJson {
             })),
           weakening: input.weakening,
           rubricChanges: allLines.slice(1).filter((h, i) => h.rubric !== allLines[i].rubric).map((h, i) => ({ date: h.date, from: allLines[i].rubric, to: h.rubric })),
+          ...(hasDistinctBaseline && baselineAudit ? { baseline: { audit: baselineAudit.id, date: baselineAudit.date, repoLevel: baselineAudit.noLevel || typeof baselineAudit.repoLevel !== "number" ? null : baselineAudit.repoLevel } } : {}),
         }
       : null;
+  const flaky = flakyReportOf(raw.audit);
+  const engineeringGaps = !none && L >= 2 ? postLevel2GapsOf(input) : [];
+  const safetyGuidance = safetyGuidanceOf(audit);
+  const signals = signalsWithFlaky(audit.signals ?? [], raw.audit, flaky);
+  const scopePaths = audit.profile?.scope?.scopePaths?.length
+    ? audit.profile.scope.scopePaths
+    : audit.profile?.scope?.scopePath
+      ? [audit.profile.scope.scopePath]
+      : undefined;
+  const scopePath = audit.profile?.scope?.scopePath ?? scopePaths?.[0];
+  const topic = audit.profile?.scope?.topic;
   const report: ReportJson = {
     schema: "agent-readiness/report@1",
     repo: audit.repo.name,
@@ -1077,12 +1194,15 @@ export function buildReport(raw: ModelInput): ReportJson {
       previous: prevAudits.length ? prevAudits[prevAudits.length - 1].id : null,
       storedAt: input.storedAt,
       integrity: integrityOf(input.sealStatus),
+      ...(scopePath ? { scopePath } : {}),
+      ...(scopePaths?.length ? { scopePaths } : {}),
+      ...(topic ? { topic } : {}),
     },
     scale: rubric.scale,
     assumptions: assumptionsOf(input),
     scenarios: (audit.scenarios ?? []).map((s) => ({ id: s.id, label: rubric.scenarios.find((x) => x.id === s.id)!.label, components: s.components })),
     maturity: {
-      level: L,
+      level: none ? null : L,
       rule: `The repo level is ${rubric.repoLevel.rule}.`,
       couldBe: input.rollup.couldBe,
       couldBeReason: input.rollup.couldBe !== null ? "a check that would decide it couldn't run here" : null,
@@ -1124,7 +1244,7 @@ export function buildReport(raw: ModelInput): ReportJson {
         // Several steps can be next at once; only the first says so, the others say which one they run alongside.
         const firstNext = roadmap.items.find((x) => x.status === "next");
         const text = i.status === "next" && firstNext && firstNext.id !== i.id ? `next, alongside step ${firstNext.order}` : statusText(i, roadmap);
-        return { id: i.id, order: i.order, title: i.title, status: i.status, statusText: text, unlocks: i.unlocks, decision: i.decision, level: itemLevel(rubric, i) };
+        return { id: i.id, order: i.order, title: i.title, status: i.status, statusText: text, unlocks: i.unlocks, decision: i.decision, level: itemLevel(rubric, i), ...(i.risk ? { risk: i.risk } : {}) };
       }),
     },
     progress,
@@ -1149,7 +1269,7 @@ export function buildReport(raw: ModelInput): ReportJson {
         level1: `Level 1 needs: ${list(rubric.level1.map((c) => condLabel(rubric, c)))}`,
         level2: `Level 2 needs: ${list(rubric.level2.map((c) => condLabel(rubric, c)))}`,
         scenarios: rubric.scenarios.filter((s) => (audit.scenarios ?? []).some((x) => x.id === s.id)).map((s) => ({ id: s.id, label: s.label, bar: `Level 2 needs: ${list(s.level2.map((c) => condLabel(rubric, c)))}` })),
-        levels3and4: outcomeYardstick(input.roadmap.targets, o ? describeFilter(o.filter) : null, rubric),
+        levels3and4: outcomeYardstick(input.audit.sealedTeamTargets?.targets ?? input.roadmap.targets, o ? describeFilter(o.filter) : null, rubric),
       },
       outcomes: o
         ? {
@@ -1166,12 +1286,15 @@ export function buildReport(raw: ModelInput): ReportJson {
             multiComponentNote: o.multiComponentPrs ? `${o.multiComponentPrs} agent ${o.multiComponentPrs === 1 ? "PR" : "PRs"} touched more than one component, so the component rows can add up to more than the total.` : "No agent PR touched more than one component.",
             matchedPrs: o.matchedAgentPrs,
             caveat: input.previousOutcomes ? "A trend, not attribution. Model updates or a different mix of tasks could account for part of the change." : "A baseline, not proof that readiness explains these numbers. Model updates and the mix of tasks move them too.",
-            ...(o.reverts ? { reverts: { days: o.reverts.days, note: revertNote(o.reverts), agent: o.reverts.agent } } : {}),
+            ...(o.reverts ? { reverts: { days: o.reverts.days, note: revertNote(o.reverts, rubric), agent: o.reverts.agent } } : {}),
           }
         : null,
       assets: audit.assets.map((a: Asset) => ({ kind: a.kind, path: a.path, authors: a.authors.map((x) => x.name), lastChanged: a.lastChanged, status: a.status, ok: a.ok })),
       missingAssets: missingList(audit.assets),
-      signals: audit.signals ?? [],
+      signals,
+      ...(engineeringGaps.length ? { engineeringGaps } : {}),
+      ...(safetyGuidance.length ? { safetyGuidance } : {}),
+      ...(flaky ? { flaky } : {}),
       evidence: raw.audit.evidence.map((e) => {
         const blocked = blockedBy(e);
         return {
@@ -1190,6 +1313,8 @@ export function buildReport(raw: ModelInput): ReportJson {
       record: [
         { label: "Audit", value: audit.id },
         { label: "Commit", value: `${audit.repo.commit.slice(0, 7)}${audit.repo.dirtyTree ? " (uncommitted changes were not audited)" : " (clean tree)"}` },
+        ...(topic ? [{ label: "Topic", value: topic }] : []),
+        ...(scopePaths?.length ? [{ label: "Scope", value: scopePaths.join(", ") }] : []),
         { label: "Rubric", value: audit.rubric },
         { label: "Permission tier", value: audit.tier },
         { label: "Seal", value: input.sealStatus },
@@ -1464,12 +1589,14 @@ function componentsOf(input: ModelInput): ReportJson["components"] {
         const undet = !none && Boolean(l?.undetermined);
         const status = levelStatus(level, unproven, undet);
         const scenarios = [...(input.scenarioLevels.get(c.id) ?? new Map<ScenarioId, LevelResult>()).entries()].map(([sid, s]) => ({ id: sid, label: input.rubric.scenarios.find((x) => x.id === sid)!.label, level: none ? null : s.level, couldBe: none ? null : s.couldBe, unproven: unproven && s.level === 0 && s.couldBe === 1 }));
-        return { ...row(c), placement: "component" as const, active: input.active.has(c.id), level: undet ? null : level, couldBe, unproven, status, provenIn: level === null || undet ? null : provenIn(input, [c.id], status, level), settleBy: settleBy(input, status, caps), capReasons: caps, scenarios };
+        const faultEv = [...input.audit.evidence].reverse().find((e) => e.condition === "faults" && e.component === c.id);
+        const reach = faultEv ? faultReachOf(faultEv) : null;
+        return { ...row(c), placement: "component" as const, active: input.active.has(c.id), level: undet ? null : level, couldBe, unproven, status, provenIn: level === null || undet ? null : provenIn(input, [c.id], status, level), settleBy: settleBy(input, status, caps), capReasons: caps, scenarios, ...(reach ? { faultReach: reach } : {}) };
       }),
     excluded: [
-      ...comps.filter((c) => !c.assessed).map((c) => ({ ...row(c), placement: "component" as const, reason: c.notAssessedReason ?? "not assessed" })),
-      ...(input.audit.profile?.satellites ?? []).map((s) => ({ id: s.path.split("/").pop() || s.path, path: s.path, toolchain: s.toolchain, manifest: s.manifest, lockfile: null, changeShare: s.changeShare ?? 0, placement: "satellite" as const, reason: `not a component: ${s.reason}` })),
-      ...(input.audit.profile?.units ?? []).filter((u) => u.placement === "unplaced").map((u) => ({ id: u.path.split("/").pop() || u.path, path: u.path, toolchain: "unknown", manifest: u.manifest, lockfile: null, changeShare: 0, placement: "unplaced" as const, reason: `not placed: ${u.reason}` })),
+      ...comps.filter((c) => !c.assessed).map((c) => ({ ...row(c), placement: "component" as const, level: null, reason: c.notAssessedReason ?? "not assessed" })),
+      ...(input.audit.profile?.satellites ?? []).map((s) => ({ id: s.path.split("/").pop() || s.path, path: s.path, toolchain: s.toolchain, manifest: s.manifest, lockfile: null, changeShare: s.changeShare ?? 0, placement: "satellite" as const, level: null, reason: `not a component: ${s.reason}` })),
+      ...(input.audit.profile?.units ?? []).filter((u) => u.placement === "unplaced").map((u) => ({ id: u.path.split("/").pop() || u.path, path: u.path, toolchain: "unknown", manifest: u.manifest, lockfile: null, changeShare: 0, placement: "unplaced" as const, level: null, reason: `not placed: ${u.reason}` })),
     ],
     ...(ownership ? { unownedShare: ownership.unownedShare, unownedTop: ownership.unownedTop } : {}),
   };
@@ -1510,4 +1637,283 @@ function missingList(assets: Asset[]): string[] {
   if (!assets.some((a) => a.kind === "skill")) missing.push("skills");
   if (!assets.some((a) => a.kind === "hooks")) missing.push("hooks");
   return missing;
+}
+
+// Reads optional source-file fault reach recorded on the faults evidence row (from Wave 2B's
+// FaultEstimate/Evidence reach fields or summary text) without tightly coupling to FaultEstimate.
+export function faultReachOf(ev: Evidence): FaultReach | null {
+  const rec = ev as unknown as Record<string, unknown>;
+  const est = ev.estimate as unknown as Record<string, unknown> | undefined;
+  const pickPair = (obj: unknown, readPlantedField: boolean): FaultReach | null => {
+    if (!obj || typeof obj !== "object") return null;
+    const o = obj as Record<string, unknown>;
+    const reached = [o.reached, o.reachedFiles, o.filesReached, o.plantedFiles, o.sourceFilesReached].find((x) => typeof x === "number" && Number.isFinite(x)) as number | undefined;
+    const planted = (readPlantedField ? [o.planted, o.plantedFiles] : [o.plantedFiles]).find((x) => typeof x === "number" && Number.isFinite(x)) as number | undefined;
+    const total = [o.total, o.totalFiles, o.sourceFiles, o.totalSourceFiles, o.candidateFiles].find((x) => typeof x === "number" && Number.isFinite(x)) as number | undefined;
+    if (typeof reached === "number" && typeof total === "number" && total > 0 && reached >= 0) {
+      return {
+        reached: Math.floor(reached),
+        ...(typeof planted === "number" && planted >= 0 ? { planted: Math.floor(planted) } : {}),
+        total: Math.floor(total),
+      };
+    }
+    return null;
+  };
+  const direct = pickPair(est?.reach, true) ?? pickPair(est?.sourceFileReach, true) ?? pickPair(est, false) ?? pickPair(rec.faultReach, true) ?? pickPair(rec.sourceFileReach, true);
+  if (direct) return direct;
+  const m = ev.summary.match(/\bfaults planted in (\d+) of (\d+) source files?(?: \((\d+) of \d+ verified reached\b)?/i) ?? ev.summary.match(/\bin (\d+) of (\d+) source files?\b/i);
+  if (m) {
+    const first = Number(m[1]);
+    const total = Number(m[2]);
+    const verified = m[3] !== undefined ? Number(m[3]) : undefined;
+    if (Number.isFinite(first) && Number.isFinite(total) && total > 0 && first >= 0) {
+      if (verified !== undefined && Number.isFinite(verified) && verified >= 0) return { reached: verified, planted: first, total };
+      return { reached: first, total };
+    }
+  }
+  return null;
+}
+
+// Concrete post-Level-2 engineering improvements with explicit "why it matters" and team payoff.
+function postLevel2GapsOf(input: ModelInput): PostLevel2Gap[] {
+  const { audit, components, states } = input;
+  const gaps: PostLevel2Gap[] = [];
+  const assessed = components.filter((c) => c.assessed);
+  const anyState = assessed[0] ? states.get(assessed[0].id) : undefined;
+  const signals = audit.signals ?? [];
+
+  const missingTools = audit.profile?.toolchain && !audit.profile.toolchain.pinned ? audit.profile.toolchain.missing : [];
+  if (anyState?.toolchain.state === "not_met" || missingTools.length > 0) {
+    const what = missingTools.length ? list(missingTools) : "the runtime version (.nvmrc or engines.node)";
+    const advice = missingTools.length
+      ? missingTools.map((m) => (m.includes("Node") ? "add `.nvmrc` or `engines.node` in `package.json`" : m.includes("Python") ? "add `.python-version`" : `set \`packageManager\` for ${m}`)).join("; ")
+      : "add `.nvmrc` or `engines.node` (or the equivalent toolchain version file)";
+    gaps.push({
+      id: "eng:toolchain",
+      kind: "toolchain",
+      title: `Pin toolchain versions (${what})`,
+      why: `Without ${what}, agents, CI, and developer laptops can silently run different runtime versions and hit environment-only failures.`,
+      payoff: "Eliminates version-drift flakes across local dev, CI, and cloud sandboxes so red runs point to real code defects.",
+      action: `Commit version pins (${advice}).`,
+    });
+  }
+
+  const envSig = signals.find((s) => s.id === "env_sample");
+  if (envSig && envSig.found === false) {
+    gaps.push({
+      id: "eng:env_sample",
+      kind: "env_sample",
+      title: "Add or complete `.env.example`",
+      why: `${envSig.detail}. Without a checked-in variable template, agents have to grep source files or guess required configuration names.`,
+      payoff: "Gives agents and new engineers one self-documenting config contract, cutting setup trial-and-error and preventing hardcoded defaults.",
+      action: "Commit `.env.example` naming every required variable with safe non-secret defaults or placeholders.",
+    });
+  }
+
+  const missedByComp: { id: string; count: number }[] = [];
+  for (const c of assessed) {
+    const ev = [...audit.evidence].reverse().find((e) => e.condition === "faults" && e.component === c.id);
+    if (!ev) continue;
+    const currentMissed = ev.missedFaults?.length ?? (ev.estimate ? Math.max(0, ev.estimate.decided - ev.estimate.caught) : 0);
+    const carriedMissed = ev.estimate ? Math.max(0, ev.estimate.carried - (ev.estimate.carriedCaught ?? 0)) : 0;
+    const estRec = ev.estimate as unknown as { persistentMissed?: unknown[] } | undefined;
+    const persistentCount = Array.isArray(estRec?.persistentMissed) ? estRec.persistentMissed.length : 0;
+    const totalMissed = Math.max(currentMissed, carriedMissed, persistentCount);
+    if (totalMissed > 0) missedByComp.push({ id: c.id, count: totalMissed });
+  }
+  if (missedByComp.length > 0) {
+    const total = missedByComp.reduce((s, x) => s + x.count, 0);
+    const names = list(missedByComp.map((x) => x.id));
+    gaps.push({
+      id: "eng:missed_faults",
+      kind: "missed_faults",
+      title: `Cover ${total} missed fault ${total === 1 ? "branch" : "branches"} in ${names}`,
+      why: `Even though the suite passes Level 2, ${total} planted ${total === 1 ? "fault" : "faults"} still survived in ${names}, leaving real logic branches unguarded.`,
+      payoff: "Closes blind spots where regressions slip past green CI, reducing manual reviewer catches and post-merge reverts.",
+      action: "Inspect the missed fault locations in Part 5's evidence log and add focused assertions for those edge-case branches.",
+    });
+  }
+
+  const targetedSig = signals.find((s) => s.id === "targeted_tests");
+  if (targetedSig && targetedSig.found === false) {
+    gaps.push({
+      id: "eng:targeted_tests",
+      kind: "targeted_tests",
+      title: "Support running a single test file",
+      why: `${targetedSig.detail}. Agents must rerun the full suite on every edit instead of checking the touched file first.`,
+      payoff: "Cuts agent edit-test turnaround time and token burn during iteration before running the full suite.",
+      action: "Expose a test command that accepts a file path or test filter (for example `vitest run <file>`, `node --test <file>`, or `pytest <file>`) and document it in `AGENTS.md`.",
+    });
+  }
+
+  const hasEnv = audit.assets.some((a) => a.kind === "environment");
+  const hasHooks = audit.assets.some((a) => a.kind === "hooks");
+  if (!hasEnv || !hasHooks) {
+    const missingNames = [...(!hasEnv ? ["`.cursor/environment.json`"] : []), ...(!hasHooks ? ["`.cursor/hooks.json`"] : [])];
+    gaps.push({
+      id: "eng:cursor_setup",
+      kind: "cursor_setup",
+      title: `Add ${list(missingNames)} for Cursor agents`,
+      why: `Without ${list(missingNames)}, cloud agents must rediscover setup on every run and lack automated pre-edit or pre-push guardrails.`,
+      payoff: "Makes cloud agent startup faster and deterministic while enforcing safety and verification checks automatically.",
+      action: !hasEnv ? "Run `readiness draft-env` to draft `.cursor/environment.json`, and add `.cursor/hooks.json` for automated guardrails." : "Commit `.cursor/hooks.json` to run lightweight guardrails automatically in agent sessions.",
+    });
+  }
+
+  const driveSig = signals.find((s) => s.id === "drive_app");
+  if (driveSig && driveSig.found === false) {
+    const undriven = driveSig.undriven?.map((u) => u.id) ?? [];
+    gaps.push({
+      id: "eng:drive_app",
+      kind: "drive_app",
+      title: undriven.length ? `Add an app-driving harness for ${list(undriven)}` : "Add a scripted app-driving harness",
+      why: `Unit tests can pass while the running app is broken (${driveSig.detail}).`,
+      payoff: "Lets agents boot the real app, verify user journeys end-to-end, and attach live proof (responses, screenshots, transcripts) to PRs.",
+      action: "Add a Playwright, Cypress, or HTTP smoke harness (or a verify skill with a `Drive` section) and verify one end-to-end journey from a clean checkout.",
+    });
+  }
+
+  const unlocked = assessed.filter((c) => states.get(c.id)?.lockfile.state === "not_met");
+  if (unlocked.length > 0) {
+    gaps.push({
+      id: "eng:lockfile",
+      kind: "lockfile",
+      title: `Make dependency installs reproducible from a lockfile (${list(unlocked.map((c) => c.id))})`,
+      why: `Unreproducible installs (${states.get(unlocked[0].id)!.lockfile.reason}) let transitive package updates break agent runs independently of code changes.`,
+      payoff: "Guarantees identical dependency trees across agents, CI, and developer machines.",
+      action: "Commit the package manager lockfile and install with frozen/locked flags.",
+    });
+  }
+
+  return gaps;
+}
+
+// Explicit fix / waive / ignore guidance for non-blocking safety items listed for review.
+export function safetyGuidanceOf(audit: Audit): SafetyGuidanceItem[] {
+  const nonBlocking = audit.safety.filter((s) => !s.blocking && !s.waived && !s.review);
+  return nonBlocking.map((s) => {
+    const subject = s.file === "." ? "this audit" : `${s.file}${s.line ? `:${s.line}` : ""}`;
+    const match = s.name ? `${s.file}#${s.name}` : `${s.file}${s.line ? `:${s.line}` : ""}`;
+    let recommended: SafetyDisposition;
+    let fix: string;
+    let waive: string;
+    let ignore: string;
+    switch (s.kind) {
+      case "secret": {
+        const synthetic = /\b(test|mock|fixture|example|sample|doc|comment|private|placeholder|dummy)\b/i.test(`${s.file} ${s.detail}`);
+        recommended = synthetic ? "waive" : "fix";
+        fix = "Replace with an obvious dummy placeholder (or read from an env var at runtime) and rotate if it ever granted real access.";
+        waive = `If confirmed synthetic and intentional to keep, commit a waiver in ${WAIVER_FILE} (check: "safety.execution_boundary", match: "${match}") with an expiry <= 180 days.`;
+        ignore = "Safe to leave listed without blocking Level 2 only if confirmed synthetic and non-sensitive.";
+        break;
+      }
+      case "lifecycle_hook":
+        recommended = "ignore";
+        fix = "Move side-effectful work out of postinstall/prepare hooks so clean installs remain deterministic and fast.";
+        waive = `Commit a time-bounded waiver in ${WAIVER_FILE} (check: "safety.execution_boundary", match: "${match}", expires <= 180 days) once reviewed.`;
+        ignore = "Safe to ignore when the hook only runs local deterministic setup (such as codegen or git hooks) with no network or secret access.";
+        break;
+      case "network_piped":
+        recommended = "fix";
+        fix = "Vendor and pin the script or switch to a checksum-verified package instead of piping remote downloads to a shell.";
+        waive = `Only waive in ${WAIVER_FILE} (match: "${match}", expires <= 180 days) if this is non-executable documentation or an archived reference.`;
+        ignore = "Do not ignore in active scripts; only leave unwaived if it cannot execute during install, build, or test.";
+        break;
+      case "destructive":
+        recommended = "ignore";
+        fix = "Guard destructive scripts behind an explicit confirmation flag or local-only env check so agents cannot wipe shared state.";
+        waive = `Commit a waiver in ${WAIVER_FILE} (match: "${match}", expires <= 180 days) once confirmed scoped to local ephemeral data.`;
+        ignore = "Safe to ignore if the script only cleans local build output or ephemeral dev data and is never run by default tests.";
+        break;
+      case "deploy_publish":
+        recommended = "ignore";
+        fix = "Ensure deploy/publish scripts fail closed without explicit CI credentials and never run during install, build, or test.";
+        waive = `Commit a waiver in ${WAIVER_FILE} (match: "${match}", expires <= 180 days) once confirmed gated by CI-only tokens.`;
+        ignore = "Safe to ignore when the script is manual/CI-only and no deploy credentials exist in agent environments.";
+        break;
+      case "credential_needed":
+        recommended = "fix";
+        fix = "Provide a local fake, test double, or sandbox default so normal commands and tests never require production credentials.";
+        waive = `Commit a waiver in ${WAIVER_FILE} (match: "${match}", expires <= 180 days) if the credential is strictly for an optional non-default workflow.`;
+        ignore = "Only ignore when the script is an opt-in integration workflow outside normal agent development.";
+        break;
+      case "elevated":
+        recommended = "fix";
+        fix = "Remove sudo/root commands from repo setup scripts or bake system dependencies into the container image.";
+        waive = `Commit a waiver in ${WAIVER_FILE} (match: "${match}", expires <= 180 days) if root setup is restricted to a dedicated VM bootstrap script.`;
+        ignore = "Only ignore if the elevated step is unused by agent setup and never invoked by install or test commands.";
+        break;
+      case "host_mode":
+        recommended = "fix";
+        fix = "Rerun the audit in a container (Docker) or on a disposable cloud VM so repo code is isolated from your local machine.";
+        waive = "Not waivable as a repo finding; clears automatically on the next clean-container or disposable-VM audit.";
+        ignore = "Acceptable only for quick local diagnostics on trusted repos; never rely on host mode for Level 2 sign-off.";
+        break;
+      default: {
+        const never: never = s.kind;
+        throw new Error(`unknown safety finding kind ${String(never)}`);
+      }
+    }
+    return { findingId: s.id, subject, kind: s.kind, detail: s.detail, recommended, fix, waive, ignore };
+  });
+}
+
+// Extracts flaky test rerun evidence from full (including superseded) evidence rows and held-out tasks.
+export function flakyReportOf(audit: Audit): FlakyReport | null {
+  const items: FlakySignalItem[] = [];
+  const seen = new Set<string>();
+  const push = (item: FlakySignalItem) => {
+    const key = `${item.component}|${item.command ?? ""}|${item.detail}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push(item);
+  };
+  const byId = new Map(audit.evidence.map((e) => [e.id, e]));
+  for (const e of audit.evidence) {
+    const comp = e.component && e.component !== "*" ? e.component : "repo";
+    if (/\bflaky\b/i.test(e.summary)) {
+      push({ component: comp, command: e.command ?? null, detail: e.summary, evidence: [e.id] });
+      continue;
+    }
+    if (e.kind === "test" && e.supersededBy && e.result !== "pass" && e.result !== "not_run" && !blockedBy(e)) {
+      const next = byId.get(e.supersededBy);
+      if (next && next.result === "pass" && Boolean(next.network) === Boolean(e.network)) {
+        push({
+          component: comp,
+          command: e.command ?? next.command ?? null,
+          detail: `${e.command ?? "test"} failed first (${e.id}) and passed on rerun (${next.id}) under the same network setting`,
+          evidence: [e.id, next.id],
+        });
+      }
+    }
+  }
+  for (const comp of audit.heldOut?.components ?? []) {
+    const flakyTasks = comp.tasks.filter((t) => t.result === "flaky");
+    for (const t of flakyTasks) {
+      push({
+        component: comp.component,
+        command: null,
+        detail: `held-out task ${t.commit.slice(0, 7)} (${t.subject}): ${t.reason}`,
+        evidence: [],
+      });
+    }
+  }
+  if (items.length === 0) return null;
+  const comps = [...new Set(items.map((x) => x.component))];
+  return {
+    detected: true,
+    summary: `${items.length} flaky test ${items.length === 1 ? "rerun" : "reruns"} observed in ${list(comps)}`,
+    items,
+  };
+}
+
+function signalsWithFlaky(base: Signal[], rawAudit: Audit, flaky: FlakyReport | null): Signal[] {
+  const out = base.filter((s) => s.id !== "flaky_tests");
+  if (flaky?.detected) {
+    const detail = `${flaky.summary}: ${flaky.items.slice(0, 3).map((x) => `${x.component}: ${x.detail}`).join("; ")}${flaky.items.length > 3 ? `; and ${flaky.items.length - 3} more` : ""}`;
+    out.push({ id: "flaky_tests", label: "Flaky test reruns", found: true, detail });
+  } else if (base.length > 0 && rawAudit.evidence.some((e) => e.kind === "test" && e.result !== "not_run")) {
+    out.push({ id: "flaky_tests", label: "Flaky test reruns", found: false, detail: "no flaky test reruns observed during this audit" });
+  }
+  return out;
 }

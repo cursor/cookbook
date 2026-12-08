@@ -22,7 +22,98 @@
       }
     },
     "tier": { "enum": ["read-only", "local-exec", "external-systems"] },
-    "heldOut": { "type": "object", "description": "Written by readiness replay --held-out; absent without the flag. It decides no level.", "required": ["scored", "window", "components"], "properties": { "scored": { "const": false }, "components": { "type": "array", "items": { "type": "object", "required": ["component", "state", "reason", "candidates", "tasks", "withTests", "heldBack", "durationMs"], "properties": { "state": { "enum": ["measured", "not_measured", "blocked"] }, "withTests": { "type": "object", "required": ["planted", "caught", "survived", "notRun"] }, "heldBack": { "type": "object", "required": ["planted", "caught", "survived", "notRun"] }, "tasks": { "type": "array", "items": { "type": "object", "required": ["commit", "date", "subject", "sourceFiles", "testFiles", "result", "why", "reason", "withTests", "heldBack"], "properties": { "result": { "enum": ["eligible", "not_eligible", "flaky", "skipped"] }, "withTests": { "anyOf": [{ "type": "null" }, { "type": "object", "required": ["planted", "caught", "survived", "notRun"] }] }, "heldBack": { "anyOf": [{ "type": "null" }, { "type": "object", "required": ["planted", "caught", "survived", "notRun"] }] } } } } } } } } },
+    "heldOut": { "type": "object", "description": "Written by readiness replay --held-out; absent without the flag. Unscored under 2026-12-beta (scored: false); scored Q6 under 2027-01 (scored: true).", "required": ["scored", "window", "components"], "properties": { "scored": { "type": "boolean" }, "thresholds": { "type": "object" }, "components": { "type": "array", "items": { "type": "object", "required": ["component", "state", "reason", "candidates", "tasks", "withTests", "heldBack", "durationMs"], "properties": { "state": { "enum": ["measured", "not_measured", "blocked"] }, "withTests": { "type": "object", "required": ["planted", "caught", "survived", "notRun"] }, "heldBack": { "type": "object", "required": ["planted", "caught", "survived", "notRun"] }, "q6": { "type": "object", "required": ["verdict", "evaluatedTasks", "minTasksRequired", "reasons"], "properties": { "verdict": { "enum": ["met", "not_met", "not_measured", "blocked"] } } }, "tasks": { "type": "array", "items": { "type": "object", "required": ["commit", "date", "subject", "sourceFiles", "testFiles", "result", "why", "reason", "withTests", "heldBack"], "properties": { "result": { "enum": ["eligible", "not_eligible", "flaky", "skipped"] }, "withTests": { "anyOf": [{ "type": "null" }, { "type": "object", "required": ["planted", "caught", "survived", "notRun"] }] }, "heldBack": { "anyOf": [{ "type": "null" }, { "type": "object", "required": ["planted", "caught", "survived", "notRun"] }] } } } } } } } } },
+    "archetypes": {
+      "type": "object",
+      "description": "Per-component archetype classification and library exemption metadata (rubric 2027-01, D3=A).",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["component", "path", "archetype", "exempt", "requiresServiceGates"],
+        "properties": {
+          "archetype": { "enum": ["library", "cli", "service", "app", "undetermined"] },
+          "source": { "enum": ["policy", "structural"] },
+          "exempt": { "enum": ["library_component", null] },
+          "requiresServiceGates": { "type": ["boolean", "null"] }
+        }
+      }
+    },
+    "serviceChecks": {
+      "type": "object",
+      "description": "Per-component service emulation, offline stubs, boot smoke, migrations/contracts, Path A external fidelity, and API breaking-diff results (rubric 2027-01).",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["checkId", "component", "outcome", "summary"],
+          "properties": {
+            "checkId": { "enum": ["service.emulated_deps", "service.offline_stubs", "service.boot_smoke", "service.migrations_and_contracts", "api.external_fidelity", "api.breaking_diff"] },
+            "outcome": { "enum": ["pass", "not_met", "blocked", "exempt", "undetermined"] },
+            "exempt": { "enum": ["library_component"] }
+          }
+        }
+      }
+    },
+    "blastRadius": {
+      "type": "object",
+      "description": "Programmatic blast-radius report (branch protection, CODEOWNERS, minimal CI permissions/OIDC; rubric 2027-01).",
+      "required": ["checkId", "outcome", "summary"],
+      "properties": {
+        "checkId": { "const": "safety.blast_radius" },
+        "outcome": { "enum": ["pass", "not_met", "unknown"] },
+        "summary": { "type": "string" }
+      }
+    },
+    "ciAtHead": {
+      "type": "object",
+      "description": "Local-to-CI parity ground verified at audited HEAD (rubric 2027-01).",
+      "required": ["kind", "commit", "repoSlug", "ciStatus", "localPassed", "parity", "verified", "detail"],
+      "properties": {
+        "kind": { "const": "ci_at_head" },
+        "ciStatus": { "enum": ["pass", "failed", "pending", "missing", "unavailable"] },
+        "parity": { "enum": ["aligned", "local_pass_ci_fail", "local_fail_ci_pass", "ci_pending", "ci_missing", "unavailable"] },
+        "verified": { "type": "boolean" }
+      }
+    },
+    "sealedTeamTargets": {
+      "type": ["object", "null"],
+      "description": "Optional sealed team targets evaluated only at Level 4 under rubric 2027-01 (never decides Level 3).",
+      "required": ["level", "targets", "setBy", "setAt", "sealDigest"],
+      "properties": {
+        "level": { "const": 4 },
+        "setBy": { "type": "string" },
+        "setAt": { "type": "string" },
+        "sealDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "level4Outcomes": {
+      "type": "object",
+      "description": "Precomputed Level 4 Newcombe-Wilson parity, review-capacity, and 14-day revert evaluations by component (rubric 2027-01).",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["verdict", "teamTargetsApplyToLevel", "reasons"],
+        "properties": {
+          "verdict": { "enum": ["met", "not_met", "not_measured"] },
+          "teamTargetsApplyToLevel": { "const": 4 }
+        }
+      }
+    },
+    "ledger": {
+      "type": "object",
+      "description": "Anchored agent-readiness/history ledger state for Level 4 contiguous 28-day ci-attested windows and weekly rechecks (rubric 2027-01).",
+      "required": ["branch"],
+      "properties": {
+        "branch": { "type": "string" },
+        "byComponent": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["anchored", "componentId", "requiredWindows", "windowDays", "ciAttestedLineage", "contiguous", "weeklyRechecksValid", "reasons"],
+            "properties": { "anchored": { "type": "boolean" } }
+          }
+        },
+        "weeklyRecheck": { "type": ["object", "null"] }
+      }
+    },
     "skill": {
       "type": "object",
       "required": ["version", "scriptsDigest", "rubricDigest", "release"],
@@ -43,7 +134,19 @@
     },
     "commandConfig": { "type": "object", "required": ["digest", "entries", "rejected", "ignored"], "properties": { "digest": { "type": ["string", "null"] }, "entries": { "type": "array", "items": { "type": "object", "required": ["component", "kind", "cmd", "cwd", "reason", "by"] } }, "rejected": { "type": "array" }, "ignored": { "type": ["string", "null"] } } },
     "masked": { "type": "array", "items": { "type": "object", "required": ["type", "where"], "properties": { "type": { "type": "string" }, "where": { "type": "string" } } } },
-    "profile": { "type": ["object", "null"] },
+    "profile": {
+      "type": ["object", "null"],
+      "properties": {
+        "scope": {
+          "type": "object",
+          "properties": {
+            "scopePath": { "type": "string", "minLength": 1 },
+            "scopePaths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+            "topic": { "type": "string", "minLength": 1, "maxLength": 160 }
+          }
+        }
+      }
+    },
     "contract": {
       "type": "array",
       "items": {
@@ -61,8 +164,10 @@
           "id": { "type": "string", "pattern": "^ev-\\d{3,}$" },
           "strength": { "enum": ["asserted", "static", "executed", "clean_replay", "outcome_validated"] },
           "where": { "enum": ["static", "host", "fresh_copy", "disposable_vm", "container"] },
-          "result": { "enum": ["pass", "fail", "not_run"] },
+          "result": { "enum": ["pass", "fail", "not_run", "blocked"] },
           "attribution": { "type": "object", "required": ["verdict", "basis", "detail"], "properties": { "verdict": { "enum": ["repo", "environment", "undetermined"] }, "basis": { "enum": ["experiment", "canary", "known_cause", "static", "faithful_run"] }, "changed": { "enum": ["network", "image", "tool"] } } },
+          "canary": { "type": "object", "required": ["kind", "file"], "properties": { "kind": { "enum": ["typecheck", "lint"] }, "file": { "type": ["string", "null"] }, "files": { "type": "array", "items": { "type": "string" } }, "line": { "type": "string" }, "exempt": { "type": "boolean" } } },
+          "exempt": { "type": "string" },
           "network": { "enum": ["on"] }
         }
       }
@@ -78,12 +183,20 @@
     "waivers": {
       "type": "object",
       "required": ["file", "digest", "entries", "rejected", "ignored"],
-      "properties": { "entries": { "type": "array", "maxItems": 50 }, "rejected": { "type": "array" } }
+      "properties": { "entries": { "type": "array", "maxItems": 200 }, "rejected": { "type": "array" } }
     },
     "sealed": {
       "type": "object",
       "required": ["at", "digest", "reportJsonDigest", "reportMdDigest"],
-      "properties": { "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
+      "properties": {
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "keyed": { "type": "boolean" },
+        "attestation": { "enum": ["local", "ci-attested"] },
+        "method": { "enum": ["unkeyed", "hmac", "oidc"] },
+        "oidcIssuer": { "type": "string", "minLength": 1 },
+        "oidcSubject": { "type": "string", "minLength": 1 },
+        "oidcTokenDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
     }
   }
 }

@@ -5,12 +5,14 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { ContainerSession, HOME_DIR, SETUP_HOME, detectRuntime, homeCommand, hostUser, imageUserArgs } from "../skill/agent-readiness/scripts/lib/container.ts";
 import { containerImage, discoverContract, requiredPython } from "../skill/agent-readiness/scripts/lib/contract.ts";
-import { diagnose } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
+import { diagnose, permissionLimit } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
 import { lockedEngineGap, olderThanRange } from "../skill/agent-readiness/scripts/lib/languages/node.ts";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
-import { environmentLimit } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import { NESTED_RUNTIME_UNAVAILABLE, environmentLimit } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
+import { SUPPORTED_SERVICES, composeServices, renderEnvFiles, serviceKey } from "../skill/agent-readiness/scripts/lib/skill.ts";
 import type { ContractCommand } from "../skill/agent-readiness/scripts/lib/types.ts";
+import { makeAudit } from "./helpers.ts";
 import { materialize, readiness } from "../support/tools/fixture.ts";
 
 const rubric = loadRubric("2026-11-alpha");
@@ -151,10 +153,75 @@ describe("host mode on a Node or corepack older than the repo's dependencies is 
     assert.deepEqual(d, { cause: "missing_tool", detail: "a corepack that can run pnpm 12.23.0 is not installed" });
     assert.equal(environmentLimit(vm, cmd("install"), d, []), "a corepack that can run pnpm 12.23.0 is not installed on this machine");
   });
+
+  test("Testcontainers missing-Docker test failure attributes as blocked (nested_runtime_unavailable)", () => {
+    const out = "java.lang.IllegalStateException: Could not find a valid Docker environment. Please see logs and check configuration";
+    const d = diagnose(out, false, "test");
+    const blocked = environmentLimit(audit, cmd("test"), d, [], "x64", { output: out });
+    assert.ok(blocked?.startsWith(NESTED_RUNTIME_UNAVAILABLE), blocked);
+  });
+
+  test("draft-env expands supported services beyond Postgres/Redis to MySQL, MongoDB, Kafka, MinIO, Mailpit, WireMock, and Prism", () => {
+    for (const key of ["postgres", "redis", "mysql", "mongodb", "kafka", "minio", "mailpit", "wiremock", "prism"]) {
+      assert.ok(SUPPORTED_SERVICES.includes(key), key);
+    }
+    assert.equal(serviceKey("redpandadata/redpanda"), "kafka");
+    assert.equal(serviceKey("axllent/mailpit"), "mailpit");
+    assert.equal(serviceKey("mailhog/mailhog"), null);
+    assert.equal(serviceKey("wiremock/wiremock"), "wiremock");
+    assert.equal(serviceKey("stoplight/prism"), "prism");
+
+    const dir = tree({
+      ".agent-readiness/compose.test.yml": [
+        "services:",
+        "  mysql:",
+        "    image: mysql:8.4",
+        "  mongo:",
+        "    image: mongo:7",
+        "  broker:",
+        "    image: redpandadata/redpanda:v24.2.10",
+        "  s3:",
+        "    image: minio/minio:latest",
+        "  mail:",
+        "    image: axllent/mailpit:v1.21",
+        "  stubs:",
+        "    image: wiremock/wiremock:3.9.2",
+        "  mock:",
+        "    image: stoplight/prism:5.11.0",
+      ].join("\n"),
+    });
+    const found = composeServices(dir);
+    assert.equal(found?.file, ".agent-readiness/compose.test.yml");
+    assert.deepEqual(found?.services, ["mysql", "mongodb", "kafka", "minio", "mailpit", "wiremock", "prism"]);
+
+    const rendered = renderEnvFiles(makeAudit({ components: [{ id: "api", share: 1 }] }), ["mysql", "mongodb", "kafka", "minio", "mailpit", "wiremock", "prism"], { dockerfile: true });
+    assert.match(rendered.files["scripts/agent-start.sh"], /mysqladmin/);
+    assert.match(rendered.files["scripts/agent-start.sh"], /mongod/);
+    assert.match(rendered.files["scripts/agent-start.sh"], /redpanda/);
+    assert.match(rendered.files["scripts/agent-start.sh"], /minio/);
+    assert.match(rendered.files["scripts/agent-start.sh"], /mailpit/);
+    assert.match(rendered.files["scripts/agent-start.sh"], /wiremock/);
+    assert.match(rendered.files["scripts/agent-start.sh"], /prism/);
+  });
 });
 
 const runtime = detectRuntime("auto");
 const user = hostUser();
+
+describe("permissionLimit under C.UTF-8 curly quotes", () => {
+  test("recognizes GNU coreutils curly quotes and backticks around home and cache paths", () => {
+    const samples = [
+      ["mkdir: cannot create directory \u2018/tmp/home/.npm/_cacache/x\u2019: Permission denied\n", "/tmp/home/.npm/_cacache/x"],
+      ["mkdir: cannot create directory \u201c/home/readiness/.cache/pip\u201d: Permission denied\n", "/home/readiness/.cache/pip"],
+      ["mkdir: cannot create directory `/tmp/home/.local/share': Permission denied\n", "/tmp/home/.local/share"],
+    ] as const;
+    for (const [msg, expectedPath] of samples) {
+      const detail = permissionLimit(msg);
+      assert.ok(detail && detail.includes(expectedPath), `${msg} -> ${detail}`);
+      assert.equal(diagnose(msg, false, "build").cause, "permission");
+    }
+  });
+});
 
 describe("in a container, setup as root leaves the shared home writable", { skip: !runtime ? "no container runtime" : !user ? "running as root, so commands run as the image's user" : false }, () => {
   test("caches a root setup step writes don't block the ordinary user", { timeout: 120000 }, async () => {

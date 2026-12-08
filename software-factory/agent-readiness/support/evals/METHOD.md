@@ -11,6 +11,10 @@ Each round names one failure mode, changes one lever and remeasures the same cas
 - **Lift.** A round that changes narration or SKILL.md also reports the lift over `--arm scripted`. When the lift is zero, the narration change added nothing measurable.
 - **Judge prompts.** When the judge prompts change, older judge scores aren't comparable with later ones. The [evals README](README.md#measurement) has the details.
 
+## Release gate vs hill-climb rounds
+
+Hill-climb rounds (`--hill-climb --repeats 5`) keep 5 repeats on every selected case so before/after Wilson and bootstrap intervals can isolate a single lever. Live release verification (`npm run evals -- --release-check`) uses the deterministic stratified schedule by default (1x full sweep of all non-deterministic cases + 5x repeats on the 25-case stratified panel, 1x deterministic scripted/negative runs, concurrency 4, 12-minute per-run timeout with 0 retries on timeout and a 5% infra-loss cap) to finish in under 3 hours on Mac. Pass `--release-check --full` (or explicit `--repeats 5`) for an exhaustive multi-day 5-repeat release run.
+
 ## Baseline
 
 `baseline.json` is a full-set recording used by CI `compare()`: agent and scripted arms, 5 repeats, Docker, isolated agents. Re-record it when the driver model, judge model, driver, rubric version or judge prompts change. Record before/after numbers for a kept change in the PR description; do not append a private development log here.

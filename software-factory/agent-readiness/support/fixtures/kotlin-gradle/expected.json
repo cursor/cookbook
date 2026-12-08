@@ -16,7 +16,7 @@
         }
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:loyalty",
       "noBlocker": true,

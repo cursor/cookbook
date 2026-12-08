@@ -227,6 +227,11 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
     checkOnly: checkOnlyCommand,
     makeTestTarget,
   };
+  const CHECK_KINDS = new Set<CommandKind>(["build", "lint", "typecheck", "test"]);
+  const keepDiscovered = (cmd: ContractCommand, scripts: Record<string, string>): boolean => {
+    if (!CHECK_KINDS.has(cmd.kind)) return true;
+    return !isTrivialCommand(cmd.declared ?? cmd.command, scripts) && !isTrivialCommand(cmd.command, scripts);
+  };
   for (const c of own) {
     for (const d of hooked(c)!.commands(tree, c, ctx)) {
       const cwd = d.cwd && d.cwd !== "." ? (c.path === "." ? d.cwd : `${c.path}/${d.cwd}`) : c.path;
@@ -234,29 +239,32 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
       let id = baseId;
       let n = 2;
       while (cmds.some((k) => k.id === id)) id = `${baseId}-${n++}`;
-      cmds.push(
-        checkOnlyCommand(
-          {
-            id,
-            kind: d.kind,
-            component: c.id,
-            cwd,
-            command: d.command,
-            source: d.source,
-            reason: d.reason,
-            timeoutSec: commandTimeout(rubric, c),
-            tier: d.tier ?? "convention",
-            confidence: d.confidence ?? "derived",
-            ...(d.env && Object.keys(d.env).length ? { env: d.env } : {}),
-            ...(d.ciAlternative ? { ciAlternative: d.ciAlternative } : {}),
-          },
-          {},
-          null,
-        ),
+      const candidate = checkOnlyCommand(
+        {
+          id,
+          kind: d.kind,
+          component: c.id,
+          cwd,
+          command: d.command,
+          source: d.source,
+          reason: d.reason,
+          timeoutSec: commandTimeout(rubric, c),
+          tier: d.tier ?? "convention",
+          confidence: d.confidence ?? "derived",
+          ...(d.env && Object.keys(d.env).length ? { env: d.env } : {}),
+          ...(d.ciAlternative ? { ciAlternative: d.ciAlternative } : {}),
+        },
+        {},
+        null,
       );
+      if (keepDiscovered(candidate, c.scripts)) cmds.push(candidate);
     }
   }
-  for (const c of assessed) cmds.push(...(sharedOf(c)?.commands(tree, c, ctx) ?? []));
+  for (const c of assessed) {
+    for (const candidate of sharedOf(c)?.commands(tree, c, ctx) ?? []) {
+      if (keepDiscovered(candidate, c.scripts)) cmds.push(candidate);
+    }
+  }
   // From 2026-12-beta a component's commands run with the literal variables CI sets for the step
   // that runs its tests, such as a placeholder database URL its build and tests read.
   if (rubric.attribution) {
@@ -295,9 +303,10 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
     }
   }
   // A component below the root with no test command may be tested by the root's run, scoped to it.
+  const rootScripts = profile.components.find((x) => x.path === ".")?.scripts ?? {};
   for (const c of assessed.filter((x) => x.path !== "." && !cmds.some((k) => k.component === x.id && k.kind === "test"))) {
     const scoped = sharedOf(c)?.scopedTest?.(tree, c, ctx);
-    if (scoped) cmds.push(scoped);
+    if (scoped && keepDiscovered(scoped, rootScripts)) cmds.push(scoped);
   }
   return cmds;
 }
@@ -361,8 +370,80 @@ export function makeRuleFor(targets: string[], name: string): string | undefined
 }
 
 // Commands that pass whatever the repo does, so they can never stand in for a check.
-const TRIVIAL = /^\s*(true|:|\/bin\/true|exit(\s+0)?|echo\b.*|printf\b.*|sleep\s+\d+|test\s+\S+|\[[^\]]*\])\s*$/;
+export const TRIVIAL = /^\s*(true|:|\/bin\/true|exit(\s+0)?|echo\b.*|printf\b.*|sleep\s+\d+|test\s+\S+|\[[^\]]*\])\s*$/;
+const HIDES_FAILURE = /^(?:true|:|\/bin\/true|exit(?:\s+0)?)$/;
 const CHAINED = /\|\||&&|;|\||`|\$\(|\n/;
+
+// Splits a shell command at top-level (unquoted) operators while preserving operator tokens.
+function splitShellOps(command: string): { parts: string[]; ops: string[] } {
+  const parts: string[] = [];
+  const ops: string[] = [];
+  let quote: "'" | '"' | null = null;
+  let buf = "";
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < command.length) {
+        buf += ch + command[++i];
+      } else {
+        if (ch === quote) quote = null;
+        buf += ch;
+      }
+      continue;
+    }
+    if (ch === "\\" && i + 1 < command.length) {
+      buf += ch + command[++i];
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      buf += ch;
+      continue;
+    }
+    const two = command.slice(i, i + 2);
+    if (two === "&&" || two === "||") {
+      parts.push(buf.trim());
+      ops.push(two);
+      buf = "";
+      i++;
+      continue;
+    }
+    if (ch === ";" || ch === "|") {
+      parts.push(buf.trim());
+      ops.push(ch);
+      buf = "";
+      continue;
+    }
+    buf += ch;
+  }
+  parts.push(buf.trim());
+  return { parts, ops };
+}
+
+function stripOuterParens(s: string): string {
+  let out = s.trim();
+  while (out.startsWith("(") && out.endsWith(")")) out = out.slice(1, -1).trim();
+  return out;
+}
+
+// Returns a reason when `raw` (or the manifest script it invokes) is a trivial no-op or hides its
+// own failure, or null when it is a real check command.
+export function isTrivialCommand(raw: string, scripts: Record<string, string> = {}): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return "passes whatever the repo does";
+  const body = scriptOf(trimmed) !== null ? expandScripts(trimmed, scripts, 0).trim() : trimmed;
+  const unwrapped = stripOuterParens(body);
+  const { parts, ops } = splitShellOps(unwrapped);
+  if (ops.length === 0) return TRIVIAL.test(unwrapped) ? "passes whatever the repo does" : null;
+  const lastOp = ops[ops.length - 1];
+  const lastPart = stripOuterParens(parts[parts.length - 1] ?? "");
+  if (lastOp === "||" && HIDES_FAILURE.test(lastPart)) return "hides its own failure";
+  if (ops.every((op) => op === "&&" || op === ";")) {
+    const nonEmpty = parts.map(stripOuterParens).filter(Boolean);
+    if (nonEmpty.length > 0 && nonEmpty.every((p) => TRIVIAL.test(p))) return "passes whatever the repo does";
+  }
+  return null;
+}
 
 // The commands the cited line writes: in a code span, after a CI `run:`, or the whole line, each
 // split at && and ; with a leading `cd <dir>` dropped.
@@ -378,10 +459,10 @@ function commandsOn(line: string): string[] {
 
 // Every command, from the CLI or a committed config.json: one that passes whatever the repo does
 // can never stand in for a check.
-function refuseTrivial(raw: string): void {
+function refuseTrivial(raw: string, scripts: Record<string, string> = {}): void {
   const command = raw.trim();
-  if (TRIVIAL.test(command)) fail(`\`${command}\` passes whatever the repo does, so it can't be a check.`);
-  if (/\|\|\s*(true|:|exit(\s+0)?)\s*$/.test(command)) fail(`\`${command}\` hides its own failure, so it can't be a check.`);
+  const reason = isTrivialCommand(command, scripts);
+  if (reason) fail(`\`${command}\` ${reason}, so it can't be a check.`);
 }
 
 // A bare script call, with nothing after the script name that could change what it checks.
@@ -444,13 +525,13 @@ export function addContractCommand(cmds: ContractCommand[], rawInput: { kind: Co
   const script = scriptOf(input.command);
   const same = cmds.find((c) => c.component === input.component && dir(c.cwd) === dir(input.cwd) && (c.command.trim() === input.command.trim() || (script !== null && scriptOf(c.command) === script)));
   if (same) fail(`${same.id} already runs ${script ? `the ${script} script` : "this command"} for ${input.component === "*" ? "the repo" : input.component} (\`${same.command}\`), so it would run twice. Leave it out of the contract.`);
-  refuseTrivial(input.command);
+  const comp = profile?.components.find((c) => c.id === input.component) ?? profile?.components.find((c) => dir(c.path) === dir(input.cwd));
+  refuseTrivial(input.command, comp?.scripts ?? {});
   if (read && profile) checkSource(read, profile, input);
   const base = `cmd-${input.component === "*" ? "repo" : input.component}-${input.kind}`;
   let id = base;
   let i = 2;
   while (cmds.some((c) => c.id === id)) id = `${base}-${i++}`;
-  const comp = profile?.components.find((c) => c.id === input.component) ?? profile?.components.find((c) => dir(c.path) === dir(input.cwd));
   const cmd = checkOnlyCommand({ id, timeoutSec: input.timeoutSec ?? 600, ...input, tier: "override", confidence: input.source === "agent" ? "guessed" : "declared" }, comp?.scripts ?? {}, comp?.packageManager ?? profile?.packageManager ?? null);
   cmds.push(cmd);
   return cmd;

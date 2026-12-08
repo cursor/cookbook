@@ -15,6 +15,287 @@ import { applyWaivers } from "./waivers.ts";
 
 export const INSTRUCTION_TIMEOUT_SEC = 300;
 
+const CLI_RUNNERS = new Set(["python", "python3", "node", "tsx", "ts-node"]);
+const CLI_VALUE_OPTS = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file", "-W", "-X"]);
+const MUTATING_SUBCOMMAND = /^(add|create|new|set|put|post|update|upsert|edit|patch|rotate|delete|del|remove|rm|destroy|revoke|unset|clear|reset|migrate|seed|import|push|publish|deploy|sync|apply|write|grant|invite|enable|disable|register|unregister|init|setup|install|uninstall)$/i;
+
+export interface MutatingCli {
+  runner: string[];
+  script: string;
+  subcommand: string;
+  flags: string[];
+}
+
+export function splitShellWords(cmd: string): string[] | null {
+  if (/[;&|`<>]|\$\(/.test(cmd)) return null;
+  const out: string[] = [];
+  let cur = "";
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (cur) {
+        out.push(cur);
+        cur = "";
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (quote) return null;
+  if (cur) out.push(cur);
+  return out;
+}
+
+export function parseMutatingCli(cmd: string, copyDir: string, cwd: string): MutatingCli | null {
+  const words = splitShellWords(cmd.trim());
+  if (!words || words.length < 2) return null;
+  while (words.length > 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
+  if (words[0] === "env") words.shift();
+  if (words.length < 2) return null;
+
+  let runner: string[];
+  let script: string;
+  let rest: string[];
+  if (CLI_RUNNERS.has(words[0])) {
+    let idx = -1;
+    for (let i = 1; i < words.length; i++) {
+      const w = words[i];
+      if (/^(-e|--eval|-p|--print|-c|-m)$/.test(w)) return null;
+      if (CLI_VALUE_OPTS.has(w)) {
+        i++;
+        continue;
+      }
+      if (w.startsWith("-")) continue;
+      idx = i;
+      break;
+    }
+    if (idx < 0 || idx + 1 >= words.length) return null;
+    runner = words.slice(0, idx);
+    script = words[idx];
+    rest = words.slice(idx + 1);
+  } else if (words[0].startsWith("./") || words[0].includes("/")) {
+    runner = [];
+    script = words[0];
+    rest = words.slice(1);
+  } else {
+    return null;
+  }
+
+  const rel = normalize(script);
+  if (!existsExact(copyDir, join(cwd, rel)) && !existsExact(copyDir, rel)) return null;
+  const subcommand = rest[0];
+  if (!subcommand || !/^[a-z][a-z0-9_-]*$/i.test(subcommand) || !MUTATING_SUBCOMMAND.test(subcommand)) return null;
+
+  const flags: string[] = [];
+  for (let i = 1; i < rest.length; i++) {
+    const tok = rest[i];
+    if (tok === "--") break;
+    if (tok.startsWith("--") && tok.length > 2) {
+      const name = tok.includes("=") ? tok.slice(0, tok.indexOf("=")) : tok;
+      if (!flags.includes(name)) flags.push(name);
+    } else if (/^-[A-Za-z]$/.test(tok)) {
+      if (!flags.includes(tok)) flags.push(tok);
+    }
+  }
+  return { runner, script, subcommand, flags };
+}
+
+export function tokenInHelp(help: string, token: string): boolean {
+  const esc = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\w-])${esc}(?![\\w-])`).test(help);
+}
+
+interface HelpProbeCacheEntry {
+  exitCode: number | null;
+  timedOut: boolean;
+  durationMs: number;
+  redacted: string;
+  evidenceId?: string;
+}
+
+async function runHelpProbe(ex: Executor, budget: Budget, cwd: string, probeCmd: string, limit: number, registryValues: string[], helpCache: Map<string, HelpProbeCacheEntry>): Promise<HelpProbeCacheEntry> {
+  const cacheKey = `${ex.image ?? ex.where}\u0000${cwd}\u0000${probeCmd}`;
+  const cached = helpCache.get(cacheKey);
+  if (cached) return cached;
+  const out = await ex.exec(probeCmd, cwd, limit);
+  charge(budget, "*", out.durationMs);
+  const entry: HelpProbeCacheEntry = { exitCode: out.exitCode, timedOut: out.timedOut, durationMs: out.durationMs, redacted: redact(out.output, registryValues) };
+  helpCache.set(cacheKey, entry);
+  return entry;
+}
+
+async function verifyMutatingCli(audit: Audit, ex: Executor, budget: Budget, item: InstructionItem, cli: MutatingCli, cwd: string, leftSec: number, registryValues: string[], helpCache: Map<string, HelpProbeCacheEntry>): Promise<void> {
+  const limit = Math.min(INSTRUCTION_TIMEOUT_SEC, leftSec);
+  const probeCmd = [...cli.runner, cli.script, cli.subcommand, "--help"].join(" ");
+  const out = await runHelpProbe(ex, budget, cwd, probeCmd, limit, registryValues, helpCache);
+  item.cwd = cwd;
+  item.rule = "cli-help-verified";
+
+  if (out.timedOut && overBudget(budget, "*")) {
+    item.result = "not_run";
+    item.reason = CUT_OFF;
+    item.rule = "replay-budget";
+    return;
+  }
+
+  if (out.exitCode === 0 && !out.timedOut) {
+    const missing = cli.flags.filter((f) => !tokenInHelp(out.redacted, f));
+    const ok = missing.length === 0;
+    if (ok && out.evidenceId) {
+      item.result = "pass";
+      item.reason = cli.flags.length
+        ? `verified safely via \`${probeCmd}\` (subcommand and flags ${cli.flags.join(", ")} exist)`
+        : `verified safely via \`${probeCmd}\` (subcommand exists)`;
+      item.evidenceId = out.evidenceId;
+      return;
+    }
+    const ev = addEvidence(audit, {
+      checkId: "context.instructions_verified",
+      condition: "instructions",
+      strength: ex.strength,
+      where: ex.where,
+      result: ok ? "pass" : "fail",
+      command: ok ? probeCmd : item.text,
+      cwd,
+      image: ex.image ?? undefined,
+      exitCode: out.exitCode,
+      timedOut: out.timedOut,
+      durationMs: out.durationMs,
+      outputTail: tail(out.redacted, 1500),
+      outputDigest: sha256(out.redacted),
+      summary: `${item.source}:${item.line} \`${item.text}\` ${ok ? `verified safely via \`${probeCmd}\`` : `fails flag check via \`${probeCmd}\`: missing ${missing.join(", ")}`}`,
+    });
+    if (ok) out.evidenceId = ev.id;
+    item.result = ok ? "pass" : "fail";
+    item.reason = ok
+      ? cli.flags.length
+        ? `verified safely via \`${probeCmd}\` (subcommand and flags ${cli.flags.join(", ")} exist)`
+        : `verified safely via \`${probeCmd}\` (subcommand exists)`
+      : `documented flag ${missing.join(", ")} not found in \`${probeCmd}\` output`;
+    item.evidenceId = ev.id;
+    return;
+  }
+
+  if (!out.timedOut && /(?:invalid choice|unknown (?:sub)?command|unrecognized arguments|no such command|not a .* command)/i.test(out.redacted)) {
+    const ev = addEvidence(audit, {
+      checkId: "context.instructions_verified",
+      condition: "instructions",
+      strength: ex.strength,
+      where: ex.where,
+      result: "fail",
+      command: item.text,
+      cwd,
+      image: ex.image ?? undefined,
+      exitCode: out.exitCode,
+      timedOut: out.timedOut,
+      durationMs: out.durationMs,
+      outputTail: tail(out.redacted, 1500),
+      outputDigest: sha256(out.redacted),
+      summary: `${item.source}:${item.line} \`${item.text}\` fails subcommand check via \`${probeCmd}\``,
+    });
+    item.result = "fail";
+    item.reason = `subcommand "${cli.subcommand}" rejected by \`${probeCmd}\``;
+    item.evidenceId = ev.id;
+    return;
+  }
+
+  const topCmd = [...cli.runner, cli.script, "--help"].join(" ");
+  const topOut = await runHelpProbe(ex, budget, cwd, topCmd, limit, registryValues, helpCache);
+  if (topOut.timedOut && overBudget(budget, "*")) {
+    item.result = "not_run";
+    item.reason = CUT_OFF;
+    item.rule = "replay-budget";
+    return;
+  }
+  if (topOut.exitCode === 0 && !topOut.timedOut) {
+    const hasSub = tokenInHelp(topOut.redacted, cli.subcommand);
+    if (hasSub && topOut.evidenceId) {
+      item.result = "pass";
+      item.reason = `verified safely via \`${topCmd}\` (subcommand "${cli.subcommand}" exists)`;
+      item.evidenceId = topOut.evidenceId;
+      return;
+    }
+    const ev = addEvidence(audit, {
+      checkId: "context.instructions_verified",
+      condition: "instructions",
+      strength: ex.strength,
+      where: ex.where,
+      result: hasSub ? "pass" : "fail",
+      command: hasSub ? topCmd : item.text,
+      cwd,
+      image: ex.image ?? undefined,
+      exitCode: topOut.exitCode,
+      timedOut: topOut.timedOut,
+      durationMs: topOut.durationMs,
+      outputTail: tail(topOut.redacted, 1500),
+      outputDigest: sha256(topOut.redacted),
+      summary: `${item.source}:${item.line} \`${item.text}\` ${hasSub ? `verified safely via \`${topCmd}\`` : `fails: subcommand "${cli.subcommand}" not found in \`${topCmd}\``}`,
+    });
+    if (hasSub) topOut.evidenceId = ev.id;
+    item.result = hasSub ? "pass" : "fail";
+    item.reason = hasSub
+      ? `verified safely via \`${topCmd}\` (subcommand "${cli.subcommand}" exists)`
+      : `subcommand "${cli.subcommand}" not found in \`${topCmd}\` output`;
+    item.evidenceId = ev.id;
+    return;
+  }
+
+  const why = diagnose(topOut.redacted, topOut.timedOut, "instruction", topOut.exitCode);
+  if (why.cause === "missing_tool" && (ex.where !== "container" || ex.imageSource !== "repo")) {
+    const where = why.detail.endsWith(BUNDLE_GAP) ? "here" : ex.where === "container" ? `in the audit's image (${ex.image})` : "on this machine";
+    item.result = "not_run";
+    item.reason = `not replayed: ${why.detail} ${where}, an environment limit rather than a repo defect`;
+    item.blocked = `${why.detail} ${where}`;
+    item.rule = "replay-environment";
+    return;
+  }
+  item.category = "skipped";
+  item.result = "not_run";
+  item.reason = `not replayed: mutating CLI command does not support --help verification`;
+}
+
+// Flags, redirects, or commands that write files or mutate state when replayed outside a container.
+const HOST_WRITE_FLAG = /(?:^|\s)(?:--update(?:-[\w-]+)?|--write|--fix(?:-[\w-]+)?|--in-place|--overwrite|--save|--apply|--autofix|--format(?!=check))(?:=|\s|$)/i;
+const HOST_WRITE_REDIRECT = /(?:^|[^0-9&])>>?\s*(?!\/dev\/null\b|&\d\b)\S/;
+const HOST_WRITE_SUBCMD = /^(?:go\s+generate|prisma\s+(?:generate|migrate|db\s+push)|drizzle-kit\s+(?:generate|push|migrate)|dbt\s+(?:run|build|seed|deps|compile|docs\s+generate))\b/i;
+const HOST_WRITE_SCRIPT = /^(?:corepack\s+)?(?:npm|pnpm|yarn|bun)\s+(?:run(?:-script)?\s+)?([\w:.-]+)/;
+const WRITE_SCRIPT_NAME = /(?:^|[:_-])(?:update|write|fix|fmt|format|gen|generate|codegen|sync|seed|migrate|bootstrap|setup|scaffold)(?:$|[:_-])/i;
+const CHECK_ONLY_RUNNER = /^(?:tsc|eslint|biome|prettier|vitest|jest|mocha|ava|tap|pytest|ruff|mypy|pyright|oxlint|stylelint|svelte-check|vue-tsc|next|astro|knip|depcheck|attw|publint)$/;
+
+export function isHostWritingInstruction(cmd: string): boolean {
+  const trimmed = cmd.trim();
+  if (!trimmed) return false;
+  if (HOST_WRITE_REDIRECT.test(trimmed)) return true;
+  if (HOST_WRITE_FLAG.test(trimmed)) return true;
+  if (HOST_WRITE_SUBCMD.test(trimmed)) return true;
+  const words = splitShellWords(trimmed);
+  if (!words?.length) return false;
+  while (words.length > 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
+  const tool = words[0];
+  if (tool === "npx" || tool === "pnpx" || tool === "bunx" || tool === "uvx") {
+    let i = 1;
+    while (i < words.length && words[i].startsWith("-")) i += /^(-p|--package)$/.test(words[i]) ? 2 : 1;
+    const pkg = (words[i] ?? "").replace(/^@[^/]+\//, "").replace(/@.*$/, "");
+    if (pkg && !CHECK_ONLY_RUNNER.test(pkg)) return true;
+  }
+  const pm = trimmed.match(HOST_WRITE_SCRIPT);
+  if (pm) {
+    const script = pm[1];
+    if (WRITE_SCRIPT_NAME.test(script) && !/(?:^|[:_-])check(?:$|[:_-])/i.test(script)) return true;
+  }
+  return false;
+}
+
 // Flags of the test runners below that take the next word as their value.
 const VALUE_FLAGS = new Set(["-run", "-skip", "-timeout", "-tags", "-p", "-parallel", "-count", "-coverprofile", "-covermode", "-coverpkg", "-bench", "-benchtime", "-exec", "--package", "-p", "--features", "--target", "--manifest-path", "-k", "-m", "--project", "--configuration", "-c", "--filter", "--framework", "--format", "-f", "--require", "-r", "--tag", "-t", "--seed"]);
 
@@ -186,6 +467,7 @@ export interface GuideFacts {
 // of the component it targets.
 export async function replayInstructions(audit: Audit, executors: Executor | ((cwd: string, command: string) => Executor), copyDir: string, budget: Budget, registryValues: string[], notInstalled: { blocked?: string } | null, guide: GuideFacts = { made: [], own: new Set() }): Promise<void> {
   const ran = new Map<string, InstructionItem>();
+  const helpCache = new Map<string, HelpProbeCacheEntry>();
   const attributed = attributes(loadRubric(audit.rubric));
   for (const item of audit.instructions.filter((i) => i.category === "replay" && i.staticResult === "pass")) {
     if (notInstalled) {
@@ -213,7 +495,7 @@ export async function replayInstructions(audit: Audit, executors: Executor | ((c
       Object.assign(item, { cwd, result: earlier.result, reason: earlier.reason, rule: earlier.rule, evidenceId: earlier.evidenceId, blocked: earlier.blocked, category: earlier.category });
       continue;
     }
-    await replayOne(audit, item, ex, cwd, copyDir, budget, registryValues, leftSec, attributed, guide);
+    await replayOne(audit, item, ex, cwd, copyDir, budget, registryValues, leftSec, attributed, guide, helpCache);
     ran.set(key, item);
   }
   applyWaivers(audit);
@@ -221,7 +503,7 @@ export async function replayInstructions(audit: Audit, executors: Executor | ((c
 
 // One documented command, run in the replay copy and judged; its result goes on the item.
 // attributed: the rubric's rule that a failure is the repo's only when nothing the audit chose explains it.
-async function replayOne(audit: Audit, item: InstructionItem, ex: Executor, cwd: string, copyDir: string, budget: Budget, registryValues: string[], leftSec: number, attributed: boolean, guide: GuideFacts): Promise<void> {
+async function replayOne(audit: Audit, item: InstructionItem, ex: Executor, cwd: string, copyDir: string, budget: Budget, registryValues: string[], leftSec: number, attributed: boolean, guide: GuideFacts, helpCache: Map<string, HelpProbeCacheEntry>): Promise<void> {
   // The same command a check already ran, such as `npm run test` next to the test check's
   // `npm test`: its result is that check's, counted once, there.
   const same = sameAsCheck(audit, item.text, cwd, copyDir);
@@ -238,6 +520,19 @@ async function replayOne(audit: Audit, item: InstructionItem, ex: Executor, cwd:
       item.reason = `not replayed again: it runs the same command as the ${same.kind} check, which ${same.result === "fail" ? "failed" : "didn't run"}; that result counts under the ${same.kind} check`;
       item.rule = "same-as-check";
     }
+    return;
+  }
+  const mutating = parseMutatingCli(item.text, copyDir, cwd);
+  if (mutating) {
+    await verifyMutatingCli(audit, ex, budget, item, mutating, cwd, leftSec, registryValues, helpCache);
+    return;
+  }
+  if (ex.where !== "container" && isHostWritingInstruction(item.text)) {
+    item.cwd = cwd;
+    item.category = "skipped";
+    item.result = "not_run";
+    item.rule = "host-write";
+    item.reason = "not replayed on the host: it appears to write or mutate files/state, which the audit skips outside a container";
     return;
   }
   const limit = Math.min(INSTRUCTION_TIMEOUT_SEC, leftSec);
@@ -310,11 +605,13 @@ async function replayOne(audit: Audit, item: InstructionItem, ex: Executor, cwd:
     item.rule = "replay-budget";
     return;
   }
-  // On the host the copy isn't a clean environment: a failure there can come from this machine,
-  // so it leaves the instruction unproven rather than wrong.
-  if (!ok && ex.where !== "container") {
+  // On an untrusted host the copy isn't a clean environment: a failure there can come from this
+  // machine, so it leaves the instruction unproven rather than wrong. Detected disposable cloud VMs
+  // with clean_replay strength are trusted clean environments.
+  const cleanEnv = ex.where === "container" || (ex.where === "disposable_vm" && ex.strength === "clean_replay");
+  if (!ok && !cleanEnv) {
     item.result = "not_run";
-    item.reason = `not proven: it failed in a fresh copy on this machine (${why!.detail}), and only a clean container can show an instruction is wrong`;
+    item.reason = `not proven: it failed in a fresh copy on this machine (${why!.detail}), and only a clean container or detected disposable VM can show an instruction is wrong`;
     item.blocked = "it ran on this machine, not in a clean container";
     return;
   }

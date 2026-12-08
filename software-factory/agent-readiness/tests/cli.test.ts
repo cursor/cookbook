@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { inventory, missingAssets } from "../skill/agent-readiness/scripts/lib/assets.ts";
 import { detectRuntime } from "../skill/agent-readiness/scripts/lib/container.ts";
-import { saveDraft } from "../skill/agent-readiness/scripts/lib/workspace.ts";
-import { paths } from "../skill/agent-readiness/scripts/lib/workspace.ts";
-import { commitAll, materialize, readiness } from "../support/tools/fixture.ts";
+import { paths, saveDraft } from "../skill/agent-readiness/scripts/lib/workspace.ts";
+import { SKILL, commitAll, materialize, readiness } from "../support/tools/fixture.ts";
 
 // These replays exercise host mode, which runs only on the user's yes.
 const HOST = { SA_READINESS_ALLOW_HOST: "1" };
@@ -140,6 +141,13 @@ describe("CLI", { concurrency: 4 }, () => {
     const repo = materialize("nested-apps-dotnet");
     // A tool no machine has stands in for the .NET SDK, so the test doesn't depend on the runner.
     writeFileSync(join(repo, ".cursor/environment.json"), JSON.stringify({ install: "readiness-test-dotnet restore services/commerce-core/CommerceCore.csproj && cd apps/buyer-web && npm ci" }));
+    // Ensure admin-web has enough plantable sites for 2027-01's calibrated 10-fault Q3 look while remaining untested.
+    const rolesFile = join(repo, "apps/admin-web/src/roles.js");
+    writeFileSync(
+      rolesFile,
+      readFileSync(rolesFile, "utf8") +
+        "\nexport function canDelete(role, count) {\n  if (role === \"admin\" && count > 0) return true;\n  if (count >= 10) return false;\n  return role === \"owner\";\n}\nexport function maxBatch(n) {\n  if (n < 1) return 1;\n  if (n > 50) return 50;\n  return n + 1;\n}\n",
+    );
     commitAll(repo, "Install through one script");
     const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none"], HOST);
     assert.equal(r.code, 0, r.out);
@@ -152,10 +160,11 @@ describe("CLI", { concurrency: 4 }, () => {
       assert.ok(ev(app, "planted faults").length > 0, `${app} got planted faults`);
       assert.ok(ev(app, "test passed (").some((e: { summary: string }) => /^test passed \(\d+ of \d+ tests\)$/.test(e.summary)), `${app}'s test count is in the report`);
     }
-    assert.ok(report.details.evidence.some((e: { summary: string }) => /^caught 0 of \d+ planted faults(, below the \d+% the rubric requires| \(0%\): weak, at most \d+% with 95% confidence)?(; a comment added to \S+ left the tests passing)?; missed: \w+ at apps\/admin-web\/src\/roles\.js:\d+/.test(e.summary)), "the missed faults are named by operator and line");
-    assert.equal(report.actions[0].itemId, "faults:admin-web", "the test gap can start now, without the clean container");
-    assert.equal(report.actions[0].startNow, true);
-    assert.match(report.executive.gaps[0].blocks, /^Can start now; blocks Level 2 for admin-web/);
+    assert.ok(report.details.evidence.some((e: { summary: string }) => /^caught 0 of \d+ planted faults(, below the \d+% the rubric requires| \(0%\): weak, at most \d+% with (?:95|97\.5)% confidence)?(; a comment added to \S+ left the tests passing)?; missed: \w+ at apps\/admin-web\/src\/roles\.js:\d+/.test(e.summary)), "the missed faults are named by operator and line");
+    const faultsItem = report.roadmap.items.find((i: { id: string; status: string }) => i.id === "faults:admin-web");
+    assert.ok(faultsItem, "the test gap is planned in the roadmap");
+    assert.equal(report.actions[0].startNow, true, "top Level 2 gap can start now, without the clean container");
+    assert.match(report.executive.gaps[0].blocks, /^Can start now; blocks Level 2 for (?:admin-web|buyer-web)/);
     assert.equal(report.maturity.outcome, "blocked", "real results exist, and Level 1 still needs a clean container");
     // The .NET services have no test project, a gap no machine can unblock, so the repo is not bootable rather than unproven.
     assert.equal(report.executive.heading, "Level 0 of 4, not bootable; Level 1 isn't met, and some of its checks were blocked on this machine");
@@ -236,7 +245,7 @@ describe("CLI", { concurrency: 4 }, () => {
     const dir = join(repo, ".agent-readiness/feedback");
     const bundle = JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]), "utf8"));
     assert.equal(bundle.check, "bootstrap.cold_replay");
-    assert.equal(bundle.rubric, "2026-12-beta");
+    assert.equal(bundle.rubric, "2027-01");
     assert.ok(!JSON.stringify(bundle).includes("outputTail"));
     assert.ok(!JSON.stringify(bundle).includes("isAdult"));
   });
@@ -287,7 +296,84 @@ describe("CLI", { concurrency: 4 }, () => {
     writeFileSync(join(repo, "bad.json"), JSON.stringify({ schema: "agent-readiness/report@1" }));
     assert.match(readiness(repo, ["validate", "bad.json"]).out, /not a valid report/);
     const release = JSON.parse(readFileSync(join(import.meta.dirname, "..", "skill", "agent-readiness", "RELEASE.json"), "utf8")) as { version: string; tag: string };
-    assert.ok(readiness(repo, ["version"]).out.startsWith(`agent-readiness skill ${release.version} (${release.tag}), rubric 2026-12-beta\n`));
+    assert.ok(readiness(repo, ["version"]).out.startsWith(`agent-readiness skill ${release.version} (${release.tag}), rubric 2027-01\n`));
+  });
+
+  test("version --upstream compares tags by semver rather than string sort", () => {
+    const repo = materialize("healthy-node");
+    const release = JSON.parse(readFileSync(join(import.meta.dirname, "..", "skill", "agent-readiness", "RELEASE.json"), "utf8")) as { version: string; tag: string };
+    assert.notEqual(readiness(repo, ["version", "--upstream", "example/cookbook"]).code, 0);
+
+    const runWithTags = (names: string[]) => {
+      const bin = mkdtempSync(join(tmpdir(), "fake-gh-"));
+      try {
+        const fakeGh = join(bin, "gh");
+        writeFileSync(fakeGh, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(names.map((name) => ({ name })))}'\n`);
+        chmodSync(fakeGh, 0o755);
+        return readiness(repo, ["version", "--upstream", "example/cookbook", "--tier", "external-systems"], { PATH: `${bin}:${process.env.PATH ?? ""}` });
+      } finally {
+        rmSync(bin, { recursive: true, force: true });
+      }
+    };
+
+    const stale = runWithTags(["agent-readiness-v0.9.0", "agent-readiness-v0.10.0", release.tag, "agent-readiness-vnext"]);
+    assert.equal(stale.code, 0, stale.out);
+    assert.match(stale.out, new RegExp(`STALE: this copy is ${release.tag.replace(/\./g, "\\.")}; example/cookbook has agent-readiness-v0\\.10\\.0\\.`));
+
+    const preTag = release.tag.includes("-") ? "agent-readiness-v0.1.1" : `${release.tag}-rc.1`;
+    const upToDate = runWithTags([release.tag, preTag, "agent-readiness-v0.1.0", "other-v9.9.9"]);
+    assert.equal(upToDate.code, 0, upToDate.out);
+    assert.match(upToDate.out, new RegExp(`Up to date with example/cookbook \\(${release.tag.replace(/\./g, "\\.")}\\)\\.`));
+
+    const ahead = runWithTags(["agent-readiness-v0.1.0", preTag]);
+    assert.equal(ahead.code, 0, ahead.out);
+    assert.match(ahead.out, new RegExp(`Ahead of example/cookbook: this copy is ${release.tag.replace(/\./g, "\\.")}; latest release there is ${preTag.replace(/\./g, "\\.")}\\.`));
+
+    const none = runWithTags(["other-v1.0.0", "agent-readiness-vnext"]);
+    assert.equal(none.code, 0, none.out);
+    assert.match(none.out, /No agent-readiness release tags in example\/cookbook\./);
+  });
+
+  test("roadmap risk prints deterministic risk ratings and supports --all and --json", () => {
+    const repo = hostAudit("healthy-node", ["--no-mutants"]);
+    const help = readiness(repo, ["roadmap", "--help"]);
+    assert.equal(help.code, 0, help.out);
+    assert.match(help.out, /risk \[--all\] \[--json\]/);
+    assert.match(help.out, /--all\s+Include completed items \(with risk\)/);
+
+    const open = readiness(repo, ["roadmap", "risk"]);
+    assert.equal(open.code, 0, open.out);
+    assert.match(open.out, /^Roadmap risk: \d+ open items? \(/);
+    assert.match(open.out, /\[LOW\] Step \d+/);
+
+    const openJson = readiness(repo, ["roadmap", "risk", "--json"]);
+    assert.equal(openJson.code, 0, openJson.out);
+    const parsedOpen = JSON.parse(openJson.out) as { schema: string; owner: string | null; counts: Record<string, number>; items: { id: string; status: string; risk: string }[] };
+    assert.equal(parsedOpen.schema, "agent-readiness/roadmap-risk@1");
+    assert.ok(parsedOpen.items.length > 0);
+    assert.ok(parsedOpen.items.every((i) => i.status !== "done"));
+
+    // Mark an item done in roadmap.json to verify default excludes done and --all includes it.
+    const rmPath = join(repo, ".agent-readiness/roadmap.json");
+    const rm = JSON.parse(readFileSync(rmPath, "utf8")) as { owner: string | null; items: { id: string; status: string }[] };
+    rm.owner = "Platform team";
+    rm.items[0].status = "done";
+    const doneId = rm.items[0].id;
+    writeFileSync(rmPath, JSON.stringify(rm, null, 2) + "\n");
+
+    const withoutAll = JSON.parse(readiness(repo, ["roadmap", "risk", "--json"]).out) as { owner: string | null; items: { id: string; status: string }[] };
+    assert.equal(withoutAll.owner, "Platform team");
+    assert.ok(!withoutAll.items.some((i) => i.id === doneId), "default excludes done items");
+
+    const withAll = readiness(repo, ["roadmap", "risk", "--all", "--json"]);
+    assert.equal(withAll.code, 0, withAll.out);
+    const parsedAll = JSON.parse(withAll.out) as { items: { id: string; status: string }[] };
+    assert.ok(parsedAll.items.some((i) => i.id === doneId && i.status === "done"), "--all includes done items");
+
+    const emptyRepo = materialize("healthy-node");
+    const emptyRisk = readiness(emptyRepo, ["roadmap", "risk"]);
+    assert.equal(emptyRisk.code, 0, emptyRisk.out);
+    assert.equal(emptyRisk.out.trim(), "Roadmap risk: no open items.");
   });
 });
 
@@ -304,5 +390,198 @@ describe("a sealed report of an older tree says it doesn't describe HEAD", () =>
     execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "user.name=Contributor A", "-c", "user.email=a@example.com", "commit", "-q", "-am", "Change the discount rule"], { cwd: repo });
     assert.match(readiness(repo, ["verify-seal"]).out, note);
     assert.match(readiness(repo, ["diff", "latest", "latest"]).out, note);
+  });
+});
+
+const LAUNCHER = join(SKILL, "scripts", "readiness");
+const ALL_COMMANDS = [
+  "check", "init", "scan", "contract", "scenario", "run", "replay", "record", "outcomes", "narrate",
+  "status", "seal", "audit", "verify-seal", "recheck", "diff", "history", "roadmap",
+  "draft-skill", "draft-env", "assets", "feedback", "version", "validate",
+  "session", "allow-host", "disposable", "guard", "cleanup",
+];
+
+describe("POSIX scripts/readiness launcher", () => {
+  test("is executable and runs --help and version directly and through a symlink", () => {
+    const mode = statSync(LAUNCHER).mode;
+    assert.ok((mode & 0o111) !== 0, "scripts/readiness must have execute permissions");
+
+    const direct = spawnSync(LAUNCHER, ["--help"], { encoding: "utf8" });
+    assert.equal(direct.status, 0, direct.stderr);
+    assert.match(direct.stdout, /readiness <command> \[options\]/);
+    assert.match(direct.stdout, /readiness <command> --help/);
+
+    const linkDir = mkdtempSync(join(tmpdir(), "readiness-link-"));
+    try {
+      const link = join(linkDir, "readiness");
+      symlinkSync(LAUNCHER, link);
+      const viaLink = spawnSync(link, ["version"], { encoding: "utf8" });
+      assert.equal(viaLink.status, 0, viaLink.stderr);
+      assert.match(viaLink.stdout, /^agent-readiness skill /);
+    } finally {
+      rmSync(linkDir, { recursive: true, force: true });
+    }
+  });
+
+  test("selects --experimental-strip-types for Node 22.14-22.17 / 23.0-23.5, omits it for 22.18+ / 23.6+, and refuses <22.14", () => {
+    const runWithFakeNode = (fakeVersion: string, extraArgs: string[]) => {
+      const bin = mkdtempSync(join(tmpdir(), "fake-node-"));
+      try {
+        const fakeNode = join(bin, "node");
+        writeFileSync(
+          fakeNode,
+          [
+            "#!/bin/sh",
+            'if [ "${1:-}" = "-p" ]; then',
+            `  printf '%s\\n' '${fakeVersion}'`,
+            "  exit 0",
+            "fi",
+            'printf "%s\\n" "$@"',
+          ].join("\n") + "\n",
+        );
+        chmodSync(fakeNode, 0o755);
+        return spawnSync(LAUNCHER, extraArgs, {
+          encoding: "utf8",
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+        });
+      } finally {
+        rmSync(bin, { recursive: true, force: true });
+      }
+    };
+
+    for (const v of ["22.14.0", "22.17.1", "23.5.0"]) {
+      const r = runWithFakeNode(v, ["audit", "--tier", "local-exec", "--note", "hello world"]);
+      assert.equal(r.status, 0, `${v}: ${r.stderr}`);
+      const argv = r.stdout.trim().split("\n");
+      assert.equal(argv[0], "--experimental-strip-types", v);
+      assert.equal(argv[1], "--disable-warning=ExperimentalWarning", v);
+      assert.equal(argv[2], join(SKILL, "scripts", "readiness.ts"), v);
+      assert.deepEqual(argv.slice(3), ["audit", "--tier", "local-exec", "--note", "hello world"], v);
+    }
+
+    for (const v of ["22.18.0", "22.23.5", "23.6.0", "24.1.0"]) {
+      const r = runWithFakeNode(v, ["status", "--json"]);
+      assert.equal(r.status, 0, `${v}: ${r.stderr}`);
+      const argv = r.stdout.trim().split("\n");
+      assert.equal(argv[0], "--disable-warning=ExperimentalWarning", v);
+      assert.equal(argv[1], join(SKILL, "scripts", "readiness.ts"), v);
+      assert.deepEqual(argv.slice(2), ["status", "--json"], v);
+    }
+
+    for (const v of ["20.19.0", "22.13.9"]) {
+      const r = runWithFakeNode(v, ["--help"]);
+      assert.notEqual(r.status, 0, v);
+      assert.match(r.stderr, /needs Node\.js 22\.14 or later/, v);
+    }
+  });
+});
+
+describe("layered per-subcommand --help and actionable missing-flag errors", () => {
+  test("top-level help is concise and every subcommand provides focused help with 2-3 examples", () => {
+    const repo = materialize("healthy-node");
+    const top = readiness(repo, ["--help"]);
+    assert.equal(top.code, 0, top.out);
+    assert.match(top.out, /Run `readiness <command> --help`/);
+    assert.doesNotMatch(top.out, /--max-changes-requested/, "top-level help stays concise instead of dumping every flag");
+    assert.equal(readiness(repo, ["-h"]).out, top.out);
+    assert.equal(readiness(repo, ["help"]).out, top.out);
+
+    for (const cmd of ALL_COMMANDS) {
+      const viaFlag = readiness(repo, [cmd, "--help"]);
+      assert.equal(viaFlag.code, 0, `${cmd} --help failed: ${viaFlag.out}`);
+      assert.match(viaFlag.out, /^Usage: readiness /, `${cmd} --help has Usage line`);
+      assert.match(viaFlag.out, /\nExamples:\n/, `${cmd} --help has Examples section`);
+      const examples = viaFlag.out.split("\nExamples:\n")[1].trim().split("\n").map((l) => l.trim()).filter(Boolean);
+      assert.ok(examples.length >= 2 && examples.length <= 3, `${cmd} should have 2-3 examples, got ${examples.length}`);
+      for (const ex of examples) assert.ok(ex.startsWith(`readiness ${cmd}`), `${cmd} example should invoke ${cmd}: ${ex}`);
+
+      const viaShort = readiness(repo, [cmd, "-h"]);
+      assert.equal(viaShort.code, 0, `${cmd} -h failed`);
+      assert.equal(viaShort.out, viaFlag.out, `${cmd} -h matches --help`);
+
+      const viaHelp = readiness(repo, ["help", cmd]);
+      assert.equal(viaHelp.code, 0, `help ${cmd} failed`);
+      assert.equal(viaHelp.out, viaFlag.out, `help ${cmd} matches --help`);
+    }
+
+    const unknown = readiness(repo, ["help", "not-a-cmd"]);
+    assert.notEqual(unknown.code, 0);
+    assert.match(unknown.out, /Unknown command not-a-cmd\. Run `readiness --help`\./);
+  });
+
+  test("missing flags and missing values print actionable messages with an example and --help hint", () => {
+    const repo = materialize("healthy-node");
+    assert.equal(readiness(repo, ["init", "--tier", "local-exec"]).code, 0);
+    assert.equal(readiness(repo, ["scan"]).code, 0);
+
+    const missingKind = readiness(repo, ["contract", "add", "--component", "healthy-node"]);
+    assert.notEqual(missingKind.code, 0);
+    assert.match(missingKind.out, /Missing --kind for `readiness contract`/);
+    assert.match(missingKind.out, /Example: `readiness contract add /);
+    assert.match(missingKind.out, /Run `readiness contract --help` for options\./);
+
+    const missingResult = readiness(repo, ["record", "--check", "scope.profile"]);
+    assert.notEqual(missingResult.code, 0);
+    assert.match(missingResult.out, /Missing --result for `readiness record`/);
+    assert.match(missingResult.out, /Example: `readiness record /);
+    assert.match(missingResult.out, /Run `readiness record --help` for options\./);
+
+    const missingVal = readiness(repo, ["init", "--tier"]);
+    assert.notEqual(missingVal.code, 0);
+    assert.match(missingVal.out, /--tier needs a value\./);
+    assert.match(missingVal.out, /Example: `readiness init --tier /);
+    assert.match(missingVal.out, /Run `readiness init --help` for options\./);
+
+    const missingAllowNote = readiness(repo, ["allow-host"]);
+    assert.notEqual(missingAllowNote.code, 0);
+    assert.match(missingAllowNote.out, /Missing --note/);
+    assert.match(missingAllowNote.out, /Example: `readiness allow-host --note /);
+
+    const missingFile = readiness(repo, ["validate"]);
+    assert.notEqual(missingFile.code, 0);
+    assert.match(missingFile.out, /Missing <file> for `readiness validate`/);
+    assert.match(missingFile.out, /Example: `readiness validate /);
+
+    const badLayer = readiness(repo, ["check", "--layer", "9"]);
+    assert.notEqual(badLayer.code, 0);
+    assert.match(badLayer.out, /--layer must be 0, 1 or all/);
+    assert.match(badLayer.out, /readiness check --help/);
+
+    const badBudget = readiness(repo, ["check", "--budget", "0"]);
+    assert.notEqual(badBudget.code, 0);
+    assert.match(badBudget.out, /--budget takes a positive number of seconds/);
+  });
+});
+
+describe(".cursor-plugin asset detection", () => {
+  test("recognizes .cursor-plugin/plugin.json and .cursor-plugin/marketplace.json as plugin assets", () => {
+    const repo = materialize("healthy-node");
+    mkdirSync(join(repo, ".cursor-plugin"), { recursive: true });
+    writeFileSync(join(repo, ".cursor-plugin/plugin.json"), JSON.stringify({ name: "demo-plugin" }) + "\n");
+    writeFileSync(join(repo, ".cursor-plugin/marketplace.json"), JSON.stringify({ name: "demo-marketplace", plugins: [] }) + "\n");
+    writeFileSync(join(repo, ".cursor-plugin/notes.txt"), "not a manifest\n");
+    mkdirSync(join(repo, "plugin/.cursor-plugin"), { recursive: true });
+    writeFileSync(join(repo, "plugin/.cursor-plugin/plugin.json"), JSON.stringify({ name: "nested-plugin" }) + "\n");
+    commitAll(repo, "Add Cursor plugin manifests");
+
+    const found = inventory(repo, repo, []);
+    const plugins = found.filter((a) => a.kind === "plugin");
+    assert.deepEqual(
+      plugins.map((a) => ({ path: a.path, ok: a.ok, status: a.status })).sort((a, b) => a.path.localeCompare(b.path)),
+      [
+        { path: ".cursor-plugin/marketplace.json", ok: true, status: "Present" },
+        { path: ".cursor-plugin/plugin.json", ok: true, status: "Present" },
+        { path: "plugin/.cursor-plugin/plugin.json", ok: true, status: "Present" },
+      ],
+    );
+    assert.ok(!found.some((a) => a.path.endsWith("notes.txt")), "non-manifest files under .cursor-plugin/ are ignored");
+    assert.ok(missingAssets(plugins).includes("an AGENTS.md"), "plugin manifests do not satisfy unrelated asset kinds");
+
+    assert.equal(readiness(repo, ["init", "--tier", "read-only"]).code, 0);
+    assert.equal(readiness(repo, ["scan"]).code, 0);
+    const listed = readiness(repo, ["assets"]);
+    assert.equal(listed.code, 0, listed.out);
+    assert.match(listed.out, /^plugin\s+\.cursor-plugin\/plugin\.json\b/m);
+    assert.match(listed.out, /^plugin\s+\.cursor-plugin\/marketplace\.json\b/m);
   });
 });

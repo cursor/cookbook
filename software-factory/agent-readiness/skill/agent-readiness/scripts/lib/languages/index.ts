@@ -48,6 +48,20 @@ export function lockfileNames(): string[] {
   return [...new Set(LANGUAGES.flatMap((l) => l.detect.lockfiles ?? []))];
 }
 
+// Lockfile basenames whose changes `readiness diff` watches across all languages.
+export function diffLockfileNames(): string[] {
+  return [...new Set(LANGUAGES.flatMap((l) => l.checks.lockfiles.diff ?? []))];
+}
+
+// Whether a path is a test file for a specific language (when given) or any registered language.
+export function isLanguageTestFile(path: string, code?: Language): boolean {
+  if (code) {
+    const lang = languageOf(code);
+    return Boolean(lang?.checks.countedTests?.(path) || lang?.checks.weakening.isTest?.(path));
+  }
+  return LANGUAGES.some((l) => Boolean(l.checks.countedTests?.(path) || l.checks.weakening.isTest?.(path)));
+}
+
 // The checks a language file may say it has no rule for, by their place in LanguageChecks.
 export type CheckName = "weakening.isTest" | "weakening.markers" | "lockfiles.diff" | "lockfiles.foreign" | "manifestScripts" | "tool" | "countedTests" | "ciTest";
 

@@ -164,8 +164,8 @@ export interface ExpectedRun {
   listed?: string[];
   signals?: Record<string, boolean | null>;
   coverage?: string;
-  // The repo rollup and each assessed component's standard level.
-  level: number;
+  // The repo rollup and each assessed component's standard level (null when not_assessed).
+  level: number | null;
   levels: Record<string, number>;
   // Optional scenarios to add for every component, and the levels expected under each component.
   scenarios?: string[];

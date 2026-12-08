@@ -4,10 +4,11 @@ import { computeOutcomes, describeRate, rate } from "../skill/agent-readiness/sc
 import { danglingEvidence } from "../skill/agent-readiness/scripts/lib/seal.ts";
 import { unprovenHeading } from "../skill/agent-readiness/scripts/lib/model.ts";
 import { renderMarkdown, scaleLine } from "../skill/agent-readiness/scripts/lib/render.ts";
+import { renderHtml } from "../skill/agent-readiness/scripts/lib/render-html.ts";
 import { validatePart1 } from "../support/evals/lib/part1.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { consistencyErrors, sealStatusFor } from "../skill/agent-readiness/scripts/lib/seal.ts";
-import { skillDigest } from "../skill/agent-readiness/scripts/lib/workspace.ts";
+import { releaseManifest, skillDigest } from "../skill/agent-readiness/scripts/lib/workspace.ts";
 import { validateAgainst } from "../skill/agent-readiness/scripts/lib/schema.ts";
 import type { Audit, HistoryLine, PrRecord, ReportJson } from "../skill/agent-readiness/scripts/lib/types.ts";
 import type { AuditSpec } from "./helpers.ts";
@@ -41,7 +42,7 @@ describe("report.json", () => {
     const renamed = makeAudit({ ...mixed, components: mixed.components.map((c) => ({ ...c, id: `pkg-${c.id}` })), outcomes: null });
     const r = reportFor(renamed);
     const md = renderMarkdown(r, rubric);
-    assert.ok(!/\b(api|worker|shared)\b/.test(md.replace(/pkg-(api|worker|shared)/g, "")), "only the renamed components appear");
+    assert.ok(!/\b(api|worker|shared)\b/.test(md.replace(/pkg-(api|worker|shared)|api\.(?:external_fidelity|breaking_diff)/g, "")), "only the renamed components appear");
   });
 
   test("every rate carries its n and window, and below 5 shows counts only", () => {
@@ -193,7 +194,12 @@ describe("part 1 rules", () => {
     assert.ok(commands.counts.failed >= 1, JSON.stringify(commands.counts));
     assert.ok(commands.evidence.length >= commands.counts.passed + commands.counts.failed);
     assert.match(r.details.checks.find((c) => c.id === "context.instructions_verified")!.result, /instruction items check out/);
-    assert.match(sealStatusFor(skillDigest()), /release candidate manifest bundled with this copy; that release isn't tagged yet/);
+    assert.match(
+      sealStatusFor(skillDigest()),
+      Boolean(releaseManifest()?.candidate)
+        ? /release candidate manifest bundled with this copy; that release isn't tagged yet/
+        : /manifest bundled with this copy; the published release isn't checked here/,
+    );
   });
 
   test("the heading is true in every state: unproven, blocked, a missing test script, nothing assessed", () => {
@@ -273,6 +279,8 @@ describe("part 1 rules", () => {
     const r = reportFor(makeAudit({ components: [{ id: "services", share: 1, assessed: false }] }));
     const ex = r.executive;
     assert.equal(r.maturity.assessedComponents, 0);
+    assert.equal(r.maturity.level, null, "unscored stack emits level: null instead of 0");
+    assert.equal(r.components.excluded[0].level, null);
     assert.equal(ex.heading, "Not assessed: none of the components found can be assessed yet");
     assert.equal(ex.headline, "No component could be assessed, so this audit can't give a level yet: it skipped services (100% of changes) because Terraform isn't supported yet.");
     assert.equal(ex.nextLine, "Next: Level 1, bootable, once a component can be assessed. No condition has been checked yet.");
@@ -310,7 +318,7 @@ describe("part 1 rules", () => {
     assert.match(md, /\| `buyer-web` \| `buyer-web` \|[^\n]*\| Unproven on this machine \(could be 1\) \|/);
     assert.match(md, /Repo level: Unproven on this machine \(could be 1\)\./);
     assert.doesNotMatch(md, /\| 0 Not bootable/);
-    assert.deepEqual(r.roadmap.items.map((i) => i.id), ["owner", "targets"], "the owner step stays, so the ask to name one has a step behind it");
+    assert.deepEqual(r.roadmap.items.map((i) => i.id), ["owner"], "the owner step stays, so the ask to name one has a step behind it");
     assert.match(ex.ask, /Also name an owner for agent readiness\.$/);
     assert.doesNotMatch(md, /blocked: blocked:/);
     assert.deepEqual(validatePart1(r, rubric), []);
@@ -320,7 +328,8 @@ describe("part 1 rules", () => {
   test("confidence is separate from the level and never raises it", () => {
     const healthy = reportFor(makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }] }));
     assert.deepEqual([healthy.maturity.level, healthy.maturity.outcome, healthy.maturity.confidence.level], [2, "proven", "high"]);
-    assert.deepEqual(healthy.maturity.capReasons.map((c) => c.condition), ["outcomes"].slice(0, healthy.maturity.capReasons.length));
+    const l3Allowed = new Set<string>(["outcomes", ...(loadRubric(healthy.audit.rubric).level3Conditions ?? [])]);
+    assert.ok(healthy.maturity.capReasons.length > 0 && healthy.maturity.capReasons.every((c) => l3Allowed.has(c.condition)));
     const partial = reportFor(makeAudit({ components: [{ id: "app", share: 0.7, faults: "pass" }, { id: "infra", share: 0.3, assessed: false }] }));
     assert.equal(partial.maturity.level, healthy.maturity.level);
     assert.equal(partial.maturity.confidence.level, "medium");
@@ -378,5 +387,47 @@ describe("part 1 rules", () => {
     assert.deepEqual(danglingEvidence(r, audit), []);
     r.details.checks[2].evidence.push("ev-999");
     assert.deepEqual(danglingEvidence(r, audit), ["ev-999"]);
+  });
+
+  test("post-Level-2 reports surface concrete engineering gaps with payoff and non-blocking safety fix/waive/ignore guidance", () => {
+    const audit = makeAudit({
+      rubric: "2026-12-beta",
+      components: [{ id: "tracker", share: 1, faults: "pass" }],
+      toolchainPinned: false,
+      safety: [
+        { id: "saf-1", kind: "secret", file: "tests/fixtures/sample.ts", line: 12, detail: "generic assignment in test file", blocking: false, name: "TEST_TOKEN" },
+        { id: "saf-2", kind: "lifecycle_hook", file: "package.json", detail: "postinstall runs prisma generate", blocking: false },
+        { id: "saf-3", kind: "destructive", file: "package.json", detail: "db:reset drops local schema", blocking: false },
+      ],
+    });
+    const faultsEv = audit.evidence.find((e) => e.condition === "faults")!;
+    faultsEv.missedFaults = ["mut-1", "mut-2"];
+    audit.signals = [
+      { id: "env_sample", label: "Sample env file", found: false, detail: "none, though the code reads 12 environment variables (DB_URL, API_KEY)" },
+      { id: "targeted_tests", label: "A way to run one test file", found: false, detail: "tracker: its test command shows no way to run one file" },
+      { id: "drive_app", label: "A scripted way to drive the app", found: false, detail: "none, though there is an app to run in tracker (a `dev` script)", undriven: [{ id: "tracker", surface: "a `dev` script" }] },
+    ];
+    const r = reportFor(audit);
+    const betaRubric = loadRubric("2026-12-beta");
+    assert.deepEqual(validateAgainst("report", r), []);
+    assert.deepEqual(validatePart1(r, betaRubric), []);
+    const kinds = (r.details.engineeringGaps ?? []).map((g) => g.kind);
+    for (const k of ["toolchain", "env_sample", "missed_faults", "targeted_tests", "cursor_setup", "drive_app"] as const) {
+      assert.ok(kinds.includes(k), `missing post-L2 engineering gap ${k}: ${JSON.stringify(kinds)}`);
+    }
+    for (const g of r.details.engineeringGaps ?? []) {
+      assert.ok(g.why.length > 0 && g.payoff.length > 0 && g.action.length > 0, JSON.stringify(g));
+    }
+    assert.equal(r.details.safetyGuidance?.length, 3);
+    assert.deepEqual(r.details.safetyGuidance!.map((g) => [g.kind, g.recommended]), [["secret", "waive"], ["lifecycle_hook", "ignore"], ["destructive", "ignore"]]);
+    const md = renderMarkdown(r, betaRubric);
+    const html = renderHtml(r);
+    assert.match(md, /### Engineering gaps worth fixing next/);
+    assert.match(md, /Team payoff:/);
+    assert.match(md, /### Non-blocking safety items: fix, waive, or ignore/);
+    assert.match(md, /#### Non-blocking safety guidance \(fix \/ waive \/ ignore\)/);
+    assert.match(html, /<h3>Engineering gaps worth fixing next<\/h3>/);
+    assert.match(html, /Team payoff:/);
+    assert.match(html, /<h4>Non-blocking safety guidance \(fix \/ waive \/ ignore\)<\/h4>/);
   });
 });

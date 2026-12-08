@@ -26,11 +26,16 @@ function historyTimeoutMs(): number {
 }
 
 // Counted up to the audited commit, so a commit made after `init` can't move the shares. Bots,
-// lockfile-only commits, generated files and the audit's own records don't count.
-export function changeCounts(repo: string, rubric: Rubric, commit = "HEAD"): ChangeCounts {
+// lockfile-only commits, generated files and the audit's own records don't count. Optional `scope`
+// (one or more subtree paths) limits git log to those subtrees for fast scoped monorepo audits.
+export function changeCounts(repo: string, rubric: Rubric, commit = "HEAD", scope?: string | readonly string[] | null): ChangeCounts {
   const since = windowStart(rubric.components.historyDays);
   const limit = historyTimeoutMs();
-  const r = git(["-c", "core.quotePath=false", "-c", "diff.relative=false", "log", "--no-show-signature", commit, "-z", `--since=${since}`, "--no-merges", "--name-status", "--no-renames", "--format=@@%an%x09%ae"], repo, limit);
+  const rawScopes = !scope ? [] : typeof scope === "string" ? [scope] : [...scope];
+  const normScopes = [...new Set(rawScopes.map(normRelPath).filter((s) => s && s !== "."))];
+  const logArgs = ["-c", "core.quotePath=false", "-c", "diff.relative=false", "log", "--no-show-signature", commit, "-z", `--since=${since}`, "--no-merges", "--name-status", "--no-renames", "--format=@@%an%x09%ae"];
+  if (normScopes.length > 0) logArgs.push("--", ...normScopes);
+  const r = git(logArgs, repo, limit);
   const byFile = new Map<string, number>();
   const generated = new Map<string, number>();
   let total = 0;
@@ -175,6 +180,7 @@ export interface ShareExtras {
   members?: NonNullable<Profile["members"]>;
   excluded?: string[];
   unitFiles?: string[];
+  submodules?: string[];
 }
 
 // Sets each component's changes and share, each satellite's own share where no component holds it,
@@ -207,10 +213,18 @@ export function assignShares(comps: Component[], satellites: Satellite[], counts
   const rootSat = satellites.find((s) => normRelPath(s.path) === ".");
   const members = extras.members ?? [];
   const excluded = (extras.excluded ?? []).map(normRelPath).filter((d) => d !== ".");
+  const submodules = (extras.submodules ?? []).map(normRelPath).filter((d) => d !== ".");
   const unitFileSet = new Set((extras.unitFiles ?? []).map(normRelPath));
   const unitFileSetLower = new Set([...unitFileSet].map((f) => f.toLowerCase()));
   const compByPath = new Map(comps.map((c) => [normRelPath(c.path), c]));
   const compByPathLower = new Map(comps.map((c) => [normRelPath(c.path).toLowerCase(), c]));
+  // Exclude git submodule pointer updates and files under submodules before computing totals so
+  // third-party submodule bumps are never misattributed to repo components or unowned share.
+  if (submodules.length > 0) {
+    for (const f of [...files.keys()]) {
+      if (submodules.some((sub) => under(f, sub, false) || under(f, sub, true))) files.delete(f);
+    }
+  }
   const total = [...files.values()].reduce((s, k) => s + k, 0);
 
   const matchNonRootComp = (f: string, ignoreCase: boolean) => owningComponent(f, nonRootComps, ignoreCase);

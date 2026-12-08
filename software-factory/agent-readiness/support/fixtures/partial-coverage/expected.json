@@ -8,7 +8,7 @@
         "partial-coverage": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:partial-coverage",
       "noBlocker": true,

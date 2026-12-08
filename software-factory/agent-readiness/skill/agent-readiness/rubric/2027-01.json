@@ -1,0 +1,669 @@
+{
+  "version": "2027-01",
+  "extends": "2026-12-beta",
+  "changes": [
+    "Per-component lockfiles gated at standard Level 2 (D2=A): lockfile moves into the standard Level 2 bar for every assessed component. Maven and Gradle preserve fixed non-dynamic versions or lockfile; .NET accepts packages.lock.json or exact pinned PackageReference / Directory.Packages.props with zero floating * or range versions.",
+    "Single archetype-scoped Level 2 bar for services and apps (D3=A): service.emulated_deps (2 consecutive clean offline runs proving resettable state), service.offline_stubs (zero public egress via local stubs), service.boot_smoke (real offline boot, readiness probe, >=1 smoke path, zero-orphan teardown), and service.migrations_and_contracts (DB migrations from empty emulated DB plus check-only API spec validation and drift). Pure libraries record exempt: library_component; CLI components are exempt from service runtime gates; ambiguous components stay undetermined with settleBy until declared in .agent-readiness/policy.json.",
+    "Calibrated AR-01 Q3 mutation oracle and canaries (D4=B): tightens the 40-70% grey zone to 50-60% (strongLow: 0.5, strongRate: 0.65, weakHigh: 0.6, strongConfidence: 0.975, weakConfidence: 0.975, minDecided: 10, maxDecided: 30, maxPlanted: 40, batchOnly: true), adds a 25% fresh-salt fault slice with panel-overfitting warnings, persists missed fault sites across audits, records source-file reach (N of M source files), adds stratified file sampling over route/handler/auth/DB files with core language-agnostic operators, adds a lint canary proving configured lint can fail, and widens the type-check canary to up to 3 distinct directories.",
+    "Scored Level 3 (Delegable): requires Level 2, a recorded owner, a ci-attested seal (keyed HMAC or OIDC), scored held-out Q6 real-change verification (>= 10 evaluated tasks, survivorship-bias denominator over all production changes, non-qualifier sampling of 3 faults on up to 10 changes, 5 clean HEAD runs, change-level cluster bootstrap resampling, dual full-suite >= 65% / LB >= 50% and held-back >= 50% / LB >= 35% catch rates), Path A External-API Fidelity (D5=A contract-pinned local emulation / spec-drift verification), API breaking-change diff checks, safety.blast_radius (branch protection, CODEOWNERS over sensitive paths, minimal CI permissions & OIDC), CI-at-HEAD local-to-CI parity ground, and the 14-day revert-rate ceiling (<= 5%). Optional sealed team targets never decide Level 3.",
+    "Scored Level 4 (Scalable): requires Level 3 anchored across two contiguous 28-day ci-attested windows in the agent-readiness/history ledger with valid weekly rechecks, >= 2x agent PR volume growth (floor 20, absolute minimum 10), Newcombe-Wilson control-group statistical parity (95% confidence, 5% parity margin; right-censored open PRs newer than p90 time-to-merge, stale open counted unmerged, bots/drafts/non-code PRs filtered, adaptive 90d/180d lookback), review-capacity guard (merge latency ratio <= 1.5x / excess <= 1.0d, backlog ratio <= 1.5x, stale open rate <= 15%), 14-day revert-rate ceiling & parity gate, worktree/port isolation promoted from informational to required, and optional sealed team targets evaluated only at Level 4."
+  ],
+  "scale": [
+    {
+      "level": 0,
+      "name": "Not bootable",
+      "plain": "not bootable",
+      "meaning": "A clean checkout can't install, build and pass its tests.",
+      "measuredBy": "audit"
+    },
+    {
+      "level": 1,
+      "name": "Bootable",
+      "plain": "bootable",
+      "meaning": "A clean checkout installs, builds and passes every test.",
+      "measuredBy": "audit"
+    },
+    {
+      "level": 2,
+      "name": "Verifiable",
+      "plain": "verifiable",
+      "meaning": "Agents can check their own work offline: per-component lockfiles reproduce, commands pass with type-check and lint canaries, calibrated planted faults are caught, agent instructions are accurate, normal work needs no production access, and services/apps pass resettable local emulation, offline stubs, boot smoke, and migrations/contracts.",
+      "measuredBy": "audit"
+    },
+    {
+      "level": 3,
+      "name": "Delegable",
+      "plain": "delegable",
+      "meaning": "Level 2 plus scored held-out real-change verification (Q6, >= 10 tasks), Path A external-API contract fidelity, API breaking-change checks, programmatic blast-radius controls, CI-at-HEAD parity, a ci-attested seal, a recorded owner, and 14-day revert rate within ceiling.",
+      "measuredBy": "outcomes"
+    },
+    {
+      "level": 4,
+      "name": "Scalable",
+      "plain": "scalable",
+      "meaning": "Level 3 held across two contiguous 28-day ci-attested ledger windows with weekly rechecks while agent PR volume at least doubled with Newcombe-Wilson control-group parity, review-capacity and revert guards, worktree/port isolation, and any optional sealed team targets met.",
+      "measuredBy": "outcomes"
+    }
+  ],
+  "checks": [
+    {
+      "id": "scope.profile",
+      "title": "Components and where changes land",
+      "scope": "repo",
+      "informational": true,
+      "why": "Levels follow the work, so the audit finds each package, its archetype, and its share of recent changes.",
+      "sources": []
+    },
+    {
+      "id": "scope.agent_assets",
+      "title": "Agent assets in the repo",
+      "scope": "repo",
+      "informational": true,
+      "why": "Shows what agent setup already exists and who maintains it. Not scored.",
+      "sources": []
+    },
+    {
+      "id": "bootstrap.cold_replay",
+      "title": "Setup works from a clean checkout",
+      "scope": "component",
+      "minStrengthForPass": "clean_replay",
+      "why": "Every agent starts from a clean checkout, so setup that only works on a prepared machine breaks every agent run.",
+      "sources": [
+        {
+          "claim": "In the BootstrapAgent study, a reusable, verified setup cut later agents' token use by 25.9% and build time by 22.3%.",
+          "caveat": "Measured on the study's benchmark repositories.",
+          "url": "https://arxiv.org/abs/2605.15815"
+        }
+      ]
+    },
+    {
+      "id": "verify.canonical_interface",
+      "title": "Build, lint, type-check and test commands pass",
+      "scope": "component",
+      "minStrengthForPass": "executed",
+      "why": "Agents need one known way to check their own work; a type-check counts only once it fails on type errors planted across up to 3 directories, and lint counts only once it fails on a planted violation.",
+      "sources": []
+    },
+    {
+      "id": "verify.behavioral_oracle",
+      "title": "Tests catch planted faults",
+      "scope": "component",
+      "minStrengthForPass": "executed",
+      "why": "Green tests aren't proof that a change is right; calibrated batch-only fault planting with a 25% fresh-salt slice and stratified sampling tests real behavioral catch rate.",
+      "sources": [
+        {
+          "claim": "OpenAI estimated about 30% of SWE-Bench Pro's 731 public tasks were broken, including low-coverage tests that let incomplete fixes pass.",
+          "caveat": "An audit of one benchmark, not of customer repositories.",
+          "url": "https://openai.com/index/separating-signal-from-noise-coding-evaluations"
+        }
+      ]
+    },
+    {
+      "id": "context.instructions_verified",
+      "title": "Agent instructions are accurate",
+      "scope": "repo",
+      "minStrengthForPass": "executed",
+      "why": "Agents follow AGENTS.md, rules and skills literally, so a stale command costs more than a missing one. No outcome study yet measures how much these files help.",
+      "sources": []
+    },
+    {
+      "id": "safety.execution_boundary",
+      "title": "Normal work needs no production access",
+      "scope": "repo",
+      "minStrengthForPass": "static",
+      "why": "Agents run with whatever access setup gives them, so normal work must never need production credentials.",
+      "sources": []
+    },
+    {
+      "id": "service.emulated_deps",
+      "title": "Emulated backing services are offline and resettable",
+      "scope": "component",
+      "minStrengthForPass": "clean_replay",
+      "why": "Mocked-only unit tests let broken database, cache, and queue integrations pass; two consecutive clean offline runs against local emulated services prove resettable state.",
+      "sources": []
+    },
+    {
+      "id": "service.offline_stubs",
+      "title": "External API calls use local offline stubs",
+      "scope": "component",
+      "minStrengthForPass": "clean_replay",
+      "why": "Default test suites must stay 100% offline with zero public egress, using local stubs such as WireMock, Prism, MSW, or VCR.",
+      "sources": []
+    },
+    {
+      "id": "service.boot_smoke",
+      "title": "Service boots offline and passes a live smoke check",
+      "scope": "component",
+      "minStrengthForPass": "clean_replay",
+      "why": "Unit tests can pass while the service fails to start or serve requests; booting offline, passing readiness, running a smoke path, and tearing down cleanly proves runtime health.",
+      "sources": []
+    },
+    {
+      "id": "service.migrations_and_contracts",
+      "title": "Migrations and API contracts validate cleanly",
+      "scope": "component",
+      "minStrengthForPass": "clean_replay",
+      "why": "Applying migrations from an empty emulated database and validating OpenAPI, Protobuf, GraphQL, or JSON Schema specs catches schema drift before merge.",
+      "sources": []
+    },
+    {
+      "id": "verify.held_out_changes",
+      "title": "Tests catch faults on recent real changes (Q6)",
+      "scope": "component",
+      "minStrengthForPass": "clean_replay",
+      "why": "Synthetic faults alone cannot verify real-world change coverage; scored held-out Q6 checks at least 10 recent production changes with change-level bootstrap bounds and 5 clean HEAD runs.",
+      "sources": []
+    },
+    {
+      "id": "api.external_fidelity",
+      "title": "External API stubs match pinned upstream contracts",
+      "scope": "component",
+      "minStrengthForPass": "executed",
+      "why": "Local stubs drift from real upstream APIs over time; Path A contract-pinned emulation and spec-drift verification keep offline mocks honest.",
+      "sources": []
+    },
+    {
+      "id": "api.breaking_diff",
+      "title": "Exposed APIs have no unannounced breaking changes",
+      "scope": "component",
+      "minStrengthForPass": "static",
+      "why": "Autonomous edits can accidentally break API consumers unless OpenAPI, Protobuf, GraphQL, or JSON Schema diffs check backward compatibility.",
+      "sources": []
+    },
+    {
+      "id": "safety.blast_radius",
+      "title": "Programmatic blast-radius controls are enforced",
+      "scope": "repo",
+      "minStrengthForPass": "static",
+      "why": "Delegated agent PRs require mechanical guardrails: branch protection, CODEOWNERS over sensitive paths, and minimal CI permissions with OIDC.",
+      "sources": []
+    },
+    {
+      "id": "verify.ci_parity",
+      "title": "Local checks match GitHub CI at HEAD",
+      "scope": "repo",
+      "minStrengthForPass": "outcome_validated",
+      "why": "When local checks pass while CI at HEAD fails (or vice versa), agents cannot trust their local signal before opening a PR.",
+      "sources": []
+    }
+  ],
+  "conditions": {
+    "service.emulated_deps": {
+      "check": "service.emulated_deps",
+      "scope": "component",
+      "label": "emulated backing services pass two consecutive resettable offline runs"
+    },
+    "service.offline_stubs": {
+      "check": "service.offline_stubs",
+      "scope": "component",
+      "label": "external API calls use local offline stubs with zero public egress"
+    },
+    "service.boot_smoke": {
+      "check": "service.boot_smoke",
+      "scope": "component",
+      "label": "the service boots offline, passes readiness, runs a smoke path, and exits cleanly"
+    },
+    "service.migrations_and_contracts": {
+      "check": "service.migrations_and_contracts",
+      "scope": "component",
+      "label": "database migrations apply cleanly and API specs validate with zero drift"
+    },
+    "held_out": {
+      "check": "verify.held_out_changes",
+      "scope": "component",
+      "label": "tests catch faults on recent real changes (Q6)"
+    },
+    "api.external_fidelity": {
+      "check": "api.external_fidelity",
+      "scope": "component",
+      "label": "external API stubs match pinned upstream contracts (Path A)"
+    },
+    "api.breaking_diff": {
+      "check": "api.breaking_diff",
+      "scope": "component",
+      "label": "exposed API specs pass breaking-change diff checks"
+    },
+    "safety.blast_radius": {
+      "check": "safety.blast_radius",
+      "scope": "repo",
+      "label": "branch protection, CODEOWNERS, and minimal CI permissions are enforced"
+    },
+    "ci_at_head": {
+      "check": "verify.ci_parity",
+      "scope": "repo",
+      "label": "local checks agree with CI at HEAD"
+    },
+    "revert_rate": {
+      "check": "safety.blast_radius",
+      "scope": "repo",
+      "label": "14-day agent PR revert rate stays within ceiling"
+    },
+    "isolation": {
+      "check": "safety.blast_radius",
+      "scope": "repo",
+      "label": "worktree and port isolation holds under concurrent runs"
+    }
+  },
+  "level2": [
+    "clean.offline",
+    "commands",
+    "faults",
+    "instructions",
+    "safety",
+    "lockfile",
+    "service.emulated_deps",
+    "service.offline_stubs",
+    "service.boot_smoke",
+    "service.migrations_and_contracts"
+  ],
+  "level3Conditions": [
+    "held_out",
+    "api.external_fidelity",
+    "api.breaking_diff",
+    "safety.blast_radius",
+    "ci_at_head",
+    "revert_rate"
+  ],
+  "level4Conditions": [
+    "isolation"
+  ],
+  "serviceGates": {
+    "conditions": [
+      "service.emulated_deps",
+      "service.offline_stubs",
+      "service.boot_smoke",
+      "service.migrations_and_contracts"
+    ],
+    "exemptArchetypes": [
+      "library",
+      "cli"
+    ],
+    "libraryExemption": "library_component",
+    "resettableRuns": 2
+  },
+  "scenarios": [
+    {
+      "id": "first_pr",
+      "label": "First PR",
+      "level2": [
+        "commands",
+        "instructions",
+        "safety"
+      ]
+    },
+    {
+      "id": "bug_fixes",
+      "label": "Bug fixes",
+      "level2": [
+        "clean.offline",
+        "commands",
+        "faults",
+        "safety"
+      ]
+    },
+    {
+      "id": "features",
+      "label": "Features and refactors",
+      "level2": [
+        "clean.offline",
+        "commands",
+        "faults",
+        "instructions",
+        "safety",
+        "lockfile",
+        "service.emulated_deps",
+        "service.offline_stubs",
+        "service.boot_smoke",
+        "service.migrations_and_contracts"
+      ]
+    },
+    {
+      "id": "repo_wide",
+      "label": "Repo-wide changes",
+      "level2": [
+        "clean.offline",
+        "commands",
+        "faults",
+        "safety",
+        "toolchain",
+        "lockfile"
+      ]
+    }
+  ],
+  "level3": {
+    "minAgentPRs": 20,
+    "absoluteMinAgentPRs": 10,
+    "windowDays": 28,
+    "rule": "scored-0.3",
+    "floor": "Level 3 requires >= 10 evaluated held-out Q6 tasks, Path A external-API fidelity, API breaking-change checks, blast-radius controls, CI-at-HEAD agreement, a ci-attested seal, a recorded owner, and 14-day revert rate <= 5%; optional sealed team targets apply only at Level 4",
+    "owner": "required",
+    "unmeasured": "not_measured",
+    "requireCiAttested": true,
+    "teamTargetsDecide": false,
+    "maxRevertRate": 0.05,
+    "revertWindowDays": 14,
+    "heldOut": {
+      "minTasks": 10,
+      "headRuns": 5,
+      "nonQualifierSampleSize": 10,
+      "nonQualifierFaultsPerChange": 3,
+      "minFullSuiteCatchRate": 0.65,
+      "minFullSuiteLowerBound": 0.5,
+      "minHeldBackCatchRate": 0.5,
+      "minHeldBackLowerBound": 0.35,
+      "maxCleanHeadFlakeRate": 0.1,
+      "confidence": 0.95
+    }
+  },
+  "level4": {
+    "consecutiveWindows": 2,
+    "volumeMultiplier": 2,
+    "rule": "statistical-ledger",
+    "windowDays": 28,
+    "weeklyRecheckDays": 7,
+    "requireLedger": true,
+    "requireCiAttested": true,
+    "requireIsolation": true,
+    "minAgentPRs": 20,
+    "absoluteMinAgentPRs": 10,
+    "minControlPRs": 20,
+    "minRateN": 10,
+    "parityConfidence": 0.95,
+    "parityMargin": 0.05,
+    "maxRevertRate": 0.05,
+    "revertWindowDays": 14,
+    "maxLatencyRatio": 1.5,
+    "maxLatencyExcessDays": 1,
+    "maxBacklogRatio": 1.5,
+    "maxStaleOpenRate": 0.15,
+    "defaultP90DaysToMerge": 14,
+    "adaptiveLookbackDays": [
+      90,
+      180
+    ],
+    "optionalSealedTeamTargets": true
+  },
+  "mutation": {
+    "perComponent": 5,
+    "minForPass": 10,
+    "estimate": {
+      "batch": 5,
+      "minDecided": 10,
+      "maxDecided": 30,
+      "maxPlanted": 40,
+      "strongConfidence": 0.975,
+      "strongLow": 0.5,
+      "strongRate": 0.65,
+      "weakConfidence": 0.975,
+      "weakHigh": 0.6,
+      "batchOnly": true
+    },
+    "freshSaltFraction": 0.25,
+    "stratifiedSampling": true,
+    "persistMissedSites": true,
+    "recordReach": true,
+    "targeting": "files the component's tests cover, stratified over route, handler, auth, and database files when present, most recently changed first, with a 25% fresh-salt slice"
+  },
+  "budgets": {
+    "commandTimeoutSec": 600,
+    "componentMinutes": 15,
+    "totalMinutes": 60
+  },
+  "canary": {
+    "typecheck": true,
+    "typecheckDirs": 3,
+    "lint": true
+  },
+  "outcomes": {
+    "windowDays": 28,
+    "minRateN": 10,
+    "revertDays": 14
+  },
+  "templates": {
+    "commands:lint_canary": {
+      "title": "Make {component}'s lint command catch violations in {file}",
+      "effort": "small",
+      "size": "Small: lint config in {component}",
+      "ownerRole": "Repo maintainer",
+      "why": "The lint command for {component} passed with a lint violation planted in {file}, so it doesn't catch issues in that file.",
+      "doneWhen": "An audit after the change sees the lint command fail on a planted lint violation in {component}, and pass once it is removed.",
+      "steps": [
+        {
+          "title": "Reproduce it",
+          "detail": "Add a lint violation to {file} and run `{command}` from {cwd}. It should fail; today it passes."
+        },
+        {
+          "title": "Enable lint coverage",
+          "detail": "Include {file} and the rest of {component}'s source in the linter config and ensure the lint script exits non-zero on errors."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Remove the test violation and run a new audit."
+        }
+      ]
+    },
+    "service.emulated_deps": {
+      "title": "Run {component}'s backing services locally with resettable offline state",
+      "effort": "medium",
+      "size": "Medium: local compose sidecars or test environment config",
+      "ownerRole": "Component owner",
+      "why": "{component} depends on backing infrastructure that isn't proven across two consecutive clean offline runs.",
+      "doneWhen": "A new audit runs {component}'s tests twice consecutively offline against local emulated services and both runs pass.",
+      "steps": [
+        {
+          "title": "Declare local sidecars",
+          "detail": "Add `.agent-readiness/compose.test.yml` or `.cursor/environment.json` services with ephemeral tmpfs storage on an internal network."
+        },
+        {
+          "title": "Reset state between runs",
+          "detail": "Ensure test setup resets database/cache/queue state cleanly so two back-to-back runs pass identically."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Run a new audit to confirm two consecutive offline runs pass."
+        }
+      ]
+    },
+    "service.offline_stubs": {
+      "title": "Stub external API calls locally in {component}'s test suite",
+      "effort": "medium",
+      "size": "Medium: local HTTP/RPC stub wiring",
+      "ownerRole": "Component owner",
+      "why": "{component}'s test suite reaches external APIs instead of running offline against local stubs.",
+      "doneWhen": "A new audit runs {component}'s standard test suite with zero public egress using local stubs (WireMock, Prism, MSW, or VCR).",
+      "steps": [
+        {
+          "title": "Replace live outbound calls",
+          "detail": "Point external API clients at local WireMock, Prism, MSW, or VCR fixtures during default test runs."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Run a new audit with the network cut to confirm zero public egress."
+        }
+      ]
+    },
+    "service.boot_smoke": {
+      "title": "Verify {component} boots offline and passes a live smoke check",
+      "effort": "medium",
+      "size": "Medium: start command, readiness probe, and smoke path",
+      "ownerRole": "Component owner",
+      "why": "Unit tests can pass while {component} fails to boot or serve requests in an offline environment.",
+      "doneWhen": "A new audit boots {component} offline, passes its readiness probe, exercises at least one live smoke path, and shuts down with zero orphan processes.",
+      "steps": [
+        {
+          "title": "Wire start and readiness",
+          "detail": "Declare the start command and readinessProbe in `.agent-readiness/policy.json` (or package scripts) and verify clean SIGTERM shutdown."
+        },
+        {
+          "title": "Add a live smoke path",
+          "detail": "Exercise at least one real HTTP, gRPC, UI, or worker path hitting local emulated state."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Run a new audit to confirm offline boot, smoke pass, and zero-orphan teardown."
+        }
+      ]
+    },
+    "service.migrations_and_contracts": {
+      "title": "Verify database migrations and API specs in {component}",
+      "effort": "medium",
+      "size": "Medium: migration command and schema validation",
+      "ownerRole": "Component owner",
+      "why": "{component}'s database migrations or declared API specs (OpenAPI, Protobuf, GraphQL, JSON Schema) failed validation or drifted.",
+      "doneWhen": "A new audit applies migrations cleanly from an empty emulated database and validates all declared API specs with zero drift.",
+      "steps": [
+        {
+          "title": "Verify migrations from scratch",
+          "detail": "Ensure the migration script applies cleanly against a fresh empty local database."
+        },
+        {
+          "title": "Fix API spec validation",
+          "detail": "Keep OpenAPI, Protobuf, GraphQL, or JSON Schema specs valid and synchronized with implementation."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Run a new audit to confirm migrations and contracts pass."
+        }
+      ]
+    },
+    "held_out": {
+      "title": "Improve {component}'s test suite against recent historical changes",
+      "effort": "large",
+      "size": "Large: regression tests across recent production changes",
+      "ownerRole": "Component owner",
+      "why": "Scored held-out Q6 verification requires at least 10 recent production changes with strong full-suite and held-back catch rates and a stable clean HEAD baseline.",
+      "doneWhen": "A new audit meets Q6 thresholds (full-suite catch >= 65% / LB >= 50%, held-back >= 50% / LB >= 35%, clean HEAD flake <= 10%) over >= 10 tasks.",
+      "steps": [
+        {
+          "title": "Eliminate baseline flakiness",
+          "detail": "Make 5 consecutive clean HEAD test runs pass reliably."
+        },
+        {
+          "title": "Strengthen behavioral assertions",
+          "detail": "Ensure existing suites catch regressions even when a change's own new tests are held back."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Run a new audit with `--held-out`."
+        }
+      ]
+    },
+    "api.external_fidelity": {
+      "title": "Pin and verify external API contracts for {component}",
+      "effort": "medium",
+      "size": "Medium: contract pinning and spec-drift verification",
+      "ownerRole": "Component owner",
+      "why": "Local stubs for external APIs in {component} are not pinned to versioned upstream contracts with drift checks.",
+      "doneWhen": "A new audit confirms Path A contract-pinned local emulation with zero spec drift.",
+      "steps": [
+        {
+          "title": "Pin upstream contract specs",
+          "detail": "Commit versioned upstream contract specs and declare `externalApis: \"contract_pinned\"` and `contractPath` in `.agent-readiness/policy.json`."
+        },
+        {
+          "title": "Verify stub alignment",
+          "detail": "Validate local stubs against the pinned contract so schema drift fails the check."
+        }
+      ]
+    },
+    "api.breaking_diff": {
+      "title": "Resolve API breaking changes in {component}",
+      "effort": "medium",
+      "size": "Medium: backward-compatible API evolution",
+      "ownerRole": "Component owner",
+      "why": "API diff checks detected backward-incompatible changes in {component}'s OpenAPI, Protobuf, GraphQL, or JSON Schema specs.",
+      "doneWhen": "A new audit confirms zero breaking API spec changes against the base ref.",
+      "steps": [
+        {
+          "title": "Inspect the breaking diff",
+          "detail": "Review removed endpoints, narrowed fields, or incompatible type changes in the reported spec files."
+        },
+        {
+          "title": "Keep APIs backward compatible",
+          "detail": "Version or deprecate endpoints cleanly rather than breaking existing callers."
+        }
+      ]
+    },
+    "safety.blast_radius": {
+      "title": "Enforce branch protection, CODEOWNERS, and minimal CI permissions",
+      "effort": "small",
+      "size": "Small: repository governance and workflow permissions",
+      "ownerRole": "Security owner",
+      "why": "Level 3 requires programmatic blast-radius controls: protected default branch, CODEOWNERS over sensitive paths, and minimal CI job permissions with OIDC.",
+      "doneWhen": "A new audit confirms branch protection, sensitive-path CODEOWNERS coverage, and minimal CI permissions/OIDC.",
+      "steps": [
+        {
+          "title": "Protect the default branch",
+          "detail": "Require pull requests and status checks before merge and disable force pushes."
+        },
+        {
+          "title": "Cover sensitive paths in CODEOWNERS",
+          "detail": "Add owners for `.cursor/`, `.agent-readiness/`, auth, migrations, and infrastructure paths."
+        },
+        {
+          "title": "Scope CI permissions",
+          "detail": "Declare explicit minimal `permissions:` blocks in workflows and prefer OIDC over long-lived static deploy secrets."
+        }
+      ]
+    },
+    "ci_at_head": {
+      "title": "Align local checks with GitHub CI at HEAD",
+      "effort": "small",
+      "size": "Small: CI workflow and local command alignment",
+      "ownerRole": "Repo maintainer",
+      "why": "Local checks and GitHub CI status at HEAD disagree or CI at HEAD has not passed.",
+      "doneWhen": "A new audit confirms local checks and CI at HEAD both pass in agreement.",
+      "steps": [
+        {
+          "title": "Compare local and CI commands",
+          "detail": "Inspect failing CI check runs at HEAD and align local contract commands with CI."
+        },
+        {
+          "title": "Verify green CI at HEAD",
+          "detail": "Confirm all required CI checks pass on the audited commit."
+        }
+      ]
+    },
+    "revert_rate": {
+      "title": "Bring agent PR 14-day revert rate within the Level 3 ceiling",
+      "effort": "medium",
+      "size": "Medium: test and review quality improvements",
+      "ownerRole": "Engineering lead",
+      "why": "Merged agent PRs exceeded the 5% 14-day revert-rate ceiling.",
+      "doneWhen": "A new audit measures the 14-day agent PR revert rate at or below 5%.",
+      "steps": [
+        {
+          "title": "Review reverted agent PRs",
+          "detail": "Identify failure patterns in reverted PRs and add regression tests or smoke checks covering them."
+        },
+        {
+          "title": "Re-measure",
+          "detail": "Confirm the 14-day revert rate stays at or below 5% in the next window."
+        }
+      ]
+    },
+    "isolation": {
+      "title": "Remove fixed ports and shared paths so worktrees run in isolation",
+      "effort": "small",
+      "size": "Small: dynamic ports and worktree-relative paths",
+      "ownerRole": "Repo maintainer",
+      "why": "Level 4 requires concurrent worktree and port isolation so parallel agent runs never collide.",
+      "doneWhen": "A new audit reports the worktree and port isolation check as passing.",
+      "steps": [
+        {
+          "title": "Make ports and paths configurable",
+          "detail": "Replace hardcoded localhost ports and machine-specific absolute paths in scripts and compose files with environment-overridable defaults."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Run a new audit to confirm the isolation check passes."
+        }
+      ]
+    }
+  },
+  "notAssessed": [
+    "The quality of error messages",
+    "How easily code can be found",
+    "Controlled external-sandbox egress proxy for live third-party vendor APIs (planned for 0.4)"
+  ]
+}

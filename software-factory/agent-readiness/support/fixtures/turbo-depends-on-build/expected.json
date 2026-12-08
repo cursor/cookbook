@@ -8,7 +8,9 @@
         "app": 0,
         "core": 2
       },
-      "top": [],
+      "top": [
+        "safety.blast_radius:repo"
+      ],
       "startNow": "delegate:core",
       "noBlocker": false,
       "safety": "pass",

@@ -21,6 +21,12 @@ export function isNonHermeticScript(script: string): boolean {
   return NON_HERMETIC_SCRIPT.test(script);
 }
 
+const NON_HERMETIC_CMD = /(?:^|[\s/:._=-])(e2e|integration|functional|acceptance|browser|playwright|selenium|cypress|docker|compose|live|smoke|benchmark|bench|fuzz)(?:$|[\s/:._=-])/i;
+
+export function isNonHermeticCommand(cmd: string): boolean {
+  return NON_HERMETIC_CMD.test(cmd);
+}
+
 export function isSecondaryCiTestSource(source: string): boolean {
   return workflowRank(source.replace(/:\d+$/, "")) >= 2;
 }
@@ -406,6 +412,12 @@ const TEST_TARGET_NAME = /(^|[-_/:.])(test|tests|spec|specs|check|verify|unit|ci
 const STRONG_TEST_NAME = /(^|[-_/:.])(test|tests|spec|specs|unit)([-_/:.]|$)/i;
 const NON_TEST_TARGET = /(^|[-_/:.])(lint|fmt|format|style|clean|build|compile|install|restore|deps|docs|publish|release|deploy|docker|bench|setup|bootstrap|prepare|codegen|generate)([-_/:.]|$)/i;
 const MAKE_CMD = /^make(?:\s+(?:-[CfIoW]\s+\S+|-j\d*|-[a-zA-Z]+|--[\w-]+(?:=\S+)?|[A-Za-z_]\w*=\S+))*(?:\s+([\w./-]+))?(?:\s|$)/;
+
+export function isMakeTestInvocation(body: string): boolean {
+  const m = body.match(MAKE_CMD);
+  if (!m?.[1]) return false;
+  return TEST_TARGET_NAME.test(m[1]) && (!NON_TEST_TARGET.test(m[1]) || STRONG_TEST_NAME.test(m[1]));
+}
 
 // Finds a runnable `make <target>` test command in CI for `path`.
 export function ciMakeTest(steps: CiCommand[], tree: string, path: string, runnerRe?: RegExp): { command: string; target: string; source: string; env: Record<string, string> } | null {

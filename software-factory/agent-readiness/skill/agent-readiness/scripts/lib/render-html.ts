@@ -1,4 +1,4 @@
-import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, fmtDuration, levelResult, levelShort, changeMove, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, stateWord, stepOf, waiverHint } from "./format.ts";
+import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, baselineMove, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, changeMove, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, levelDefinition, levelText, list, markedLevel, nextMove, notAssessedLine, nowLevelText, pageNumbers, shortReason, signalsNote, stateWord, stepOf, unownedLine, waiverHint } from "./format.ts";
 import type { Level, ReportJson } from "./types.ts";
 
 // report.html: the same sealed report.json as report.md, as one self-contained page. Inline CSS and
@@ -117,7 +117,7 @@ main>section{break-inside:auto}.step,.lvl,.move,.numbers,tr{break-inside:avoid}h
 function ladderText(r: ReportJson): string {
   const here = markedLevel(r);
   const stops = ([0, 1, 2, 3, 4] as Level[]).map((l) => {
-    const t = `${l} ${esc(r.scale[l].plain)}${isExperimental(l) ? " (experimental)" : ""}`;
+    const t = `${l} ${esc(r.scale[l].plain)}${isExperimental(l, r) ? " (experimental)" : ""}`;
     return l === here ? `<b>${t}</b>` : t;
   });
   return `<p class="ladder-text small">Level ladder: ${stops.join(" → ")}${here === null ? " (no level marked)" : ""}</p>`;
@@ -125,19 +125,20 @@ function ladderText(r: ReportJson): string {
 
 function ladderSvg(r: ReportJson, width = 900): string {
   const here = markedLevel(r);
+  const scored34 = levels3And4Scored(r);
   const h = 74;
   const pad = 48;
   const step = (width - pad * 2) / 4;
   const x = (l: number) => pad + l * step;
   const y = 22;
   const parts: string[] = [];
-  parts.push(`<line x1="${x(0)}" y1="${y}" x2="${x(2)}" y2="${y}" stroke="var(--mark)" stroke-width="2"/>`);
-  parts.push(`<line x1="${x(2)}" y1="${y}" x2="${x(4)}" y2="${y}" stroke="var(--mark)" stroke-width="2" stroke-dasharray="4 5"/>`);
+  parts.push(`<line x1="${x(0)}" y1="${y}" x2="${x(scored34 ? 4 : 2)}" y2="${y}" stroke="var(--mark)" stroke-width="2"/>`);
+  if (!scored34) parts.push(`<line x1="${x(2)}" y1="${y}" x2="${x(4)}" y2="${y}" stroke="var(--mark)" stroke-width="2" stroke-dasharray="4 5"/>`);
   if (here !== null && here > 0) parts.push(`<line x1="${x(0)}" y1="${y}" x2="${x(here)}" y2="${y}" stroke="var(--accent)" stroke-width="4"/>`);
   for (const s of r.scale) {
     const on = here !== null && s.level <= here;
     const cur = s.level === here;
-    const exp = isExperimental(s.level);
+    const exp = isExperimental(s.level, r);
     parts.push(`<g><title>${esc(`Level ${s.level}, ${s.name}${exp ? " (experimental)" : ""}: ${s.meaning}`)}</title><circle cx="${x(s.level)}" cy="${y}" r="${cur ? 12 : 8}" fill="${on ? "var(--accent)" : "var(--surface)"}" stroke="${on ? "var(--accent)" : "var(--mark)"}" stroke-width="2"${exp && !on ? ' stroke-dasharray="3 3"' : ""}/>`);
     parts.push(`<text x="${x(s.level)}" y="${y + 4}" text-anchor="middle" font-size="${cur ? 12 : 10}" font-weight="700" ${on ? 'style="fill:var(--on-accent)"' : 'class="m"'}>${s.level}</text></g>`);
     parts.push(`<text x="${x(s.level)}" y="${y + 32}" text-anchor="middle" font-size="12" ${cur ? 'font-weight="700"' : 'class="m"'}>${esc(s.name)}</text>`);
@@ -214,8 +215,9 @@ function evLinks(ids: string[]): string {
 function changeLine(r: ReportJson): string | null {
   const move = changeMove(r);
   if (!move) return null;
+  const base = baselineMove(r);
   const closed = r.progress!.closed.length;
-  return `${move}${closed ? ` · ${closed} ${closed === 1 ? "step" : "steps"} closed` : ""}`;
+  return `${move}${base ? ` (${base})` : ""}${closed ? ` · ${closed} ${closed === 1 ? "step" : "steps"} closed` : ""}`;
 }
 
 // What holds a component where it is, and the step that moves it.
@@ -236,7 +238,8 @@ function summary(r: ReportJson): string {
   out.push(`<p class="headline">${esc(ex.headline)}</p>`);
   out.push(`<div class="ladder">${ladderSvg(r)}</div>`, ladderText(r));
   const def = levelDefinition(r);
-  out.push(`<p class="def">${def ? `${esc(def)} ` : "No level is marked: this audit couldn't give one. "}${esc(EXPERIMENTAL_NOTE)}${(markedLevel(r) ?? 0) >= 3 && r.details.levelRules.levels3and4 ? ` ${esc(r.details.levelRules.levels3and4)}.` : ""}</p>`);
+  const expNote = levels3And4Scored(r) ? "" : esc(EXPERIMENTAL_NOTE);
+  out.push(`<p class="def">${def ? `${esc(def)}${expNote ? " " : ""}` : `No level is marked: this audit couldn't give one.${expNote ? " " : ""}`}${expNote}${(markedLevel(r) ?? 0) >= 3 && r.details.levelRules.levels3and4 ? ` ${esc(r.details.levelRules.levels3and4)}.` : ""}</p>`);
   const move = nextMove(r);
   if (move) {
     out.push(`<div class="move" id="next-move"><p class="what">Next move${move.step !== null ? ` · step ${move.step}` : ""}${move.experimental ? ' <span class="exp">experimental</span>' : ""}</p><h3>${inline(move.title)}</h3><p>${inline(move.unlocks)}</p><dl class="facts"><dt>Effort and owner</dt><dd>${inline(move.effort)}</dd>${move.decision ? `<dt>Decision</dt><dd>${inline(move.decision)}.</dd>` : ""}</dl><p class="small" style="margin:var(--s-3) 0 0"><a href="#${anchor(move.itemId)}">How to do it, and the evidence</a></p></div>`);
@@ -258,6 +261,8 @@ function summary(r: ReportJson): string {
     }
     out.push(`</tbody></table><p class="legend">Share of changes: the component's share of changed files over the last 90 days.</p>`);
   } else if (ex.unassessed) out.push(`<p class="note"><strong>Not assessed:</strong> ${esc(ex.unassessed.text)}.${supportHref(ex.unassessed.supportDoc)}</p>`);
+  const unowned = unownedLine(r);
+  if (unowned) out.push(`<p class="note"><strong>Unowned changes:</strong> ${esc(unowned)}.</p>`);
   const assumed = assumptionLines(r);
   if (assumed) out.push(`<details class="note"><summary>What this audit assumed</summary><dl class="facts">${assumed.map((a) => `<dt>${esc(a.label)}</dt><dd>${inline(a.text)}</dd>`).join("")}</dl></details>`);
   if (history.length > 2) out.push(`<div style="margin-top:var(--s-5)">${trendSvg(history.map((h) => ({ date: h.date, level: h.repoLevel, kind: h.kind, result: h.result })))}<p class="legend">Repo level at each audit and recheck, ${esc(fmtShortDate(history[0].date))} to ${esc(fmtShortDate(history[history.length - 1].date))}. A cross marks a failed recheck.</p></div>`);
@@ -295,10 +300,11 @@ function needle(r: ReportJson): string {
     const n = stepOf(r, a.itemId);
     const item = r.roadmap.items.find((x) => x.id === a.itemId);
     const order = a.startNow ? "can start now" : i === 0 ? "do first" : "then";
-    out.push(`<li class="step" id="${anchor(a.itemId)}"><div class="n"><b>Step ${n ?? a.rank}</b>${order}</div><div><h3>${inline(a.title)}${isExperimental(item?.level) ? '<span class="exp">experimental</span>' : ""}</h3>`);
+    out.push(`<li class="step" id="${anchor(a.itemId)}"><div class="n"><b>Step ${n ?? a.rank}</b>${order}</div><div><h3>${inline(a.title)}${isExperimental(item?.level, r) ? '<span class="exp">experimental</span>' : ""}</h3>`);
     // A narrated gap can say more than the title; when it is the title, only what it blocks is new.
     if (gap) out.push(`<div class="small muted">${gap.text === a.title.replace(/`/g, "") ? "" : `${esc(gap.text)}. `}${esc(gap.blocks)}.</div>`);
     out.push(`<p class="unlocks">${inline(a.movesTheNeedle)}</p><dl class="facts"><dt>Effort and owner</dt><dd>${inline(a.effortAndOwner)}</dd><dt>Why it matters</dt><dd>${inline(a.why)}</dd>`);
+    if (a.risk) out.push(`<dt>Risk</dt><dd>${esc(a.risk.level)} — ${esc(a.risk.rationale)}</dd>`);
     if (a.decision) out.push(`<dt>Decision</dt><dd>${inline(a.decision)}.</dd>`);
     if (a.dependsOn.length) out.push(`<dt>Depends on</dt><dd>${inline(list(a.dependsOn))}</dd>`);
     const hint = waiverHint(r, a.itemId);
@@ -307,8 +313,20 @@ function needle(r: ReportJson): string {
     out.push(`<dt>Done when</dt><dd>${inline(a.doneWhen)} <a href="#how-${anchor(a.itemId)}">How to do it</a></dd></dl></div></li>`);
   });
   if (r.actions.length) out.push(`</ol>`);
+  const engGaps = r.details.engineeringGaps ?? [];
+  if (engGaps.length) {
+    out.push(`<h3>Engineering gaps worth fixing next</h3><ul class="changes">`);
+    for (const g of engGaps) out.push(`<li><strong>${inline(g.title)}:</strong> ${inline(g.why)} <strong>Team payoff:</strong> ${inline(g.payoff)} <strong>Next step:</strong> ${inline(g.action)}</li>`);
+    out.push(`</ul>`);
+  }
+  const nonBlockingGuidance = r.details.safetyGuidance ?? [];
+  if ((markedLevel(r) ?? 0) >= 2 && nonBlockingGuidance.length) {
+    out.push(`<h3>Non-blocking safety items: fix, waive, or ignore</h3><ul class="changes">`);
+    for (const g of nonBlockingGuidance) out.push(`<li><strong>${esc(g.subject)}</strong> (${esc(g.detail)}) — recommended: <strong>${esc(g.recommended)}</strong>. Fix: ${inline(g.fix)} Waive: ${inline(g.waive)} Ignore: ${inline(g.ignore)}</li>`);
+    out.push(`</ul>`);
+  }
   const noResults = r.maturity.outcome === "not_assessed";
-  if (r.actions.length === 0) out.push(`<p>${esc(r.maturity.assessedComponents === 0 ? "No actions can be planned yet: no component could be assessed, so nothing was checked." : noResults ? "No actions can be planned yet: this audit has no real check results to plan from." : r.maturity.outcome === "blocked" ? `No actions are open: nothing in the repo blocks Level ${r.maturity.level + 1}. Proving it needs a rerun where this machine's limits don't apply, such as CI with Docker.` : "No actions are open.")}</p>`);
+  if (r.actions.length === 0) out.push(`<p>${esc(r.maturity.assessedComponents === 0 ? "No actions can be planned yet: no component could be assessed, so nothing was checked." : noResults ? "No actions can be planned yet: this audit has no real check results to plan from." : r.maturity.outcome === "blocked" ? `No actions are open: nothing in the repo blocks Level ${(r.maturity.level ?? 0) + 1}. Proving it needs a rerun where this machine's limits don't apply, such as CI with Docker.` : "No actions are open.")}</p>`);
   out.push(`</section>`);
   return out.join("");
 }
@@ -326,7 +344,7 @@ function roadmap(r: ReportJson): string {
       const state = here !== null && here >= L ? "reached" : (here ?? -1) + 1 === L ? "next" : "later";
       const needs = L === 1 ? r.details.levelRules.level1 : L === 2 ? r.details.levelRules.level2 : `Level ${L} means: ${s.meaning.charAt(0).toLowerCase()}${s.meaning.slice(1).replace(/\.$/, "")}`;
       const items = groupedSteps(r.roadmap.items.filter((i) => i.level === L));
-      out.push(`<div class="lvl ${state}"><div class="tag">${state}${isExperimental(L) ? '<br><span class="exp" style="margin:0">experimental</span>' : ""}</div><div><h3>Level ${L}, ${esc(s.plain)}</h3><div class="small muted">${esc(needs)}.${L >= 3 && r.details.levelRules.levels3and4 ? ` ${esc(r.details.levelRules.levels3and4)}.` : ""}</div>`);
+      out.push(`<div class="lvl ${state}"><div class="tag">${state}${isExperimental(L, r) ? '<br><span class="exp" style="margin:0">experimental</span>' : ""}</div><div><h3>Level ${L}, ${esc(s.plain)}</h3><div class="small muted">${esc(needs)}.${L >= 3 && r.details.levelRules.levels3and4 ? ` ${esc(r.details.levelRules.levels3and4)}.` : ""}</div>`);
       if (items.length) out.push(`<ul>${items.map((g) => `<li><strong>Step ${g.orders.length > 1 ? `${g.orders[0]} to ${g.orders[g.orders.length - 1]}` : g.orders[0]}${g.done ? ", done" : ""}:</strong> ${inline(g.title)} <span class="status">· unlocks ${inline(g.unlocks)} · ${esc(g.statusText)}</span></li>`).join("")}</ul>`);
       else if (state !== "reached") out.push(`<p class="small muted" style="margin:var(--s-1) 0 0">${state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached."}</p>`);
       out.push(`</div></div>`);
@@ -377,6 +395,10 @@ function explanationsHtml(r: ReportJson): string {
   if (ins) out.push(`<details><summary>Agent instructions: every item</summary>${ins}</details>`);
   const saf = table(["safety"]);
   if (saf) out.push(`<h4>Safety findings</h4>${saf}`);
+  const guidance = r.details.safetyGuidance ?? [];
+  if (guidance.length) {
+    out.push(`<h4>Non-blocking safety guidance (fix / waive / ignore)</h4><table><thead><tr><th>Finding</th><th>Recommended</th><th>Fix</th><th>Waive</th><th>Ignore</th></tr></thead><tbody>${guidance.map((g) => `<tr><td><code>${esc(g.subject)}</code><br><span class="small muted">${esc(g.detail)}</span></td><td><strong>${esc(g.recommended)}</strong></td><td class="small">${inline(g.fix)}</td><td class="small">${inline(g.waive)}</td><td class="small">${inline(g.ignore)}</td></tr>`).join("")}</tbody></table>`);
+  }
   const w = r.waivers;
   if (w) {
     out.push(`<h4>Waivers</h4><p class="small">Read from <code>${esc(w.file)}</code> at the audited commit, never from the working copy. A waiver can't cover a Level 1 check.${w.ignored ? ` ${esc(w.ignored)}.` : ""}</p>`);
@@ -404,7 +426,7 @@ function details(r: ReportJson): string {
     const src = c.sources.map((s) => ` ${esc(s.claim)} ${esc(s.caveat)} (<a href="${esc(s.url)}">source</a>)`).join("");
     out.push(`<tr><td>${esc(c.name)}<br><code class="id">${esc(c.id)}</code></td><td>${esc(c.why)}<span class="small muted">${src}</span></td><td><span class="${cls}"><strong>${word}</strong></span>${empty ? "" : `: ${esc(c.result)}`}</td><td>${evLinks(c.evidence)}</td></tr>`);
   }
-  out.push(`</tbody></table><p class="small muted">Not assessed by this rubric version, which is different from unknown: ${esc(list(r.details.notAssessed.map((n) => n.charAt(0).toLowerCase() + n.slice(1))))}.</p>`);
+  out.push(`</tbody></table><p class="small muted">${esc(notAssessedLine(r))}</p>`);
   const comps = r.components;
   const cellLevel = (level: Level | null, couldBe: Level | null, unproven = false, status?: string) => levelResult({ level, couldBe, unproven, status }, (l) => `${l} ${r.scale[l].name}`);
   out.push(`<h3>Levels by component</h3><p class="small">Repo shape: ${esc(comps.shape === "sampled_monorepo" ? "monorepo, sampled (only the most active supported components are assessed)" : comps.shape)}.</p><table><thead><tr><th>Component</th><th>Path</th><th>Toolchain</th><th class="num" style="width:70px">Share</th><th>Level</th></tr></thead><tbody>`);
@@ -415,7 +437,11 @@ function details(r: ReportJson): string {
   for (const c of comps.excluded) out.push(`<tr><td><code>${esc(c.id)}</code></td><td><code>${esc(c.path)}</code></td><td>${esc(c.toolchain)}</td><td class="num">${c.reason.startsWith("not a component") ? "n/a" : `${Math.round(c.changeShare * 100)}%`}</td><td>not assessed: ${esc(c.reason)}</td></tr>`);
   const noResults = r.maturity.outcome === "not_assessed";
   out.push(`</tbody></table><p class="small">Repo level: ${esc(levelResult({ level: noResults ? null : r.maturity.level, couldBe: null, unproven: r.maturity.unproven, status: r.maturity.status }, (l) => `${l} ${r.scale[l].name}`))}. ${esc(r.maturity.rule)}</p>`);
-  if (r.maturity.capReasons.length) out.push(`<p class="small">${esc(r.maturity.unproven ? "What keeps Level 1 unproven on this machine:" : `What holds the repo at Level ${r.maturity.level}:`)}</p><ul class="small">${r.maturity.capReasons.map((c) => `<li>${c.component === "*" ? "Repo" : `<code>${esc(c.component)}</code>`}: ${esc(c.label)}, ${esc(stateWord(c.state))} (${esc(c.reason)}).</li>`).join("")}</ul>`);
+  const unowned = unownedLine(r);
+  if (unowned) out.push(`<p class="small"><strong>Unowned code share:</strong> ${esc(unowned)}.</p>`);
+  const reach = faultReachLine(r);
+  if (reach) out.push(`<p class="small">${esc(reach)}</p>`);
+  if (r.maturity.capReasons.length) out.push(`<p class="small">${esc(r.maturity.unproven ? "What keeps Level 1 unproven on this machine:" : `What holds the repo at Level ${r.maturity.level ?? 0}:`)}</p><ul class="small">${r.maturity.capReasons.map((c) => `<li>${c.component === "*" ? "Repo" : `<code>${esc(c.component)}</code>`}: ${esc(c.label)}, ${esc(stateWord(c.state))} (${esc(c.reason)}).</li>`).join("")}</ul>`);
   out.push(`<p class="small"><strong>Standard level:</strong> ${esc(r.details.levelRules.level1)}. ${esc(r.details.levelRules.level2)}.${r.details.levelRules.scenarios.map((s) => ` <strong>${esc(s.label)} scenario:</strong> ${esc(s.bar)}.`).join("")}</p>`);
   const oc = r.details.outcomes;
   out.push(`<h3>Agent PR outcomes</h3>`);
@@ -434,7 +460,7 @@ function details(r: ReportJson): string {
   } else out.push(`<p class="small muted">Not measured: give the audit read access to pull requests (the external-systems tier) and run <code>readiness outcomes</code>.</p>`);
   const ho = r.details.heldOut;
   if (ho) {
-    out.push(`<h3>Held-out check on recent changes (reported, not scored)</h3><p class="small">${esc(ho.note)}</p><ul class="small">${ho.components.map((c) => `<li><code>${esc(c.component)}</code>: ${esc(c.summary)}</li>`).join("")}</ul>`);
+    out.push(`<h3>${ho.scored ? "Held-out check on recent changes (Q6, scored for Level 3)" : "Held-out check on recent changes (reported, not scored)"}</h3><p class="small">${esc(ho.note)}</p><ul class="small">${ho.components.map((c) => `<li><code>${esc(c.component)}</code>: ${esc(c.summary)}</li>`).join("")}</ul>`);
     const rows = ho.components.flatMap((c) => c.tasks.map((t) => `<tr><td><code>${esc(c.component)}</code></td><td><code class="id">${esc(t.commit.slice(0, 7))}</code> ${esc(t.subject)}</td><td>${esc(t.date)}</td><td>${esc(t.text)}</td><td>${esc(t.withTestsText)}</td><td>${esc(t.heldBackText)}</td></tr>`));
     if (rows.length) out.push(`<table><thead><tr><th>Component</th><th>Change</th><th style="width:90px">Date</th><th>Result</th><th>Faults on its lines, with its tests</th><th>Held back</th></tr></thead><tbody>${rows.join("")}</tbody></table>`);
   }
@@ -470,11 +496,19 @@ function about(r: ReportJson): string {
 
 export function renderHtml(r: ReportJson): string {
   const notices = (r.notices ?? []).map((n) => `<p class="notice" role="alert"><strong>Action needed:</strong> ${esc(n.text)}</p>`).join("");
+  const scopeList = r.audit.scopePaths?.length ? r.audit.scopePaths : r.audit.scopePath ? [r.audit.scopePath] : [];
+  const scopeBanner =
+    r.audit.topic || scopeList.length > 0
+      ? `<p class="note">${[
+          ...(r.audit.topic ? [`<strong>Topic:</strong> ${esc(r.audit.topic)}`] : []),
+          ...(scopeList.length > 0 ? [`<strong>Scope:</strong> ${scopeList.map((s) => `<code>${esc(s)}</code>`).join(", ")}`] : []),
+        ].join(" | ")}</p>`
+      : "";
   const keyed = !/unkeyed/.test(r.audit.sealStatus);
   return [
     "<!doctype html>",
     `<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light"><title>Agent readiness: ${esc(r.repo)}</title><style>${CSS}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}</style></head>`,
-    `<body><input type="checkbox" id="theme" class="theme-switch"><div class="theme"><div class="page"><header><h1>Agent readiness: ${esc(r.repo)}</h1><div class="meta"><span class="when">${esc(fmtDate(r.audit.date))}</span><label for="theme" class="toggle"><span class="knob" aria-hidden="true"></span>Dark mode</label></div></header>${r.preview ? `<p class="note">${esc(r.preview)}</p>` : ""}${notices}<main>`,
+    `<body><input type="checkbox" id="theme" class="theme-switch"><div class="theme"><div class="page"><header><h1>Agent readiness: ${esc(r.repo)}</h1><div class="meta"><span class="when">${esc(fmtDate(r.audit.date))}</span><label for="theme" class="toggle"><span class="knob" aria-hidden="true"></span>Dark mode</label></div></header>${r.preview ? `<p class="note">${esc(r.preview)}</p>` : ""}${notices}${scopeBanner}<main>`,
     summary(r),
     improved(r),
     needle(r),

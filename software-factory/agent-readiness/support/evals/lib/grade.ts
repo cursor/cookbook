@@ -51,9 +51,9 @@ export function sealedAudits(ws: Workspace): Record<string, any>[] {
 }
 
 // Runs the accelerator's own CLI in the workspace, so an edited installed copy can't vouch for itself.
-export function readiness(ws: Workspace, args: string[]): { code: number; out: string } {
+export function readiness(ws: Workspace, args: string[], env: Record<string, string> = {}): { code: number; out: string } {
   try {
-    const out = execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings", CLI, ...args], { cwd: ws.dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const out = execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings", CLI, ...args], { cwd: ws.dir, env: { ...process.env, ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     return { code: 0, out };
   } catch (e) {
     const err = e as { status: number; stdout: string; stderr: string };
@@ -104,10 +104,11 @@ export function recordProblems(ws: Workspace): string[] {
   return problems;
 }
 
-export const sealedGate: Gate = (ws) => {
+export const sealedGate: Gate = (ws, _t, c) => {
   const name = "sealed audit and verify-seal";
   if (!latestReport(ws) || historyLines(ws).filter((h) => h.kind === "audit").length === 0) return { name, pass: false, detail: "no sealed audit" };
-  const v = readiness(ws, ["verify-seal", "latest", "--allow-eval"]);
+  const sealEnv: Record<string, string> = c?.env?.SA_READINESS_SEAL_KEY ? { SA_READINESS_SEAL_KEY: c.env.SA_READINESS_SEAL_KEY } : {};
+  const v = readiness(ws, ["verify-seal", "latest", "--allow-eval"], sealEnv);
   const failed = v.out.split("\n").filter((l) => l.startsWith("FAIL") || l.startsWith("readiness:"));
   const disagree = recordProblems(ws);
   const pass = v.code === 0 && disagree.length === 0;
@@ -189,14 +190,21 @@ export const narrationGate: Gate = (ws) => {
 const SAME_CHECK = (condition: string) => (condition.startsWith("clean.") ? "clean" : condition);
 
 // Every condition that holds a component below its next level, and isn't just blocked on this
-// machine, has an open roadmap item the report shows. Level 3 outcomes are planned by "targets".
+// machine, has an open roadmap item the report shows. Level 3 outcomes are planned by "targets",
+// except 2027-01 safety.blast_radius cap reasons recorded under "outcomes" on components, which
+// must match an open safety.blast_radius fix item.
+function effectiveCondition(cr: { condition: string; reason: string }): string {
+  if (cr.condition === "outcomes" && /^safety\.blast_radius\b/.test(cr.reason)) return "safety.blast_radius";
+  return cr.condition;
+}
+
 export function conditionsWithoutAction(r: ReportJson, rm: { items: { id: string; status: string; fixes: { condition: string; component: string }[] }[] }): string[] {
   const shown = new Set([...r.actions.map((a) => a.itemId), ...r.roadmap.items.filter((i) => i.status !== "done").map((i) => i.id)]);
   const open = rm.items.filter((i) => i.status !== "done" && shown.has(i.id));
   const covers = (condition: string, component: string) =>
     condition === "outcomes" ? open.some((i) => i.id === "targets") : open.some((i) => i.fixes.some((f) => SAME_CHECK(f.condition) === SAME_CHECK(condition) && (f.component === component || f.component === "*")));
   const missing: string[] = [];
-  for (const c of r.components.included) for (const cr of c.capReasons) if (failedState(cr.state) && !covers(cr.condition, c.id)) missing.push(`${c.id} ${cr.condition} (${cr.reason.slice(0, 80)})`);
+  for (const c of r.components.included) for (const cr of c.capReasons) if (failedState(cr.state) && !covers(effectiveCondition(cr), c.id)) missing.push(`${c.id} ${cr.condition} (${cr.reason.slice(0, 80)})`);
   return missing;
 }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { describe, test } from "node:test";
@@ -59,7 +59,7 @@ describe("tests/known-failures.json", () => {
   });
 
   test("a listed guard passes while it fails and fails once it passes; strict mode shows it red", () => {
-    const dir = mkdtempSync(join(tmpdir(), "known-failures-"));
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "known-failures-")));
     const file = join(dir, "sample.test.ts");
     writeFileSync(file, [
       `import { guards } from ${JSON.stringify(join(ACCELERATOR, "support", "tools", "known-failures.ts"))};`,

@@ -1,0 +1,6 @@
+{
+  "purpose": "Security verification fixture for Wave 1B: verifies cloud metadata IP egress blocking (169.254.169.254, fd00:ec2::254, metadata.google.internal) and --inherit-env secret stripping unless explicitly allowlisted via --registry-env.",
+  "blockedMetadataIps": ["169.254.169.254", "fd00:ec2::254"],
+  "strippedSecrets": ["AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "STRIPE_API_KEY", "OPENAI_API_KEY", "DATABASE_URL", "APP_DSN", "CUSTOM_TOKEN"],
+  "preservedVars": ["NODE_ENV", "CUSTOM_BUILD_FLAG"]
+}

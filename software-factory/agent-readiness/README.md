@@ -1,6 +1,6 @@
 # Agent Readiness
 
-> Preview: agent-readiness 0.2 is pre-1.0; results and scoring may change.
+> Preview: agent-readiness 0.3 is pre-1.0; results and scoring may change.
 
 A Cursor skill that finds what would stop a coding agent in a repository, and helps fix the two things that matter most: a working environment and a way to verify changes.
 
@@ -47,26 +47,26 @@ flowchart TB
 - **What an unkeyed local audit guards, and what it doesn't.** Without `SA_READINESS_SEAL_KEY` the seal is a plain digest of the audit. It shows an edit made after the seal, and every step refuses a draft edited by hand or one whose temp folder is gone. It doesn't stop anyone who can run the scripts from editing them and resealing, from committing a waiver or a `.agent-readiness/config.json` entry under any name (the `by` field is typed, not checked; `readiness diff` and part 2 of the report flag every change to either file), or from faking a sign of a disposable machine, which takes one variable or one file. The report says where each command came from, so a guessed or overridden command is visible, but no unkeyed seal proves who ran the audit or that nobody intervened.
 - **Levels follow the work, in three tiers.** The repo gets one rollup level. Each app or component the scan finds gets one standard level, and part 5 of the report lists every component included or left out, with the reason. Scenarios, such as bug fixes or repo-wide changes, are optional breakdowns nested under the components they cover, present only when someone adds them. A monorepo can be at Level 2 in one package and not bootable in another.
 - **The rollup rule is explicit.** The repo level is the lowest standard level among active components: the assessed ones with at least 10% of changes over 90 days, where a component joins or leaves that set only after two audits on the same side of the line. Components the audit can't assess never set it, and scenarios never change it. With no real check result there is no level at any tier. See [references/levels.md](skill/agent-readiness/references/levels.md).
-- **It keeps score over time.** A roadmap with stable item IDs, a weekly recheck, and agent PR outcomes against other PRs show whether fixes paid off. The outcomes include how many merged agent PRs were reverted within 14 days; that is reported only, and no level depends on it yet.
+- **It keeps score over time.** A roadmap with stable item IDs, a weekly `ci-attested` recheck (`readiness recheck`), and agent PR outcomes against other PRs show whether fixes paid off. Under rubric `2027-01`, the 14-day agent PR revert rate (`<= 5%`) gates Levels 3 and 4 alongside statistical control-group parity and ledger continuity.
 
 | Level | Name | Measured by |
 |---|---|---|
 | 0 | Not bootable | audit |
 | 1 | Bootable: a clean checkout installs, builds and passes every test | audit |
-| 2 | Verifiable: the commands pass, the tests catch planted faults, the instructions are accurate and normal work needs no production access | audit |
-| 3 | Delegable: agent PRs meet the outcome targets your team set | outcomes |
-| 4 | Scalable: those targets held while agent PR volume at least doubled | outcomes |
+| 2 | Verifiable: offline tests pass, per-component lockfiles reproduce, commands pass with type-check (up to 3 dirs) and lint canaries, calibrated planted faults are caught, instructions are accurate, normal work needs no production access, and services/apps pass offline emulation, stubs, boot smoke and migrations/contracts | audit |
+| 3 | Delegable: Level 2 plus scored held-out Q6 (`--held-out`, `>= 10` tasks), Path A external-API contract fidelity, API breaking-change diff checks, programmatic blast-radius controls, CI-at-`HEAD` parity, a `ci-attested` seal, a recorded owner and 14-day revert rate `<= 5%` | audit + outcomes |
+| 4 | Scalable: Level 3 held across two contiguous 28-day `ci-attested` windows in `agent-readiness/history` with weekly rechecks while agent PR volume at least doubled with Newcombe-Wilson control-group parity, review-capacity & revert guards, worktree/port isolation and any optional sealed team targets | outcomes + ledger |
 
-An audit never claims Level 3 or 4 by itself. Both are experimental: they need targets the team sets, over at least 20 agent PRs, and the report prints those targets and the agent-PR filter beside them.
+An audit never claims Level 3 or 4 without `ci-attested` evidence (keyed HMAC via `SA_READINESS_SEAL_KEY` or CI OIDC via `SA_READINESS_OIDC_TOKEN`) and external-systems verification (`--held-out` plus `--tier external-systems`). Optional team targets apply only at Level 4 under `2027-01` (legacy `2026-12-beta` audits continue to render with their historical experimental Level 3–4 rules).
 
 ## Requirements
 
 - **Node.js 22.14 or later** (type stripping; no packages for the skill itself).
-- **Docker** to prove Level 1 in a clean container. Podman isn't offered until a fixture run tests it. Without a container runtime the result is unproven on this machine. `--allow-host` runs the repo's commands in a scrubbed throwaway copy on the host instead; that copy can still read local files, so it is not a sandbox and needs the user's approval.
-- **Or a disposable machine.** When the audit finds the machine it runs on is disposable, host mode proves Level 1, after the same yes from the user. It decides in one of three ways:
-  - **Detected** from one clear sign, which the report names: a Cursor Cloud Agent VM (the agent daemon in `/exec-daemon`, the run's `CLOUD_AGENT_*` secret list, the pod's init as process 1, or the pod's identity socket), a container (`/.dockerenv`, `/run/.containerenv`, or a container runtime's cgroup for process 1), or a GitHub-hosted Actions runner.
+- **Docker** to prove Level 1 in a clean container. Podman isn't offered until a fixture run tests it. Without a container runtime the result is unproven on laptops. `--allow-host` runs the repo's commands in a scrubbed throwaway copy on the host instead; that copy can still read local files, so it is not a sandbox and needs the user's approval.
+- **Or a disposable machine.** On an auto-detected disposable cloud VM or CI runner, scrubbed clean-replay checks prove Level 1 (and Level 2 when network isolation is available) automatically without requiring `--allow-host`. The audit classifies machines in one of three ways:
+  - **Detected** from one clear sign, which the report names: a Cursor Cloud Agent VM (the agent daemon in `/exec-daemon`, the run's `CLOUD_AGENT_*` secret list, the pod's init as process 1, or the pod's identity socket), a container (`/.dockerenv`, `/run/.containerenv`, or a container runtime's cgroup for process 1), or a GitHub-hosted Actions runner. These trusted disposable environments run automatically with scrubbed env and network isolation (`unshare -rn`) where supported.
   - **Asked** on any other Linux machine, such as a VM that only reports a hypervisor, WSL 2, a self-hosted runner or a plain Linux box. The agent asks the user once: "Is this machine disposable, safe for the audit to run repo code on?" A yes, recorded with `readiness disposable --answer yes --note "<their words>"`, is sealed with the audit, and the report says the machine was declared disposable by the user. The agent never answers it itself, and the command enforces that: it records a yes only when the person types yes at this machine's terminal (read from the terminal, not stdin), so with no terminal, as in an agent's shell tool, the user runs the command in their own. A no needs no confirmation, since it only takes proof away. Someone who fakes a terminal can still type for them, as with any one-machine check.
-  - **Neither:** without an answer, after a no, or on macOS, host mode runs and Level 1 is unproven on this machine.
+  - **Neither:** without an answer, after a no, or on macOS, host mode requires `--allow-host` and Level 1 stays unproven on that machine.
 
   One sign, or one answer, is easy to fake, so the report always says how the machine was found disposable. Every row from it reads "ran on a disposable VM", never "clean container": the machine is proved as provisioned, with its preinstalled tools and running services. Nobody may be there to answer a cloud agent, so give the yes in the request ("you may run this repo's commands on this VM"); the report's "About this report" quotes the recorded yes, or says none was recorded. The tests run with the network cut where the machine allows it; where it doesn't, the report says Level 1 was proved with the network on.
 - **Large monorepos get a sampled level.** At most ten components are assessed per audit. They run one after another, within 15 minutes each and 60 in all, so the later ones can be cut off. When no component holds 10% of the changes, the largest one sets the repo level. Building packages in Turborepo or Nx dependency order isn't supported, so a package that needs a sibling built first is blocked. File listing stops at 50,000 files, and Bazel, Pants and Buck workspaces aren't recognised. The report says "sampled" and "partial coverage" when this applies; [supported.md](skill/agent-readiness/references/supported.md) has the details.
@@ -84,31 +84,59 @@ node -e 'const [a, b] = process.versions.node.split(".").map(Number); if (a < 22
 Copy the skill into the repository you want to audit, from that repository's root:
 
 ```bash
-git clone --depth 1 --branch agent-readiness-v0.2.1 https://github.com/cursor/cookbook /tmp/cookbook
+git clone --depth 1 --branch agent-readiness-v0.3.0 https://github.com/cursor/cookbook /tmp/cookbook
 git -C /tmp/cookbook rev-parse HEAD    # the commit the release tag points to: note it, it's your pin
 mkdir -p .cursor/skills
 cp -R /tmp/cookbook/software-factory/agent-readiness/skill/agent-readiness .cursor/skills/
 ```
 
-`.cursor/skills/agent-readiness` is the usual place, and any skills folder your agent reads works. The skill carries its own `package.json`, so it runs whatever module type the repo's `package.json` sets. Copy the whole folder: the seal checks a digest of the scripts, rubric and `package.json`. Commit the copy with the commit hash `rev-parse` printed in the message, and use that same hash as `SA_ACCELERATOR_REF` in the [example CI workflows](support/examples/github-workflows/), so CI runs and verifies the release you copied. The clone takes the release tag that `skill/agent-readiness/RELEASE.json` names; pin the commit it points to rather than a branch or the tag, since a commit can't move.
+**Installing for other agent clients.** The skill follows the portable Agent Skills layout (`SKILL.md` with `name: agent-readiness` matching its folder name), and the audit scripts automatically exclude copies in `.cursor/skills/`, `.claude/skills/`, and `.agents/skills/` from asset inventories, change shares, and secret scans:
 
-**License.** The cursor/cookbook repository doesn't carry a license file yet, so it grants no license to copy the skill. Check with its maintainers, or your own legal team, before you copy it into another repository.
+| Client | Install path |
+|---|---|
+| Cursor | `.cursor/skills/agent-readiness/` |
+| Claude Code | `.claude/skills/agent-readiness/` |
+| Agent Skills standard (`.agents/`) | `.agents/skills/agent-readiness/` |
+
+For `.claude/skills/` or `.agents/skills/`, copy the same folder from `/tmp/cookbook` into that directory instead:
+
+```bash
+# Claude Code
+mkdir -p .claude/skills && cp -R /tmp/cookbook/software-factory/agent-readiness/skill/agent-readiness .claude/skills/
+
+# Clients reading .agents/skills/
+mkdir -p .agents/skills && cp -R /tmp/cookbook/software-factory/agent-readiness/skill/agent-readiness .agents/skills/
+```
+
+Any skills folder your agent reads works. The skill carries its own `package.json`, so it runs whatever module type the repo's `package.json` sets. Copy the whole folder: the seal checks a digest of the scripts, rubric and `package.json`. If you copy the skill into `.cursor/skills/` (or `.claude/skills/` / `.agents/skills/`), ignore that folder in your host repository's linter config (for example, add `.cursor/**` to `ignores` in an ESLint 9 flat config) so host lint rules do not lint vendored skill scripts or tempt edits that invalidate `scriptsDigest`—or install via the standalone local plugin path in [plugin/README.md](plugin/README.md) so no skill files are copied into the repository at all. Commit the copy with the commit hash `rev-parse` printed in the message, and use that same hash as `SA_ACCELERATOR_REF` in the [example CI workflows](support/examples/github-workflows/), so CI runs and verifies the release you copied. The clone takes the release tag that `skill/agent-readiness/RELEASE.json` names; pin the commit it points to rather than a branch or the tag, since a commit can't move.
+
+**License.** The standalone [agent-readiness plugin](plugin/) is licensed under the [MIT License](plugin/LICENSE) (`MIT`, aligned with [cursor/plugins](https://github.com/cursor/plugins)); the parent cursor/cookbook repository root doesn't carry a repository-wide license file yet.
 
 Then ask the agent in that repo: "Run an agent readiness audit." To see one kind of work broken out, ask for it, for example "and break out bug fixes for web".
 
-To run it without an agent, from the repo root, pointing at wherever you copied it:
+To run it without an agent on Linux or macOS, from the repo root, use the POSIX launcher (it selects the right Node 22.14–22.17 vs. 22.18+ flags automatically; pass `<command> --help` for per-command options and examples):
+
+```bash
+# Fast unsealed local check (60-120s, never writes .agent-readiness/)
+.cursor/skills/agent-readiness/scripts/readiness check
+
+# Full sealed audit
+.cursor/skills/agent-readiness/scripts/readiness audit --tier local-exec
+```
+
+On Windows (or when invoking Node directly), run `scripts/readiness.ts` with `node`:
 
 ```bash
 node --experimental-strip-types --no-warnings .cursor/skills/agent-readiness/scripts/readiness.ts audit --tier local-exec
 ```
 
-The audit reads the committed tree only: it checks out the recorded commit into a temporary folder as a one-commit clone with its own `.git`, plus any submodules and Git LFS files this checkout already has. On a shallow clone it says so, since change shares then come from the commits the clone has; run `git fetch --unshallow` first for the full window.
+The audit reads the committed tree only: it checks out the recorded commit into a temporary folder with its own standalone `.git` preserving the source checkout's history, tags, local branches, and default `origin/*` tracking refs (without copying `.git/config`, remote credentials, hooks, or untracked/dirty files), plus any submodules and Git LFS files this checkout already has. On a shallow clone it says so, since change shares then come from the commits the clone has; run `git fetch --unshallow` first for the full window.
 
-**Optional: the shell guard.** `readiness guard install` adds a shell hook to `.cursor/hooks.json` and keeps that file out of git (through the checkout's `info/exclude`, which works in a worktree too), so an audit never counts it as one of the repo's agent assets. It enforces only while an audit's session is open: from `readiness session start`, or `init`, until the seal, `readiness session end` or the session's expiry four hours after its last step. In a session it refuses the repo's own install, build and test commands on this machine until the user's yes is recorded with `readiness allow-host`, and at any time once the draft is open, and it refuses reads of the draft's records and of the audit's planted faults in its temp folder; outside a session it refuses nothing, so the repo works as before once the audit is sealed. A `.cursor/hooks.json` the repo already commits is left alone, and the command prints the hook to add. New agent sessions on this machine load it. Because the hooks file stays out of git, a Cursor cloud agent, which starts from the committed tree, never loads it. `readiness guard uninstall` puts `.cursor/hooks.json` and the exclude file back as they were, byte for byte when nothing else in the file changed, and `readiness guard status` runs the hook once to say whether it answers, and whether it is enforcing.
+**Optional: the shell guard.** `readiness guard install` adds a shell hook to `.cursor/hooks.json` and keeps that file out of git (through the checkout's `info/exclude`, which works in a worktree too), so an audit never counts it as one of the repo's agent assets. It enforces only while an audit's session is open: from `readiness session start`, or `init`, until the seal, `readiness session end` or the session's expiry four hours after its last step. In a session it refuses the repo's own install, build and test commands on this machine until the user's yes is recorded with `readiness allow-host`, and at any time once the draft is open, and it refuses reads of the draft's records and of the audit's planted faults in its temp folder; outside a session it refuses nothing, so the repo works as before once the audit is sealed. A `.cursor/hooks.json` the repo already commits is left alone, and the command prints the hook to add. New agent sessions on this machine load it. Because the hooks file stays out of git, a Cursor cloud agent, which starts from the committed tree, never loads it (use the standalone `plugin/` package for plugin-native `${CURSOR_PLUGIN_ROOT}` Shell Guard hooks). `readiness guard uninstall` puts `.cursor/hooks.json` and the exclude file back as they were, byte for byte when nothing else in the file changed, and `readiness guard status` runs the hook once to say whether it answers, and whether it is enforcing.
 
 **Leftovers.** `init --force` and the seal remove the abandoned draft and its temporary tree. An audit that is stopped (Ctrl-C, a shell timeout, a cancelled CI job) removes its containers, its temporary copies and its host-mode home on the way out, and each container ends on its own once the budget and its setup time have passed. Anything a killed audit still left is removed by the next `init`, `replay` or `recheck` on the machine, whatever its age. The base images the audit pulled, often several gigabytes, stay in Docker's image cache for the next audit; `docker image ls` lists them and `docker image rm <image>` removes one. `readiness cleanup` removes what a crashed audit left: this repo's drafts no session holds, and the temporary folders and containers audits name as theirs once they are older than a session; `--images` also removes the images built from a repo's declared environment.
 
-**The scan picked the wrong command?** A maintainer names the right install, build, lint, type-check or test command for a component in `.agent-readiness/config.json`, committed to the repo, with a reason and a reviewer; it replaces the scan's commands of that kind there, and "About this report" lists it. The format is in [references/report.md](skill/agent-readiness/references/report.md#command-config).
+**Repo policy and command overrides (`.agent-readiness/policy.json`).** A maintainer can commit `.agent-readiness/policy.json` (read strictly from `HEAD`, validated with `readiness validate .agent-readiness/policy.json --kind policy`) to declare component archetypes, `owner`, `outcomes` window/revert settings, local sidecar `servicesFile`, `readinessProbe`, `externalApis`/`contractPath`, `sandboxSkipTags`, or command overrides with a reason and reviewer. Legacy `.agent-readiness/config.json` command overrides remain supported; "About this report" lists active overrides and `readiness diff` flags changes to either file. See [references/report.md](skill/agent-readiness/references/report.md#command-config).
 
 **A finding is a false positive?** A maintainer lists it in `.agent-readiness/waivers.json`, committed to the repo, with a reason and a reviewer. Only instruction and safety findings can be waived, never a Level 1 check; waived findings are listed in part 5. The format is in [references/report.md](skill/agent-readiness/references/report.md#waivers).
 
@@ -116,7 +144,7 @@ The audit reads the committed tree only: it checks out the recorded commit into 
 
 `.agent-readiness/latest/` holds the report three ways, all from the same sealed data: `report.json`, `report.md`, and `report.html`, a self-contained page that opens offline and in light mode, with a dark-mode switch in its header, and prints in light. Both views run in the same order, five parts and a closing note:
 
-1. **Where am I now.** Only what the reader acts on: a notice when something needs doing, the level and what changed, the agent's one-message headline, the next move with what it unlocks, the level ladder (Levels 3 and 4 marked experimental), three numbers compared with the next level, and for a monorepo each component with its level, change share, trend and what holds it.
+1. **Where am I now.** Only what the reader acts on: a notice when something needs doing, the level and what changed, the agent's one-message headline, the next move with what it unlocks, the level ladder (Levels 0 to 4 scored under `2027-01`; legacy `2026-*` audits mark Levels 3 and 4 experimental), three numbers compared with the next level, and for a monorepo each component with its level, change share, trend and what holds it.
 2. **Have I improved.** What changed since the last audit: level changes, conditions now met or now failing, checks that flipped, and the steps closed. A first audit says so.
 3. **What moves the needle next.** The one ask, what the next level still needs, at most three gaps, and each step (numbered as in the roadmap) with what it unlocks, its effort, the evidence behind it and when it's done.
 4. **Roadmap to the max level.** The steps for each level up to Level 4, and the ones that serve every level.
@@ -143,13 +171,13 @@ Tests added to catch planted faults are proved against a fresh set of faults the
 
 ## Enterprise repos
 
-- **Private registries:** `--registry-env NPM_TOKEN,PIP_INDEX_URL` passes named variables to the install. Names are recorded and values never are. Without them, a 401 reads "registry credentials not provided", and a "not found" for a scoped npm package or from an internal Maven, NuGet, Python or Go registry says the package looks private and to pass its credential. Only environment variables reach the install: credentials kept in `~/.npmrc`, `~/.m2/settings.xml`, `~/.netrc`, `pip.conf` or `NuGet.Config` on this machine aren't in the audit's empty home, so put the token in a variable those files read and pass its name.
-- **Network:** tests run with networking off after the install. The install and the audit's setup run on the runtime's default bridge network, so on a cloud VM with Docker the repo's install scripts can reach the instance metadata address (169.254.169.254) like any other host; block it on the VM if its role grants anything. In host mode, a service the repo's start step leaves running in the background is stopped when the replay ends; containers it starts through Docker belong to Docker and are not.
+- **Private registries:** `--registry-env NPM_TOKEN,PIP_INDEX_URL` passes named variables to the install, and repeatable `--registry-file ~/.npmrc` (plus `pip.conf`, `.netrc`, `settings.xml`, `NuGet.Config`) mounts private registry config files read-only inside the clean environment. Names are recorded and secret values never are; `readiness rerun --registry-file ... --registry-env ...` retries a blocked component without starting over. Without credentials, a 401 reads "registry credentials not provided", and a "not found" for a scoped npm package or from an internal Maven, NuGet, Python or Go registry says the package looks private and to pass its credential.
+- **Network:** tests run with networking off after the install (using `--internal` sidecar networks for local emulated backing services). Container runs block cloud instance metadata endpoints (`169.254.169.254` and `fd00:ec2::254`) during installs and strip secret-named environment variables even under `--inherit-env`. In host or disposable-VM mode, services started for the audit are tracked and torn down with zero-orphan verification when the replay ends.
 - **Base images:** `--image <ref>` replays on an approved internal image. A repo-declared `.cursor/Dockerfile` in `environment.json` is built and used. An image the machine doesn't have yet is pulled first, with its progress on stderr, for up to 30 minutes (`SA_READINESS_PULL_MINUTES` sets the limit).
 - **No container runtime:** nothing runs and the result is unproven on this machine, unless `--allow-host` lets the replay use a fresh copy on the host, and then part 1 says Level 1 can't be proved on that machine, except on a disposable machine the audit detects or the user declares when asked, where it can. A tool the host lacks, and every step behind it, is reported as blocked on this machine, never as a repo defect, and commands that use `sudo` are listed by the safety check and never run on the host. When nothing produced a real result, the report gives no level and says why.
 - **Budgets:** `--budget-component` and `--budget-total` (15 and 60 minutes). The total covers the instruction replay too. Anything cut off counts as not run.
 - **Memory and disk:** each container gets three quarters of the memory Docker reports, between 2 and 16 GiB; `--memory <MB>` sets it. A build or test the memory limit or a full disk stops is blocked on this machine, with how to raise the limit, never the repo's failure.
-- **Temp folder and disk:** the audit works in the system temp folder (`TMPDIR` moves it, for example to a larger disk; on some Linux distributions `/tmp` is in memory). At its peak it holds about two copies of the committed tree, one with a one-commit git copy beside it, plus every dependency the install brings in. Before each copy it checks the free space against the tree's size and stops with what it needs. On a blobless partial clone (`--filter=blob:none`), the checkout fetches every file of the commit from the remote, and the size check is skipped since git can't give sizes without that fetch.
+- **Temp folder and disk:** the audit works in the system temp folder (`TMPDIR` moves it, for example to a larger disk; on some Linux distributions `/tmp` is in memory). At its peak it holds about two copies of the committed tree (hardlinking immutable `.git/objects/pack/*` files on the same filesystem so packfiles aren't duplicated) plus every dependency the install brings in. Before each copy it checks the free space against the tree and `.git/objects` size, falling back to a one-commit shallow export if full history won't fit, and stops with what it needs if even that doesn't fit. On a blobless partial clone (`--filter=blob:none`), the checkout keeps a one-commit fetch so historical blobs aren't lazily pulled over the network, and the size check is skipped since git can't give sizes without that fetch.
 - **Write-mode lint:** lint and type-check run check-only, without `--write` or `--fix`, and lint runs before the build, so the audit doesn't rewrite the copy it plants faults in. See [supported.md](skill/agent-readiness/references/supported.md).
 
 ## Permission tiers

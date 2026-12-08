@@ -2,9 +2,10 @@ import { basename, join } from "node:path";
 import type { Site } from "../mutate.ts";
 import type { CiCommand } from "../plan/ci.ts";
 import { clip, exists, listFiles, readText } from "../util.ts";
-import { ciForPath, ciMakeTest, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
-import { inComponent, namedAfter } from "./coverage.ts";
+import { ciForPath, ciMakeTest, isMakeTestInvocation, isNonHermeticCommand, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
+import { namedAfter } from "./coverage.ts";
 import type { ContractContext, DraftCommand, Ecosystem, LanguageDef } from "./language.ts";
+import { universalToolchainPin } from "./toolchain-pins.ts";
 
 // Owned by the Java, Kotlin and .NET group. Java and Kotlin built with Maven or Gradle are scored;
 // an Android build is recognized and not scored.
@@ -49,13 +50,36 @@ const maven: Ecosystem = {
 
 // A dynamic Gradle version: `1.+`, `latest.release`, or a range.
 const GRADLE_DYNAMIC = /["'][\w.-]+:[\w.-]+:(\d[\w.]*\.\+|\+|latest\.[a-z]+|[[(][^"']*)["']/g;
+const GRADLE_DYNAMIC_VALUE = /^(?:\d[\w.]*\.\+|\+|latest\.[a-z]+|[[(].*)$/;
 
 function gradleLocked(tree: string, path: string): boolean {
   return filesNamed(tree, path, /^gradle\.lockfile$/).length > 0;
 }
 
+function catalogDynamicVersions(text: string): number {
+  let inVersions = false;
+  let count = 0;
+  for (const line of text.split("\n")) {
+    const table = line.match(/^\s*\[([^\]]+)\]/);
+    if (table) {
+      inVersions = table[1].trim() === "versions";
+      continue;
+    }
+    if (!inVersions) continue;
+    const kv = line.match(/^\s*[\w.-]+\s*=\s*(?:"([^"]*)"|\{[^}]*?(?:strictly|require|prefer)\s*=\s*"([^"]*)")/);
+    const val = (kv?.[1] ?? kv?.[2])?.trim();
+    if (val && GRADLE_DYNAMIC_VALUE.test(val)) count++;
+  }
+  return count;
+}
+
 function gradleDynamic(tree: string, path: string): number {
-  return filesNamed(tree, path, /^(build\.gradle(\.kts)?|libs\.versions\.toml)$/).reduce((n, f) => n + [...readText(join(tree, path, f)).matchAll(GRADLE_DYNAMIC)].length, 0);
+  return filesNamed(tree, path, /^(build\.gradle(\.kts)?|libs\.versions\.toml)$/).reduce((n, f) => {
+    const text = readText(join(tree, path, f));
+    const coords = [...text.matchAll(GRADLE_DYNAMIC)].length;
+    const catalog = f.endsWith("libs.versions.toml") ? catalogDynamicVersions(text) : 0;
+    return n + coords + catalog;
+  }, 0);
 }
 
 // `gradle dependencies` resolves the dependency graph without downloading a jar, and exits 0 when a
@@ -164,6 +188,11 @@ function jdkPin(tree: string, path: string): JdkPin | null {
       const v = exists(file) ? versionFileJdk(f, readText(file)) : null;
       if (v) return { version: v, file: rel(dir, f), toolchain: false };
     }
+  }
+  const uni = universalToolchainPin(tree, path, "java");
+  if (uni) {
+    const m = uni.version.match(/(?:^|[-_])(?:1\.)?(\d+)(?:[.+\-_]|$)/);
+    if (m) return { version: Number(m[1]), file: uni.file, toolchain: false };
   }
   // A toolchain beats a release level, and a higher version beats a lower one of the same kind.
   const found: JdkPin[] = [];
@@ -492,8 +521,8 @@ export function cLikeQuoted(text: string, verbatim: boolean): Set<number> {
 
 const JVM_SOURCE = /\.(java|kt)$/;
 const TEST_DIR = /(^|\/)src\/\w*[tT]est\w*\//;
-const TEST_NAME = /(Test|Tests|IT|Spec)\.(java|kt)$/;
-const isTest = (f: string) => JVM_SOURCE.test(f) && (TEST_DIR.test(f) || TEST_NAME.test(f));
+const TEST_NAME = /(?:(?:^|\/)Test[A-Z][^/]*|(?:Test|Tests|TestCase|IT|Spec))\.(java|kt)$/;
+const isTest = (f: string) => JVM_SOURCE.test(f) && !OUTPUT.test(f) && (TEST_DIR.test(f) || TEST_NAME.test(f));
 const isSource = (f: string) => JVM_SOURCE.test(f) && !isTest(f) && !OUTPUT.test(f) && !/(^|\/)(generated[\w-]*|buildSrc|build-logic)\//.test(f) && !/(package|module)-info\.java$/.test(f);
 
 function temurin(jdk: number): string {
@@ -579,6 +608,91 @@ function ciMavenTest(steps: CiCommand[], tree: string, path: string): { command:
   return make ? { command: make.command, source: make.source, env: make.env, hasClean: false } : null;
 }
 
+const GRADLE_TEST_TASKS = new Set(["test", "check", "jvmTest", "unitTest", "allTests", "integrationTest"]);
+const GRADLE_PRIMARY_TASKS = new Set(["test", "check", "jvmTest", "unitTest", "allTests"]);
+const GRADLE_VALUE_FLAGS = new Set(["-p", "--project-dir", "-b", "--build-file", "-c", "--settings-file", "-I", "--init-script", "-g", "--gradle-user-home", "-D", "-P", "--max-workers", "--console", "--warning-mode"]);
+
+function gradleTasks(tokens: string[]): { tasks: string[]; excluded: Set<string> } {
+  const tasks: string[] = [];
+  const excluded = new Set<string>();
+  const leaf = (t: string) => t.replace(/^['"]|['"]$/g, "").split(":").pop() ?? "";
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t === "-x" || t === "--exclude-task") {
+      if (i + 1 < tokens.length) excluded.add(leaf(tokens[++i]));
+      continue;
+    }
+    if (t.startsWith("--exclude-task=")) {
+      excluded.add(leaf(t.slice("--exclude-task=".length)));
+      continue;
+    }
+    if (GRADLE_VALUE_FLAGS.has(t)) {
+      i++;
+      continue;
+    }
+    if (t.startsWith("-")) continue;
+    tasks.push(leaf(t));
+  }
+  return { tasks, excluded };
+}
+
+function parseCiGradle(c: CiCommand, tree: string, path: string): { command: string; source: string; env: Record<string, string>; priority: number } | null {
+  if (workflowRank(c.file) >= 3 || !isRunnableCiCommand(c.command)) return null;
+  const { prefix, body } = splitLeadingEnv(c.command);
+  const m = body.match(/^(?:\.\/gradlew|gradlew|gradle)(?:\s+(.*))?$/);
+  if (!m?.[1]) return null;
+  const rawArgs = m[1].trim();
+  const tokens = shellTokens(rawArgs);
+  const { tasks, excluded } = gradleTasks(tokens);
+  const active = tasks.filter((t) => GRADLE_TEST_TASKS.has(t) && !excluded.has(t));
+  if (active.length === 0) return null;
+  const extraFlags: string[] = [];
+  if (!tokens.some((t) => t === "--no-daemon")) extraFlags.push("--no-daemon");
+  if (!tokens.some((t) => t === "--offline")) extraFlags.push("--offline");
+  const bin = exists(join(tree, path, "gradlew")) ? "./gradlew" : "gradle";
+  const lead = prefix ? `${JVM_HOME} ${prefix}` : JVM_HOME;
+  const flagPart = extraFlags.length ? `${extraFlags.join(" ")} ` : "";
+  return {
+    command: `${lead} ${bin} ${flagPart}${rawArgs}`,
+    source: `${c.file}:${c.line}`,
+    env: c.env,
+    priority: active.some((t) => GRADLE_PRIMARY_TASKS.has(t)) ? 0 : 1,
+  };
+}
+
+function ciGradleTest(steps: CiCommand[], tree: string, path: string): { command: string; source: string; env: Record<string, string> } | null {
+  const hits = steps
+    .map((c, index) => ({ c, index, parsed: parseCiGradle(c, tree, path) }))
+    .filter((x): x is { c: CiCommand; index: number; parsed: NonNullable<ReturnType<typeof parseCiGradle>> } => x.parsed !== null)
+    .sort((a, b) => workflowRank(a.c.file) - workflowRank(b.c.file) || a.parsed.priority - b.parsed.priority || Number(isNonHermeticCommand(a.parsed.command)) - Number(isNonHermeticCommand(b.parsed.command)) || a.index - b.index);
+  if (hits[0]) return hits[0].parsed;
+  const make = ciMakeTest(steps, tree, path, /\b(gradlew?|gradle)\b/);
+  return make ? { command: make.command, source: make.source, env: make.env } : null;
+}
+
+export function matchCiJvmTest(cmd: string): { command: string; priority: number } | null {
+  if (!isRunnableCiCommand(cmd)) return null;
+  const { body } = splitLeadingEnv(cmd);
+  const mvn = body.match(/^(?:\.\/mvnw|mvnw|mvn)(?:\s+(.*))?$/);
+  if (mvn?.[1]) {
+    const tokens = shellTokens(mvn[1].trim());
+    const goals = mavenGoals(tokens);
+    if (!mavenSkipsTests(tokens) && goals.some((g) => MAVEN_TEST_GOALS.has(g))) {
+      return { command: cmd.trim(), priority: goals.some((g) => MAVEN_PRIMARY_GOALS.has(g)) ? 0 : 1 };
+    }
+  }
+  const grad = body.match(/^(?:\.\/gradlew|gradlew|gradle)(?:\s+(.*))?$/);
+  if (grad?.[1]) {
+    const { tasks, excluded } = gradleTasks(shellTokens(grad[1].trim()));
+    const active = tasks.filter((t) => GRADLE_TEST_TASKS.has(t) && !excluded.has(t));
+    if (active.length > 0) {
+      return { command: cmd.trim(), priority: active.some((t) => GRADLE_PRIMARY_TASKS.has(t)) ? 0 : 1 };
+    }
+  }
+  if (isMakeTestInvocation(body)) return { command: cmd.trim(), priority: 1 };
+  return null;
+}
+
 function jvmCommands(tree: string, path: string, ctx?: ContractContext): DraftCommand[] {
   const out: DraftCommand[] = [];
   if (isMaven(tree, path)) {
@@ -610,6 +724,11 @@ function jvmCommands(tree: string, path: string, ctx?: ContractContext): DraftCo
   const lint = lintTasks(tree, path, false);
   if (lint.length) out.push({ kind: "lint", command: `${gw} --no-daemon ${lint.join(" ")}`, source, reason: `the lint plugins the build applies (${lint.join(", ")})` });
   out.push({ kind: "build", command: `${gw} --no-daemon assemble`, source, reason: "Gradle's assemble task" });
+  const ci = ciGradleTest(ciForPath(ctx?.ci(), tree, path), tree, path);
+  if (ci) {
+    out.push({ kind: "test", command: ci.command, source: ci.source, reason: "the Gradle test command CI runs", tier: "ci", confidence: "declared", env: ci.env });
+    return out;
+  }
   const kmp = multiplatform(tree, path);
   out.push({ kind: "test", command: `${gw} --no-daemon --offline ${kmp ? "jvmTest" : "test"}`, source, reason: kmp ? "the JVM target's tests of a multiplatform build, offline" : "Gradle's test task, offline" });
   return out;
@@ -711,23 +830,18 @@ export const jvm: LanguageDef = {
   ecosystems: [maven, gradle],
   checks: {
     weakening: { isTest: isTest, markers: null },
-    lockfiles: { diff: ["gradle.lockfile"], secretScanSkips: [], foreign: null },
+    lockfiles: { diff: ["gradle.lockfile", "verification-metadata.xml", "libs.versions.toml"], secretScanSkips: [], foreign: null },
     manifestScripts: null,
     tool: /^(mvn|\.\/mvnw|mvnw|gradle|\.\/gradlew|gradlew|java|javac|kotlinc)$/,
     countedTests: isTest,
     ciTest: (comp, ctx) => {
-      const steps = ctx.ci().filter((c) => c.cwd === comp.path && !c.nonLinux).sort((a, b) => workflowRank(a.file) - workflowRank(b.file));
-      for (const c of steps) {
-        if (workflowRank(c.file) >= 3 || !isRunnableCiCommand(c.command)) continue;
-        const { body } = splitLeadingEnv(c.command);
-        const m = body.match(/^(?:\.\/mvnw|mvnw|mvn)(?:\s+(.*))?$/);
-        if (!m?.[1]) continue;
-        const tokens = shellTokens(m[1].trim());
-        if (!mavenSkipsTests(tokens) && mavenGoals(tokens).some((g) => MAVEN_TEST_GOALS.has(g))) {
-          return { command: c.command, source: `${c.file}:${c.line}` };
-        }
-      }
-      return null;
+      const hits = ctx
+        .ci()
+        .filter((c) => c.cwd === comp.path && !c.nonLinux && workflowRank(c.file) < 3)
+        .map((c, index) => ({ c, index, hit: matchCiJvmTest(c.command) }))
+        .filter((x): x is { c: typeof x.c; index: number; hit: NonNullable<ReturnType<typeof matchCiJvmTest>> } => x.hit !== null)
+        .sort((a, b) => workflowRank(a.c.file) - workflowRank(b.c.file) || a.hit.priority - b.hit.priority || Number(isNonHermeticCommand(a.hit.command)) - Number(isNonHermeticCommand(b.hit.command)) || a.index - b.index);
+      return hits[0] ? { command: hits[0].hit.command, source: `${hits[0].c.file}:${hits[0].c.line}` } : null;
     },
   },
   mutation: {
@@ -757,11 +871,15 @@ export const jvm: LanguageDef = {
       else missing.push("the Java version (.java-version, or the release or toolchain the build sets)");
       if (isMaven(tree, dir)) {
         const props = rel(dir, ".mvn/wrapper/maven-wrapper.properties");
+        const uniMaven = universalToolchainPin(tree, dir, "maven");
         if (exists(join(tree, props)) && exists(join(tree, dir, "mvnw"))) found.push(props);
+        else if (uniMaven) found.push(uniMaven.file);
         else missing.push("the Maven version (a committed Maven Wrapper, mvnw and .mvn/wrapper/maven-wrapper.properties)");
       } else {
         const props = rel(dir, "gradle/wrapper/gradle-wrapper.properties");
+        const uniGradle = universalToolchainPin(tree, dir, "gradle");
         if (exists(join(tree, props)) && exists(join(tree, dir, "gradlew"))) found.push(props);
+        else if (uniGradle) found.push(uniGradle.file);
         else missing.push("the Gradle version (a committed Gradle Wrapper, gradlew and gradle/wrapper/gradle-wrapper.properties)");
       }
       return { found, missing };

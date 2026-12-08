@@ -82,7 +82,7 @@ export function validate(value: unknown, schema: Schema, root: Schema = schema, 
   return errors;
 }
 
-export function validateAgainst(name: "audit" | "report" | "roadmap", value: unknown): string[] {
+export function validateAgainst(name: "audit" | "report" | "roadmap" | "policy", value: unknown): string[] {
   const schema = readJson<Schema>(join(SKILL_ROOT, "schema", `${name}.schema.json`));
   return validate(value, schema);
 }

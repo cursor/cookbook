@@ -60,10 +60,18 @@ export function ladderLine(r: ReportJson): string {
   return `Level ladder: ${steps}${here === null ? " (no level marked: this audit couldn't give one)" : ""}`;
 }
 
-// Levels 3 and 4 rest on agent PR outcomes, which this version tests only in unit tests.
+// Levels 3 and 4 rest on agent PR outcomes, which pre-2027 rubrics test only in unit tests.
 export const EXPERIMENTAL_NOTE = "Levels 3 and 4 are experimental: they measure agent PR outcomes, and this version doesn't yet validate them end to end. Level 2 is the proven top of this version.";
 
-export function isExperimental(level: Level | null | undefined): boolean {
+// Rubrics from 2027-01 onward score Levels 3 and 4 end-to-end; 2026-* rubrics keep them experimental.
+export function levels3And4Scored(r: Pick<ReportJson, "audit"> | undefined): boolean {
+  const v = r?.audit.rubric;
+  if (!v) return false;
+  return !v.startsWith("2026-");
+}
+
+export function isExperimental(level: Level | null | undefined, r?: Pick<ReportJson, "audit">): boolean {
+  if (r && levels3And4Scored(r)) return false;
   return level !== null && level !== undefined && level >= 3;
 }
 
@@ -78,7 +86,8 @@ export function levelDefinition(r: ReportJson): string | null {
   const here = markedLevel(r);
   if (here === null) return null;
   const meaning = r.scale[here].meaning.replace(/\.$/, "");
-  const next = here === 0 ? r.details.levelRules.level1 : here === 1 ? r.details.levelRules.level2 : here < 4 ? `Level ${here + 1} (experimental) needs: ${r.scale[here + 1].meaning.charAt(0).toLowerCase()}${r.scale[here + 1].meaning.slice(1).replace(/\.$/, "")}` : null;
+  const expTag = levels3And4Scored(r) ? "" : " (experimental)";
+  const next = here === 0 ? r.details.levelRules.level1 : here === 1 ? r.details.levelRules.level2 : here < 4 ? `Level ${here + 1}${expTag} needs: ${r.scale[here + 1].meaning.charAt(0).toLowerCase()}${r.scale[here + 1].meaning.slice(1).replace(/\.$/, "")}` : null;
   return `Level ${here} means: ${meaning.charAt(0).toLowerCase()}${meaning.slice(1)}.${next ? ` ${next}.` : ""}`;
 }
 
@@ -86,16 +95,33 @@ export function levelDefinition(r: ReportJson): string | null {
 // report.json and in part 5; only the view's wording changes.
 export function pageNumbers(r: ReportJson): ReportJson["executive"]["numbers"] {
   const here = markedLevel(r);
+  const scored34 = levels3And4Scored(r);
   return r.executive.numbers.map((n, i) => {
     if (n.value === "not measured") return { ...n, comparison: "Not measured yet: give the audit read access to pull requests, then rerun it to measure this" };
-    if (here !== null && here >= 2 && i === 0) return { ...n, comparison: "Every active component is at Level 2. Level 3 (experimental) is measured on agent PRs, not components" };
-    if (here !== null && here >= 2 && i === 2) return { ...n, comparison: "Nothing is below Level 2. Level 3 (experimental) needs agent PRs that meet targets your team sets" };
-    // With history the sealed comparison is against past audits; page 1 leads with what Level 2 needs.
+    const first = n.comparison.match(/first audit: ([^;.,]+)/i)?.[1];
     const last = n.comparison.match(/last audit: ([^;.,]+)/i)?.[1];
-    if (!last) return n;
+    const hist = first && last ? `first audit: ${first}; last audit: ${last}` : last ? `last audit: ${last}` : null;
+    if (here !== null && here >= 2 && i === 0) {
+      return {
+        ...n,
+        comparison: scored34
+          ? `Every active component is at Level 2${hist ? ` (${hist})` : ""}. Level 3 adds scored held-out Q6, API contracts, blast-radius controls, CI-at-HEAD parity, a ci-attested seal and revert-rate checks`
+          : `Every active component is at Level 2${hist ? ` (${hist})` : ""}. Level 3 (experimental) is measured on agent PRs, not components`,
+      };
+    }
+    if (here !== null && here >= 2 && i === 2) {
+      return {
+        ...n,
+        comparison: scored34
+          ? `Nothing is below Level 2${hist ? ` (${hist})` : ""}. Level 3 requires scored held-out Q6, API contracts, blast-radius controls, CI-at-HEAD parity, a ci-attested seal and revert rate within ceiling`
+          : `Nothing is below Level 2${hist ? ` (${hist})` : ""}. Level 3 (experimental) needs agent PRs that meet targets your team sets`,
+      };
+    }
+    // With history the sealed comparison is against past audits; page 1 leads with what Level 2 needs.
+    if (!hist) return n;
     const total = n.value.match(/^\d+ of (\d+)$/)?.[1];
-    if (i === 0 && total) return { ...n, comparison: `Level 2 needs ${total} of ${total}; last audit: ${last}` };
-    if (i === 2 && /%$/.test(n.value)) return { ...n, comparison: `Level 2 needs 0%; last audit: ${last}, counting the last 90 days` };
+    if (i === 0 && total) return { ...n, comparison: `Level 2 needs ${total} of ${total}; ${hist}` };
+    if (i === 2 && /%$/.test(n.value)) return { ...n, comparison: `Level 2 needs 0%; ${hist}, counting the last 90 days` };
     return n;
   });
 }
@@ -105,7 +131,7 @@ export function nextMove(r: ReportJson): { step: number | null; title: string; u
   const a = r.actions[0];
   if (!a) return null;
   const item = r.roadmap.items.find((i) => i.id === a.itemId);
-  return { step: stepOf(r, a.itemId), title: a.title, unlocks: a.movesTheNeedle, effort: a.effortAndOwner, decision: a.decision, itemId: a.itemId, experimental: isExperimental(item?.level) };
+  return { step: stepOf(r, a.itemId), title: a.title, unlocks: a.movesTheNeedle, effort: a.effortAndOwner, decision: a.decision, itemId: a.itemId, experimental: isExperimental(item?.level, r) };
 }
 
 // "Give agents work in alpha", "… in bravo" and so on read as one step for the reader.
@@ -209,12 +235,24 @@ export function nowLevelText(l: Level | null, unproven: boolean): string {
   return l === null && unproven ? "unproven on this machine (no level, so not a drop)" : levelText(l);
 }
 
-// One line on what changed since the last audit, or null on a first audit.
+// Cumulative change since the first (baseline) audit when distinct from the last audit.
+export function baselineMove(r: ReportJson): string | null {
+  const b = r.progress?.baseline;
+  const now = markedLevel(r);
+  if (!b || b.repoLevel === null || now === null) return null;
+  const since = fmtShortDate(b.date);
+  if (now > b.repoLevel) return `up from Level ${b.repoLevel} since baseline (${since})`;
+  if (now < b.repoLevel) return `down from Level ${b.repoLevel} since baseline (${since})`;
+  return `unchanged from baseline (${since})`;
+}
+
+// One line on what changed since the last audit (and baseline when distinct), or null on a first audit.
 export function changeSummary(r: ReportJson): string | null {
   const move = changeMove(r);
   if (!move) return null;
+  const base = baselineMove(r);
   const closed = r.progress!.closed.length;
-  return `${move}${closed ? `; ${closed} ${closed === 1 ? "step" : "steps"} closed` : ""}`;
+  return `${move}${base ? ` (${base})` : ""}${closed ? `; ${closed} ${closed === 1 ? "step" : "steps"} closed` : ""}`;
 }
 
 // How the repo level moved since the last audit, or null on a first audit.
@@ -245,4 +283,60 @@ export function shortReason(reason: string): string {
 // Signals never set a level; from 2026-12-beta the drive signal can add a later rollout step.
 export function signalsNote(r: ReportJson): string {
   return r.details.signals.some((s) => s.id === "drive_app") ? "These don't set a level. Only the drive-the-app signal can add a roadmap step: a later one, for a component already at Level 2." : "These don't set a level or add a roadmap step.";
+}
+
+// Unowned code share line, when the audit recorded changes outside components and satellites.
+export function unownedLine(r: ReportJson): string | null {
+  const share = r.components.unownedShare;
+  if (typeof share !== "number" || share <= 0) return null;
+  const pctText = `${Math.round(share * 1000) / 10}%`;
+  const top = r.components.unownedTop?.filter(Boolean) ?? [];
+  return `${pctText} of recent changes sit outside any component or satellite${top.length ? ` (mostly ${list(top)})` : ""}`;
+}
+
+// Part 5 "Not assessed by this rubric version" line, clarifying items reported as informational in Part 5.
+export function notAssessedLine(r: ReportJson): string {
+  const ho = r.details.heldOut;
+  const hoScored = Boolean((ho as { scored?: boolean } | undefined)?.scored);
+  const flakyReported = Boolean(r.details.flaky?.detected);
+  const items: string[] = [];
+  for (const raw of r.details.notAssessed) {
+    const lower = raw.charAt(0).toLowerCase() + raw.slice(1);
+    if (/held-out tasks?/i.test(lower)) {
+      if (hoScored) continue;
+      items.push(ho ? `${lower} (reported in part 5, not scored)` : lower);
+      continue;
+    }
+    if (/^flaky tests$/i.test(lower) && flakyReported) {
+      items.push(`${lower} (rerun evidence reported in part 5, not scored)`);
+      continue;
+    }
+    items.push(lower);
+  }
+  return `Not assessed by this rubric version, which is different from unknown: ${list(items)}.`;
+}
+
+// Truncate text to at most `max` characters at a word boundary without splitting words or numbers,
+// appending "…" when clipped.
+export function truncateSummary(text: string, max: number): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  if (max <= 1) return "…";
+  const budget = max - 1;
+  const window = clean.slice(0, budget + 1);
+  const cut = window.lastIndexOf(" ");
+  const end = cut >= Math.floor(budget * 0.5) ? cut : budget;
+  return `${clean.slice(0, end).replace(/[\s,;:-]+$/, "")}…`;
+}
+
+// Summary of source-file fault reach across components, when recorded on report.json.
+export function faultReachLine(r: ReportJson): string | null {
+  const reached = r.components.included.filter((c) => c.faultReach && c.faultReach.total > 0);
+  if (!reached.length) return null;
+  return `Fault reach: ${reached.map((c) => {
+    const fr = c.faultReach!;
+    const planted = fr.planted ?? fr.reached;
+    const verified = fr.planted !== undefined && fr.planted !== fr.reached ? ` (${fr.reached} of ${fr.total} verified reached by caught faults)` : "";
+    return `${c.id}: faults planted in ${planted} of ${fr.total} source ${fr.total === 1 ? "file" : "files"}${verified}`;
+  }).join("; ")}.`;
 }

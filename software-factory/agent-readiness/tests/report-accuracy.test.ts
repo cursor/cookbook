@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { blocksText, startFailureCause } from "../skill/agent-readiness/scripts/lib/model.ts";
+import { explanationGaps } from "../skill/agent-readiness/scripts/lib/explain.ts";
 import { renderMarkdown } from "../skill/agent-readiness/scripts/lib/render.ts";
 import { credentialFromOutput } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { headlineCauseErrors, validatePart1 } from "../support/evals/lib/part1.ts";
 import { renderHtml } from "../skill/agent-readiness/scripts/lib/render-html.ts";
 import { latestRubricVersion, loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
+import { validateAgainst } from "../skill/agent-readiness/scripts/lib/schema.ts";
 import type { Audit, HistoryLine, ReportJson, RoadmapItem } from "../skill/agent-readiness/scripts/lib/types.ts";
-import { instruction, makeAudit, reportFor } from "./helpers.ts";
+import { instruction, makeAudit, outcomes, reportFor, stats } from "./helpers.ts";
 
 const rubric = loadRubric(latestRubricVersion());
 
@@ -20,7 +22,7 @@ const lineFor = (r: ReportJson, id: string, date: string): HistoryLine => ({
   scriptsDigest: "x",
   result: "sealed",
   levels: Object.fromEntries(r.components.included.map((c) => [c.id, c.level ?? 0])),
-  repoLevel: r.maturity.level,
+  repoLevel: r.maturity.level ?? 0,
   scenarioLevels: {},
   ...(r.maturity.unproven ? { noLevel: true, unproven: true } : {}),
   shares: Object.fromEntries(r.components.included.map((c) => [c.id, c.changeShare])),
@@ -236,5 +238,97 @@ describe("a credential named only by the failing output", () => {
     const r = reportFor(audit);
     assert.match(r.executive.coverage, /a test needs PAYMENTS_LIVE_KEY, from the failing output\./);
     assert.deepEqual(validatePart1(r, rubric), []);
+  });
+});
+
+describe("per-level Level 3 and Level 4 headlines, explanations, and held-out copy", () => {
+  const targets = { mergeRate: 0.7, firstPass: 0.6, maxChangesRequested: 0.3, minAgentPrs: 20 };
+  const control = stats(40, 35, 30, 5);
+
+  test("Level 3 headline names the lead component and level name, omits unverified weekly recheck, and emits a met explanation row", () => {
+    const o = outcomes("2026-10-01", "2026-10-30", stats(25, 22, 20, 3), control, { "healthy-node": stats(25, 22, 20, 3) });
+    const audit = makeAudit({ rubric: "2026-11-beta", components: [{ id: "healthy-node", share: 1, faults: "pass" }], outcomes: o });
+    const r = reportFor(audit, [], targets);
+    const r11 = loadRubric("2026-11-beta");
+    assert.equal(r.maturity.level, 3);
+    assert.match(r.executive.headline, /healthy-node/);
+    assert.match(r.executive.headline, /Level 3, delegable/);
+    assert.doesNotMatch(r.executive.headline, /weekly recheck|recheck/i, "no recheck in history");
+    assert.deepEqual(validatePart1(r, r11), []);
+    assert.deepEqual(validateAgainst("report", r), []);
+    assert.deepEqual(explanationGaps(r, audit), []);
+    const l3Row = (r.explanations ?? []).find((e) => e.kind === "condition" && e.subject === "healthy-node: agent PRs meet the team's targets");
+    assert.ok(l3Row, "emits met Level 3 explanation row");
+    assert.equal(l3Row.result, "met");
+    assert.match(l3Row.happened, /merged 88% \(22 of 25\) against at least 70%/);
+    assert.match(l3Row.happened, /first-time CI pass 80% \(20 of 25\) against at least 60%/);
+    assert.match(l3Row.happened, /change requests 12% \(3 of 25\) against at most 30%/);
+  });
+
+  test("Level 4 headline names the component, Level 4 scalable, volume growth, and verified recheck status; explains both L3 and L4", () => {
+    const priorStats = stats(20, 18, 16, 3);
+    const nowStats = stats(42, 38, 34, 5);
+    const priorAudit: HistoryLine = {
+      id: "aud-prev-l3",
+      kind: "audit",
+      date: "2026-09-30",
+      commit: "aaa",
+      rubric: "2026-11-beta",
+      scriptsDigest: "x",
+      result: "sealed",
+      levels: { "healthy-node": 3 },
+      repoLevel: 3,
+      scenarioLevels: {},
+      shares: { "healthy-node": 1 },
+      active: ["healthy-node"],
+      outcomes: { window: "2026-09-01 to 2026-09-30", agent: priorStats, control, byComponent: { "healthy-node": priorStats }, source: "file" },
+      seedPinned: false,
+    };
+    const passingRecheck: HistoryLine = {
+      ...priorAudit,
+      id: "rck-1",
+      kind: "recheck",
+      date: "2026-10-15",
+      result: "passed",
+      outcomes: null,
+    };
+    const o = outcomes("2026-10-01", "2026-10-30", nowStats, control, { "healthy-node": nowStats });
+    const audit = makeAudit({ rubric: "2026-11-beta", components: [{ id: "healthy-node", share: 1, faults: "pass" }], outcomes: o });
+    const r11 = loadRubric("2026-11-beta");
+    const r = reportFor(audit, [priorAudit, passingRecheck], targets);
+    assert.equal(r.maturity.level, 4);
+    assert.match(r.executive.headline, /healthy-node/);
+    assert.match(r.executive.headline, /Level 4, scalable/);
+    assert.match(r.executive.headline, /from 20 to 42/);
+    assert.match(r.executive.headline, /Recent rechecks passed/);
+    assert.doesNotMatch(r.executive.headline, /Level 3/);
+    assert.deepEqual(validatePart1(r, r11), []);
+    assert.deepEqual(validateAgainst("report", r), []);
+    assert.deepEqual(explanationGaps(r, audit), []);
+    const l4Row = (r.explanations ?? []).find((e) => e.kind === "condition" && e.subject === "healthy-node: agent PR volume grows while the targets hold");
+    assert.ok(l4Row, "emits met Level 4 explanation row");
+    assert.equal(l4Row.result, "met");
+    assert.match(l4Row.happened, /reached 42 against at least 40/);
+    assert.match(l4Row.happened, /2 consecutive windows/);
+    const md = renderMarkdown(r, r11);
+    const html = renderHtml(r);
+    assert.match(md, /healthy-node: agent PR volume grows while the targets hold/);
+    assert.match(html, /healthy-node: agent PR volume grows while the targets hold/);
+  });
+
+  test("Part 5 Not assessed line clarifies held-out tasks when details.heldOut renders", () => {
+    const audit = makeAudit({ rubric: "2026-12-beta", components: [{ id: "app", share: 1, faults: "pass" }] });
+    const withoutHo = reportFor(audit);
+    assert.doesNotMatch(renderMarkdown(withoutHo, rubric), /reported in part 5, not scored/);
+    assert.doesNotMatch(renderHtml(withoutHo), /reported in part 5, not scored/);
+
+    audit.heldOut = {
+      scored: false,
+      window: { from: "2026-08-01", to: "2026-10-27" },
+      components: [{ component: "app", state: "not_measured", reason: "no recent changes", candidates: 0, tasks: [], withTests: { planted: 0, caught: 0, survived: 0, notRun: 0 }, heldBack: { planted: 0, caught: 0, survived: 0, notRun: 0 }, durationMs: 10 }],
+    };
+    const withHo = reportFor(audit);
+    assert.match(renderMarkdown(withHo, rubric), /outcome checks on held-out tasks \(reported in part 5, not scored\)/);
+    assert.match(renderHtml(withHo), /outcome checks on held-out tasks \(reported in part 5, not scored\)/);
   });
 });

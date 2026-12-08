@@ -1,16 +1,16 @@
 {
-  "ranAt": "2026-11-29T11:54:32.321Z",
+  "ranAt": "2026-12-06T19:31:26.492Z",
   "results": [
     {
       "id": "slugify",
       "sha": "3b17b2e84b97624a683aafaa38184bf2746fab22",
-      "scoring": "6685c9014fffdeaec89b37cf577a887f99e9e52808d27c5c633b40afc84f5ad4",
-      "commit": "b2cb9b6dda13eae331338a4015adf839f0faf8fa",
-      "minutes": 0.5,
-      "repoLevel": 2,
+      "scoring": "9b3751badf4308a2e26c1b320e6de403df5e1818c4e340fdebe65a4eea98a682",
+      "commit": "61bc35f19ec2c9529460a3e42cd655db9a9dcadb",
+      "minutes": 0.7,
+      "repoLevel": 1,
       "outcome": "proven",
       "levels": {
-        "slugify": 2
+        "slugify": 1
       },
       "excluded": [],
       "failures": []
@@ -18,13 +18,13 @@
     {
       "id": "express",
       "sha": "1c6f1b0fe4000977b9a7b4f34097e4d527dd9824",
-      "scoring": "6685c9014fffdeaec89b37cf577a887f99e9e52808d27c5c633b40afc84f5ad4",
-      "commit": "b2cb9b6dda13eae331338a4015adf839f0faf8fa",
-      "minutes": 1.8,
-      "repoLevel": 2,
+      "scoring": "9b3751badf4308a2e26c1b320e6de403df5e1818c4e340fdebe65a4eea98a682",
+      "commit": "61bc35f19ec2c9529460a3e42cd655db9a9dcadb",
+      "minutes": 3.1,
+      "repoLevel": 1,
       "outcome": "proven",
       "levels": {
-        "express": 2
+        "express": 1
       },
       "excluded": [],
       "failures": []
@@ -32,8 +32,8 @@
     {
       "id": "cli-progress",
       "sha": "e2347a35a6c0922cfb0a077cf5ed21696fba46da",
-      "scoring": "6685c9014fffdeaec89b37cf577a887f99e9e52808d27c5c633b40afc84f5ad4",
-      "commit": "b2cb9b6dda13eae331338a4015adf839f0faf8fa",
+      "scoring": "9b3751badf4308a2e26c1b320e6de403df5e1818c4e340fdebe65a4eea98a682",
+      "commit": "61bc35f19ec2c9529460a3e42cd655db9a9dcadb",
       "minutes": 0.2,
       "repoLevel": 1,
       "outcome": "proven",
@@ -52,9 +52,9 @@
     {
       "id": "starlette",
       "sha": "2745bbc5afa2f8ce900d290bedca2bc5d3f3cfe8",
-      "scoring": "6685c9014fffdeaec89b37cf577a887f99e9e52808d27c5c633b40afc84f5ad4",
-      "commit": "b2cb9b6dda13eae331338a4015adf839f0faf8fa",
-      "minutes": 2.7,
+      "scoring": "9b3751badf4308a2e26c1b320e6de403df5e1818c4e340fdebe65a4eea98a682",
+      "commit": "61bc35f19ec2c9529460a3e42cd655db9a9dcadb",
+      "minutes": 2,
       "repoLevel": 2,
       "outcome": "proven",
       "levels": {
@@ -66,9 +66,9 @@
     {
       "id": "create-t3-turbo",
       "sha": "8f945b7bb3bfb3ca8358d48b1ff0214079bc11ee",
-      "scoring": "6685c9014fffdeaec89b37cf577a887f99e9e52808d27c5c633b40afc84f5ad4",
-      "commit": "b2cb9b6dda13eae331338a4015adf839f0faf8fa",
-      "minutes": 1.5,
+      "scoring": "9b3751badf4308a2e26c1b320e6de403df5e1818c4e340fdebe65a4eea98a682",
+      "commit": "61bc35f19ec2c9529460a3e42cd655db9a9dcadb",
+      "minutes": 2.2,
       "repoLevel": 0,
       "outcome": "proven",
       "levels": {
@@ -113,9 +113,9 @@
     {
       "id": "uuid",
       "sha": "2d3c2a9cc518326daf99a383f07c4d3c44317e4d",
-      "scoring": "6685c9014fffdeaec89b37cf577a887f99e9e52808d27c5c633b40afc84f5ad4",
-      "commit": "b2cb9b6dda13eae331338a4015adf839f0faf8fa",
-      "minutes": 0.3,
+      "scoring": "9b3751badf4308a2e26c1b320e6de403df5e1818c4e340fdebe65a4eea98a682",
+      "commit": "61bc35f19ec2c9529460a3e42cd655db9a9dcadb",
+      "minutes": 0.5,
       "repoLevel": 2,
       "outcome": "proven",
       "levels": {
@@ -127,9 +127,9 @@
     {
       "id": "serilog",
       "sha": "43105b35095337d77f022561a8f2d3db2f9a7937",
-      "scoring": "6685c9014fffdeaec89b37cf577a887f99e9e52808d27c5c633b40afc84f5ad4",
-      "commit": "b2cb9b6dda13eae331338a4015adf839f0faf8fa",
-      "minutes": 5.2,
+      "scoring": "9b3751badf4308a2e26c1b320e6de403df5e1818c4e340fdebe65a4eea98a682",
+      "commit": "61bc35f19ec2c9529460a3e42cd655db9a9dcadb",
+      "minutes": 6.5,
       "repoLevel": 2,
       "outcome": "proven",
       "levels": {

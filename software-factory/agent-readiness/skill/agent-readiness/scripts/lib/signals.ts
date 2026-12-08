@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { verifySkills } from "./assets.ts";
-import { readPackageJson } from "./profile.ts";
+import type { LoadedPolicy } from "./policy.ts";
+import { classifyProfileArchetypes, readPackageJson } from "./profile.ts";
 import type { ContractCommand, Profile, Signal } from "./types.ts";
 import { listFiles, ownSkillPath, readText, wordCount } from "./util.ts";
 
@@ -145,6 +146,24 @@ function appSurface(tree: string, files: string[], c: Profile["components"][numb
   return null;
 }
 
+const DRIVE_STUB_BODY = /^(?:no app-driving|this repository has no standalone runtime app surface)/i;
+
+// Returns true when a verify skill's `## Drive` section contains concrete steps or commands rather
+// than a generated stub placeholder.
+export function hasConcreteDriveSection(markdown: string): boolean {
+  const lines = markdown.split("\n");
+  const start = lines.findIndex((l) => /^#+\s*Drive\b/.test(l));
+  if (start < 0) return false;
+  const bodyLines: string[] = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^#{1,6}\s+/.test(lines[i])) break;
+    bodyLines.push(lines[i]);
+  }
+  const body = bodyLines.join("\n").trim();
+  if (!body || DRIVE_STUB_BODY.test(body)) return false;
+  return /```|^\s*(?:[-*+]|\d+[.)])\s+\S|https?:\/\/|localhost|127\.0\.0\.1|\b(?:curl|playwright|cypress|smoke)\b/im.test(body) || body.length >= 20;
+}
+
 // Each driver found, and where: a file under a component applies to it, one outside every
 // component (a root config, a repo-level verify skill) to all of them.
 function drivers(tree: string, files: string[], profile: Profile): { path: string; what: string }[] {
@@ -154,7 +173,8 @@ function drivers(tree: string, files: string[], profile: Profile): { path: strin
     if (hit) out.push({ path: f, what: hit.what });
   }
   for (const v of verifySkills(files)) {
-    const drives = v.features > 0 || /^#+\s*Drive\b/m.test(readText(join(tree, v.path)));
+    const text = readText(join(tree, v.path));
+    const drives = v.features > 0 || hasConcreteDriveSection(text);
     if (drives) out.push({ path: v.path, what: v.features ? `a verify skill with a feature map of ${v.features} ${v.features === 1 ? "feature" : "features"}` : "a verify skill with a Drive section" });
   }
   for (const m of profile.manifests.filter((x) => /(^|\/)package\.json$/.test(x))) {
@@ -172,31 +192,119 @@ function drivers(tree: string, files: string[], profile: Profile): { path: strin
   return out;
 }
 
-function driveSignal(tree: string, files: string[], profile: Profile, contract: ContractCommand[]): Signal {
-  const label = "A scripted way to drive the app";
-  const comps = profile.components.filter((c) => c.assessed);
-  const found = drivers(tree, files, profile);
-  const owner = (path: string) => comps.filter((c) => c.path !== "." && within(c, path)).sort((a, b) => b.path.length - a.path.length)[0];
-  const driven = (c: (typeof comps)[number]) => found.some((d) => within(c, d.path) || !owner(d.path));
-  const apps = comps.map((c) => ({ id: c.id, surface: appSurface(tree, files, c, contract) })).filter((x): x is { id: string; surface: string } => x.surface !== null);
-  const undriven = apps.filter((a) => !driven(comps.find((c) => c.id === a.id)!));
-  const shown = found.slice(0, 4).map((d) => `${d.what} (${d.path})`).join("; ") + (found.length > 4 ? `; and ${found.length - 4} more` : "");
-  const gaps = undriven.map((u) => `${u.id} (${u.surface})`).join(", ");
-  if (found.length === 0 && apps.length === 0) return { id: "drive_app", label, found: null, detail: "no app to drive: no component has a start, dev, serve or preview script, a start command or a web framework" };
-  if (found.length === 0) return { id: "drive_app", label, found: false, detail: `none: no Playwright, Cypress or WebdriverIO specs, verify skill, smoke script or terminal harness, though there is an app to run in ${gaps}`, undriven };
-  return { id: "drive_app", label, found: undriven.length === 0, detail: `${shown}${undriven.length ? `; none for ${gaps}` : ""}`, ...(undriven.length ? { undriven } : {}) };
+// Matches CI test invocations (e.g. `npm test`, `pytest`, `go test`, `node --test`) while
+// excluding JS/TS RegExp `.test(...)` method calls and `.test.` filename suffixes.
+const CI_TEST_SIGNAL = /(?<![.\w$])(?:\b(?:pytest|vitest|jest|mocha|rspec|phpunit|unittest|nextest)\b|\btest\b(?!\s*\())/;
+
+export function ciMentionsTests(text: string): boolean {
+  return CI_TEST_SIGNAL.test(text);
 }
 
-export function staticSignals(tree: string, profile: Profile, contract: ContractCommand[]): Signal[] {
+export function staticSignals(
+  tree: string,
+  profile: Profile,
+  contract: ContractCommand[],
+  policy: LoadedPolicy | null = null,
+  providedFiles?: string[],
+): Signal[] {
   // The installed copy of this skill reads its own SA_READINESS_* settings; that is not the repo's code.
-  const files = listFiles(tree, { includeHidden: true }).filter((f) => !ownSkillPath(f));
+  const files = (providedFiles ?? listFiles(tree, { includeHidden: true })).filter((f) => !ownSkillPath(f));
   const ci: Signal = profile.ciFiles.length
-    ? { id: "ci", label: "CI config", found: true, detail: `${profile.ciFiles.slice(0, 3).join(", ")}${profile.ciFiles.length > 3 ? ` and ${profile.ciFiles.length - 3} more` : ""}${profile.ciFiles.some((f) => /\b(test|pytest)\b/.test(readText(join(tree, f)))) ? ", and it runs tests" : ", though none of it mentions tests"}` }
+    ? { id: "ci", label: "CI config", found: true, detail: `${profile.ciFiles.slice(0, 3).join(", ")}${profile.ciFiles.length > 3 ? ` and ${profile.ciFiles.length - 3} more` : ""}${profile.ciFiles.some((f) => ciMentionsTests(readText(join(tree, f)))) ? ", and it runs tests" : ", though none of it mentions tests"}` }
     : { id: "ci", label: "CI config", found: false, detail: "no GitHub Actions, GitLab CI, CircleCI or Buildkite config" };
   const agentsMd = files.find((f) => f === "AGENTS.md");
   const words = agentsMd ? wordCount(readText(join(tree, agentsMd))) : 0;
   const length: Signal = agentsMd
     ? { id: "agents_md_length", label: "AGENTS.md length", found: words <= LONG_AGENTS_MD, detail: `${words} words${words > LONG_AGENTS_MD ? `, over ${LONG_AGENTS_MD}; agents load all of it on every task` : ""}` }
     : { id: "agents_md_length", label: "AGENTS.md length", found: null, detail: "no AGENTS.md at the root" };
-  return [ci, targetedSignal(profile, contract), envSignal(tree, files), isolationSignal(tree, files, profile), length, driveSignal(tree, files, profile, contract)];
+  const drive = scoreDriveApp(tree, profile, contract, policy, files).signal;
+  return [ci, targetedSignal(profile, contract), envSignal(tree, files), isolationSignal(tree, files, profile), length, drive];
+}
+
+export interface DriveAppScore {
+  signal: Signal;
+  score: number | null;
+  applicableApps: string[];
+  drivenApps: string[];
+  undriven: { id: string; surface: string }[];
+  exemptLibraries: string[];
+  drivers: { path: string; what: string }[];
+}
+
+// Scores the Drive-the-app signal using archetype classification (exempting pure libraries) and
+// verifying that every runnable service/app component has a concrete scripted driver or verify
+// skill Drive section.
+export function scoreDriveApp(
+  tree: string,
+  profile: Profile,
+  contract: ContractCommand[],
+  policy: LoadedPolicy | null = null,
+  providedFiles?: string[],
+): DriveAppScore {
+  const files = (providedFiles ?? listFiles(tree, { includeHidden: true })).filter((f) => !ownSkillPath(f));
+  const label = "A scripted way to drive the app";
+  const archetypes = classifyProfileArchetypes(tree, profile, files, contract, policy);
+  const comps = profile.components.filter((c) => c.assessed);
+  const found = drivers(tree, files, profile);
+  const owner = (path: string) => comps.filter((c) => c.path !== "." && within(c, path)).sort((a, b) => b.path.length - a.path.length)[0];
+  const isDriven = (c: (typeof comps)[number]) => found.some((d) => within(c, d.path) || !owner(d.path));
+
+  const exemptLibraries: string[] = [];
+  const applicableApps: string[] = [];
+  const drivenApps: string[] = [];
+  const undriven: { id: string; surface: string }[] = [];
+
+  for (const c of comps) {
+    const cls = archetypes[c.id];
+    const surface = appSurface(tree, files, c, contract);
+    const hasExplicitLibrarySignal = cls?.source === "policy" || (cls?.signals.some((s) => s !== "no server, app, or CLI entry points detected") ?? false);
+    if (cls?.exempt === "library_component" && (hasExplicitLibrarySignal || surface === null)) {
+      exemptLibraries.push(c.id);
+      continue;
+    }
+    const runnable = cls?.archetype === "service" || cls?.archetype === "app" || surface !== null;
+    if (!runnable) continue;
+    applicableApps.push(c.id);
+    if (isDriven(c)) drivenApps.push(c.id);
+    else undriven.push({ id: c.id, surface: surface ?? cls?.signals[0] ?? cls?.archetype ?? "app" });
+  }
+
+  const shown = found.slice(0, 4).map((d) => `${d.what} (${d.path})`).join("; ") + (found.length > 4 ? `; and ${found.length - 4} more` : "");
+  const gaps = undriven.map((u) => `${u.id} (${u.surface})`).join(", ");
+  const signal: Signal =
+    found.length === 0 && applicableApps.length === 0
+      ? {
+          id: "drive_app",
+          label,
+          found: null,
+          detail: exemptLibraries.length
+            ? "no app to drive: every assessed component is an exempt pure library"
+            : "no app to drive: no component has a start, dev, serve or preview script, a start command or a web framework",
+        }
+      : found.length === 0
+        ? {
+            id: "drive_app",
+            label,
+            found: false,
+            detail: `none: no Playwright, Cypress or WebdriverIO specs, verify skill, smoke script or terminal harness, though there is an app to run in ${gaps}`,
+            undriven,
+          }
+        : {
+            id: "drive_app",
+            label,
+            found: undriven.length === 0,
+            detail: `${shown}${undriven.length ? `; none for ${gaps}` : ""}`,
+            ...(undriven.length ? { undriven } : {}),
+          };
+
+  const score = applicableApps.length === 0 ? null : drivenApps.length / applicableApps.length;
+  return {
+    signal,
+    score,
+    applicableApps,
+    drivenApps,
+    undriven,
+    exemptLibraries,
+    drivers: found,
+  };
 }

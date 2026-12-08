@@ -58,8 +58,10 @@ describe("Levels 3 and 4 show what they are measured against (architecture revie
   });
 
   test("the report carries it beside the Level 3 and 4 rows", () => {
-    const r = reportFor(makeAudit({ components: [{ id: "app", share: 1 }] }));
-    assert.match(r.details.levelRules.levels3and4 ?? "", /^Levels 3 and 4 are measured against the team's targets/);
+    const legacy = reportFor(makeAudit({ rubric: "2026-12-beta", components: [{ id: "app", share: 1 }] }));
+    assert.match(legacy.details.levelRules.levels3and4 ?? "", /^Levels 3 and 4 are measured against the team's targets/);
+    const current = reportFor(makeAudit({ rubric: "2027-01", components: [{ id: "app", share: 1 }] }));
+    assert.match(current.details.levelRules.levels3and4 ?? "", /^Level 3 is scored on held-out Q6/);
   });
 
   test("a window from an audit whose clock SA_READINESS_NOW set never counts toward a production Level 4", () => {
@@ -113,8 +115,15 @@ describe("the safety check says where install hooks aren't read (architecture re
 });
 
 describe("the manifest names a release candidate until the tag exists (architecture review 21)", () => {
-  test("the bundled manifest is a candidate, and the seal status says the release isn't tagged yet", () => {
-    assert.equal(releaseManifest()?.candidate, true);
-    assert.match(sealStatusFor(skillDigest(), false), /^Scripts match the agent-readiness-v[\d.]+ release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest/);
+  test("the seal status reflects whether the bundled manifest is a release candidate", () => {
+    const manifest = releaseManifest();
+    assert.ok(manifest, "bundled RELEASE.json should load");
+    const isCandidate = Boolean(manifest.candidate);
+    assert.match(
+      sealStatusFor(skillDigest(), false),
+      isCandidate
+        ? /^Scripts match the agent-readiness-v[\d.]+ release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest/
+        : /^Scripts match the agent-readiness-v[\d.]+ manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest/,
+    );
   });
 });

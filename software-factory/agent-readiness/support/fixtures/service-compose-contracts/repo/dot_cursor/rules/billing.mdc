@@ -1,0 +1,5 @@
+---
+description: Billing service rules
+alwaysApply: false
+---
+Keep API contracts pinned in `contracts/upstream.openapi.json`.

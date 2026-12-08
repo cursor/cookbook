@@ -189,4 +189,33 @@ describe("the readiness shell guard", () => {
     assert.match(r.out, /is committed in this repo, so it was left alone/);
     assert.deepEqual(JSON.parse(readFileSync(join(repo, ".cursor/hooks.json"), "utf8")), { version: 1, hooks: {} });
   });
+
+  test("allows the POSIX scripts/readiness launcher while still refusing repo commands that mention it", () => {
+    const repo = materialize("healthy-node");
+    assert.equal(readiness(repo, ["init", "--tier", "local-exec"]).code, 0);
+    const allowed = [
+      ".cursor/skills/agent-readiness/scripts/readiness status",
+      "./.cursor/skills/agent-readiness/scripts/readiness audit --tier local-exec",
+      ".claude/skills/agent-readiness/scripts/readiness scan",
+      ".agents/skills/agent-readiness/scripts/readiness seal",
+      `${join(repo, ".cursor/skills/agent-readiness/scripts/readiness")} replay`,
+      "SA_READINESS_RUNTIME=none .cursor/skills/agent-readiness/scripts/readiness replay",
+      "sh .cursor/skills/agent-readiness/scripts/readiness status",
+      "bash -c '.cursor/skills/agent-readiness/scripts/readiness status'",
+    ];
+    for (const cmd of allowed) {
+      assert.deepEqual(repoCommands(cmd, repo, repo), [], `guard should allow launcher: ${cmd}`);
+      assert.equal(guardDecision({ command: cmd, cwd: repo }, {}).permission, "allow", `guardDecision should allow: ${cmd}`);
+    }
+    const denied = [
+      "npm test -- .cursor/skills/agent-readiness/scripts/readiness",
+      "sh -c 'npm test' .cursor/skills/agent-readiness/scripts/readiness",
+      "./scripts/readiness-fake",
+      ".cursor/skills/agent-readiness/scripts/readiness status && npm test",
+    ];
+    for (const cmd of denied) {
+      assert.ok(repoCommands(cmd, repo, repo).length > 0, `guard should refuse: ${cmd}`);
+      assert.equal(guardDecision({ command: cmd, cwd: repo }, {}).permission, "deny", `guardDecision should deny: ${cmd}`);
+    }
+  });
 });

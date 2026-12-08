@@ -3,7 +3,7 @@
   "runs": [
     {
       "name": "default",
-      "level": 0,
+      "level": null,
       "levels": {},
       "top": [],
       "startNow": null,

@@ -10,7 +10,7 @@ import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import { instructionItems } from "../skill/agent-readiness/scripts/lib/static.ts";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
-import { verdictOf } from "../skill/agent-readiness/scripts/lib/verdict.ts";
+import { judgeServiceCheck, verdictOf } from "../skill/agent-readiness/scripts/lib/verdict.ts";
 import type { Audit, Evidence } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { commitAll, materialize, readiness } from "../support/tools/fixture.ts";
 import { instruction, makeAudit, reportFor } from "./helpers.ts";
@@ -62,6 +62,17 @@ describe("one verdict word per row", () => {
   test("a released rubric keeps its words: a failure is a failure", () => {
     const audit = makeAudit({ rubric: "2026-11-beta", components: [{ id: "app", share: 1, test: "fail", diagnosis: { cause: "missing_library", detail: "libGL.so.1 is missing" } }] });
     assert.equal(reportFor(audit).details.evidence.find((e) => e.ran === "npm test")!.result, "fail");
+  });
+
+  test("service check verdicts and exempt evidence rows go through the single verdict module", () => {
+    const r2027 = loadRubric("2027-01");
+    assert.equal(judgeServiceCheck({ outcome: "pass", summary: "ok" }).verdict, "pass");
+    assert.equal(judgeServiceCheck({ outcome: "exempt", summary: "exempt: library_component" }).verdict, "pass");
+    assert.equal(judgeServiceCheck({ outcome: "not_met", summary: "boot smoke failed" }).verdict, "repo_fault");
+    assert.equal(judgeServiceCheck({ outcome: "blocked", blockedReason: "nested_runtime_unavailable", summary: "no nested docker" }).verdict, "blocked");
+    assert.equal(judgeServiceCheck({ outcome: "undetermined", summary: "ambiguous archetype" }).verdict, "undetermined");
+    const exemptRow: Evidence = { id: "ev-500", checkId: "service.boot_smoke", condition: "service.boot_smoke", component: "lib", strength: "static", where: "static", result: "not_run", exempt: "library_component", summary: "exempt: library_component", at: "2027-01-01T00:00:00Z" };
+    assert.equal(verdictOf(exemptRow, r2027), "pass");
   });
 });
 

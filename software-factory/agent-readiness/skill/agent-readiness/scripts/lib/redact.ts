@@ -73,6 +73,12 @@ export const ENV_ASSIGNMENT = new RegExp(String.raw`^([^\S\n]*(?:#[^\S\n]*)?(?:-
 const ENV_IN_OUTPUT = new RegExp(String.raw`((?:^|(?<=[\s#|>]))(?:export\s+)?([A-Z][A-Z0-9_]*)(?:=|:[^\S\n]+(?=["'])))` + ENV_VALUE, "gm");
 // Names that point at a secret rather than hold one: CURSOR_API_KEY_SECRET_NAME, DB_PASSWORD_FILE.
 const REFERENCE_NAME = /_(NAME|ARN|ID|PATH|FILE|URL|URI|REF|VERSION|REGION)$/;
+// Lexer, syntax-highlighter and parser token constants (e.g. cleo's TOKEN_STRING: "fg=yellow;options=bold")
+// that name language or UI token kinds rather than authentication secrets.
+const NON_SECRET_TOKEN_NAME = /^TOKEN_(?:STRING|NUMBER|COMMENT|KEYWORD|BUILTIN|DEFAULT|OP|OPERATOR|IDENTIFIER|LITERAL|PUNCTUATION|WHITESPACE|NEWLINE|EOF|STYLE|COLOR|REGEX|SYMBOL|TAG|TEXT|ERROR|TYPE|KIND|DELIMITER|CLASS|FORMAT|LABEL|NODE|SPAN)$/i;
+// Pure-word semicolon-separated style/format descriptors (e.g. "fg=yellow;options=bold",
+// "fg=default;options=dark,italic"), which hold formatting attributes rather than secret material.
+const STYLE_DESCRIPTOR = /^[a-z]+=[a-z]+(?:,[a-z]+)*(?:;[a-z]+=[a-z]+(?:,[a-z]+)*)+$/;
 // Placeholder text in examples and docs: replace-with-your-key, YOURSECRETKEYGOESHERE.
 export const ENV_PLACEHOLDER = /replace|your|goes_?here|here$|todo|sample|redacted|<|\.\.\./i;
 // What redact() writes in place of a secret. Scanning redacted text must not find it again.
@@ -110,11 +116,15 @@ export function describesItself(value: string): boolean {
 }
 
 export function placeholderValue(name: string, value: string): boolean {
-  return PLACEHOLDER.test(value) || REDACTED.test(value) || namesItself(name, value);
+  return PLACEHOLDER.test(value) || REDACTED.test(value) || STYLE_DESCRIPTOR.test(value) || namesItself(name, value);
+}
+
+export function isSecretEnvAssignmentName(name: string): boolean {
+  return SECRET_ASSIGNMENT_NAME.test(name) && !REFERENCE_NAME.test(name) && !NON_SECRET_TOKEN_NAME.test(name);
 }
 
 export function envSecret(name: string, value: string): boolean {
-  return SECRET_ASSIGNMENT_NAME.test(name) && !REFERENCE_NAME.test(name) && !placeholderValue(name, value) && !ENV_PLACEHOLDER.test(value);
+  return isSecretEnvAssignmentName(name) && !placeholderValue(name, value) && !ENV_PLACEHOLDER.test(value);
 }
 // The password in a URL, as connection strings and proxy settings carry it: scheme://user:password@host,
 // and scheme://:password@host, as Redis URLs carry it with no user. RFC 3986 authority ends before

@@ -8,7 +8,7 @@
         "cart-pricing": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:cart-pricing",
       "noBlocker": true,

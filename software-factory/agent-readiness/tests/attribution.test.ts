@@ -3,19 +3,21 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { attribute, networkVerdict, rerunsOnline } from "../skill/agent-readiness/scripts/lib/attribute.ts";
+import { attribute, networkVerdict, offlineVerdict, rerunsOnline } from "../skill/agent-readiness/scripts/lib/attribute.ts";
 import { toolSetup } from "../skill/agent-readiness/scripts/lib/contract.ts";
 import { diagnose } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
 import { componentLevel, repoLevel, statesOf } from "../skill/agent-readiness/scripts/lib/levels.ts";
-import { ciCommands, ciEnvFor, ciTestScript, scriptCalled, testScriptOf } from "../skill/agent-readiness/scripts/lib/plan/ci.ts";
+import { ciCommands, ciEnvFor, ciTestScript, isCiFile, scriptCalled, testScriptOf } from "../skill/agent-readiness/scripts/lib/plan/ci.ts";
 import { ownTestFiles } from "../skill/agent-readiness/scripts/lib/plan/test-files.ts";
-import { DELEGATES } from "../skill/agent-readiness/scripts/lib/profile.ts";
+import { DELEGATES, buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { currentEvidence } from "../skill/agent-readiness/scripts/lib/evidence.ts";
-import { addToolCommand, evidenceFromPhase, newBudget, runContract } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import { addToolCommand, confirmationEvidence, evidenceFromPhase, failingComponents, newBudget, runContract } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { Executor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
+import { validateAgainst } from "../skill/agent-readiness/scripts/lib/schema.ts";
 import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import { buildSealedReport, compute } from "../skill/agent-readiness/scripts/lib/seal.ts";
+import { staticSignals } from "../skill/agent-readiness/scripts/lib/signals.ts";
 import type { Component, Profile } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { factConflicts } from "../support/holdout/observe.ts";
 import { makeAudit, reportFor } from "./helpers.ts";
@@ -284,5 +286,138 @@ describe("one fact, one value", () => {
     audit.profile!.components[0].testFiles = 2;
     const report = reportFor(audit);
     assert.deepEqual(factConflicts({ report: report as never, audit: audit as never, markdown: "Level ladder: 0 Not bootable · 1 Bootable", html: "" }), []);
+  });
+});
+
+describe("Wave 1A: Origin CI, blocked-install attribution & audit.json status, offline grounds, and lint matching", () => {
+  test("recognizes Origin CI config (origin.ci.ts) in plan/ci.ts, profile.ciFiles, and signals", () => {
+    assert.equal(isCiFile("origin.ci.ts"), true);
+    assert.equal(isCiFile("services/api/origin.ci.ts"), true);
+    assert.equal(isCiFile("not-origin.ci.ts"), false);
+    const dir = tree({
+      "package.json": JSON.stringify({ name: "app", version: "1.0.0", scripts: { test: "node --test" } }),
+      "origin.ci.ts": 'export default { jobs: { test: { run: "npm test" } } };\n',
+    });
+    const profile = buildProfile(dir, dir, next);
+    assert.deepEqual(profile.ciFiles, ["origin.ci.ts"]);
+    const ciSig = staticSignals(dir, profile, []).find((s) => s.id === "ci")!;
+    assert.equal(ciSig.found, true);
+    assert.match(ciSig.detail, /origin\.ci\.ts/);
+    assert.match(ciSig.detail, /runs tests/);
+  });
+
+  test("machine-blocked repo-wide install does not hold a passing component, and blocked install records result: blocked in audit.json", () => {
+    const audit = makeAudit({ components: [{ id: "web", share: 0.6, faults: "pass" }, { id: "api", share: 0.4, faults: "pass" }] });
+    audit.evidence = audit.evidence.filter((e) => e.kind !== "install");
+    const ex: Executor = {
+      where: "container",
+      strength: "clean_replay",
+      image: "node:22-bookworm",
+      imageSource: "audit",
+      root: "/work",
+      exec: async () => ({ exitCode: 1, output: "", timedOut: false, durationMs: 1 }),
+      offline: () => true,
+      networkOff: true,
+      close: () => {},
+    };
+    const repoInstallRow = evidenceFromPhase(
+      audit,
+      ex,
+      {
+        cmd: { id: "cmd-install", kind: "install", component: "*", cwd: ".", command: "npm ci", source: "readiness", reason: "install", timeoutSec: 600 },
+        status: "fail",
+        outcome: { exitCode: 1, timedOut: false, durationMs: 20, output: "401 Unauthorized" },
+        diagnosis: { cause: "registry", detail: "registry credentials not provided" },
+        note: "",
+        blocked: "registry credentials not provided: it needs access the audit wasn't given; pass the credential with --registry-env",
+      },
+      [],
+    );
+    assert.equal(repoInstallRow.result, "blocked", "blocked install records result: blocked in audit.json");
+    assert.match(repoInstallRow.summary, /^install blocked: /);
+    assert.deepEqual(validateAgainst("audit", audit), [], "audit.json with result: blocked passes schema validation");
+
+    // web has its own passing install; api relies on the blocked repo-wide install
+    evidenceFromPhase(
+      audit,
+      ex,
+      {
+        cmd: { id: "cmd-web-install", kind: "install", component: "web", cwd: "web", command: "npm ci", source: "readiness", reason: "install", timeoutSec: 600 },
+        status: "pass",
+        outcome: { exitCode: 0, timedOut: false, durationMs: 20, output: "added 5 packages" },
+        diagnosis: null,
+        note: "",
+      },
+      [],
+    );
+    assert.equal(componentStates(audit, next, "web")["clean.install"].state, "met", "passing own install is not held by machine-blocked repo-wide install");
+    assert.equal(componentStates(audit, next, "api")["clean.install"].state, "blocked", "component without own passing install stays blocked");
+  });
+
+  test("network-offline evidence feeds directly into failing-verdict grounds via offlineVerdict and diagnose", () => {
+    assert.equal(diagnose("dial tcp: lookup api.github.com: no such host\n", false, "test").cause, "network");
+    const runs = [
+      { network: "cut" as const, result: "fail" as const, cause: "network" as const },
+      { network: "on" as const, result: "pass" as const },
+      { network: "cut" as const, result: "fail" as const, cause: "network" as const },
+    ];
+    const ov = offlineVerdict(runs, "offline confirmed", "ev-002", ["ev-001", "ev-002", "ev-003"]);
+    assert.deepEqual(ov, {
+      verdict: "repo",
+      basis: "experiment",
+      changed: "network",
+      detail: "offline confirmed",
+      grounds: [{ kind: "experiment", changed: "network", control: "ev-002", runs, evidence: ["ev-001", "ev-002", "ev-003"] }],
+    });
+    const attr = attribute({
+      result: "fail",
+      where: "container",
+      condition: "clean.offline",
+      summary: "test failed again with the network cut",
+      context: { toolchain: { ok: true, what: "ok" }, pinned: true, offlineControl: "ev-002", offlineRuns: runs },
+    });
+    assert.equal(attr?.verdict, "repo");
+    assert.equal(attr?.grounds?.[0]?.kind, "experiment");
+
+    const audit = makeAudit({ components: [{ id: "app", share: 1 }] });
+    const cmd = audit.contract.find((c) => c.kind === "test")!;
+    const ex = { where: "container", strength: "clean_replay", image: "golang:1.27" } as Executor;
+    const outcome = { exitCode: 1, timedOut: false, durationMs: 5, output: "dial tcp: lookup api.github.com: no such host\n" };
+    const row = confirmationEvidence(audit, ex, { cmd, status: "fail", outcome, diagnosis: { cause: "network", detail: "it tried to reach the network" }, note: "", confirmation: { cmd, status: "fail", outcome, diagnosis: { cause: "network", detail: "it tried to reach the network" }, note: "" } }, [])!;
+    assert.equal(row.attribution?.verdict, "repo");
+    assert.equal(row.attribution?.grounds?.[0]?.kind, "experiment");
+    assert.ok(row.attribution?.grounds?.[0]?.evidence?.includes(row.id));
+  });
+
+  test("widens lint output/file matching for Biome/Prettier/ELIFECYCLE while bare ELIFECYCLE stays undetermined", () => {
+    const biomeOut = [
+      "> umami@2.15.0 lint",
+      "> biome check",
+      "src/app/(main)/websites/[websiteId]/Header.tsx:14:5 lint/correctness/noUnusedVariables ━━━━━━",
+      "  × This variable is unused.",
+      "Found 1 error.",
+      "[ELIFECYCLE] Command failed with exit code 1.",
+    ].join("\n");
+    const dBiome = diagnose(biomeOut, false, "lint", 1);
+    assert.doesNotMatch(dBiome.detail, /ELIFECYCLE/, "ELIFECYCLE wrapper noise is stripped from diagnosis");
+    const aBiome = attribute({ result: "fail", kind: "lint", where: "container", summary: dBiome.detail, diagnosis: dBiome, outputTail: biomeOut });
+    assert.equal(aBiome?.verdict, "repo", "Biome diagnostic with Next.js route path is attributed to repo");
+    assert.deepEqual(
+      failingComponents(biomeOut, ".", [{ id: "umami", path: "src" }], "/work"),
+      ["umami"],
+    );
+
+    const prettierOut = [
+      "> app@1.0.0 lint",
+      "[warn] src/app/(main)/page.tsx",
+      "[warn] Code style issues found in the above file. Run Prettier with --write to fix.",
+      "\u2009ELIFECYCLE\u2009 Command failed with exit code 1.",
+    ].join("\n");
+    const aPrettier = attribute({ result: "fail", kind: "lint", where: "container", summary: "prettier failed", outputTail: prettierOut });
+    assert.equal(aPrettier?.verdict, "repo");
+
+    const bareElifecycle = "> umami@2.15.0 lint\n> biome check\n[ELIFECYCLE] Command failed with exit code 1.\n";
+    const aBare = attribute({ result: "fail", kind: "lint", where: "container", summary: "lint failed", outputTail: bareElifecycle });
+    assert.equal(aBare?.verdict, "undetermined", "bare ELIFECYCLE wrapper with no file diagnostic never accuses repo");
   });
 });

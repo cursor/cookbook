@@ -1,107 +1,114 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
-import { detectRuntime } from "../skill/agent-readiness/scripts/lib/container.ts";
-import { VM_DETECT_ENV, canCutNetwork, classifyMachine, thisMachine } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
-import { accusations } from "../support/evals/lib/expected.ts";
-import { auditFixtureAsync, expected, fixtureNames } from "../support/tools/fixture.ts";
-import type { ExpectedRun, FixtureAudit } from "../support/tools/fixture.ts";
+import type { CheckReport } from "../skill/agent-readiness/scripts/lib/check.ts";
+import type { Audit, ReportJson } from "../skill/agent-readiness/scripts/lib/types.ts";
+import { materialize, readiness } from "../support/tools/fixture.ts";
+import { runDisposableVmFixtures, runFixturePart } from "./fixtures-helpers.ts";
 
-const runtime = detectRuntime("auto");
-// Detection as an audit outside the test suite sees it: npm test turns it off for every other test.
-const disposable = classifyMachine({ ...thisMachine(), env: { ...process.env, [VM_DETECT_ENV]: "on" } })?.outcome === "detected";
-const runs = (onVm: boolean) => fixtureNames().flatMap((name) => expected(name).runs.filter((run) => (run.machine === "disposable_vm") === onVm).map((run) => ({ name, run })));
+runFixturePart(0);
+runDisposableVmFixtures();
 
-describe("fixtures match expected.json", { concurrency: 3, skip: runtime ? false : "no container runtime: fixture audits need docker or podman" }, () => {
-  for (const { name, run } of runs(false)) {
-    test(`${name}: ${run.name}`, { timeout: 15 * 60 * 1000 }, async () => {
-      matchesExpected(run, await auditFixtureAsync(name, run));
-    });
-  }
-});
+const HOST = { SA_READINESS_ALLOW_HOST: "1", SA_READINESS_VM_DETECT: "off" };
 
-// No container runtime is needed: these audit in host mode, as a cloud agent's VM does. CI's
-// GitHub-hosted runners show a clear sign, so CI runs them.
-describe("disposable-VM fixtures match expected.json, end to end on this machine", { concurrency: 3, skip: disposable ? false : "this machine shows no clear sign of being disposable" }, () => {
-  for (const { name, run } of runs(true)) {
-    test(`${name}: ${run.name}`, { timeout: 15 * 60 * 1000 }, async (t) => {
-      const cut = canCutNetwork();
-      const a = await auditFixtureAsync(name, run);
-      const pe = a.audit.environment.proofEnv;
-      t.diagnostic(`${pe?.id} (${pe?.detectedBy?.join(", ")}), network ${pe?.network}`);
-      matchesExpected(cut ? run : { ...run, ...run.networkOn }, a);
-      assert.equal(pe?.kind, "disposable_vm", "proved on a disposable VM, not in a container or host mode");
-      assert.equal(pe.proves, true, "a VM pass proves Level 1 under the audit's rubric");
-      assert.equal(pe.canary.ok, true, JSON.stringify(pe.canary.checks));
-      assert.equal(pe.network, cut ? "cut" : "on", "the network the tests had is the network this machine can give them");
-      const places = [...new Set(a.audit.evidence.map((e: { where: string }) => e.where))].sort();
-      assert.deepEqual(places, ["disposable_vm", "static"], "every executed row ran on the VM");
-      assert.equal(a.report.maturity.provenIn, "disposable_vm");
-      assert.notEqual(a.report.maturity.confidence.level, "high", "a VM proof is capped at medium confidence");
-      if (cut) assert.match(a.report.maturity.confidence.reasons.join(" "), /disposable VM/);
-      assert.doesNotMatch(a.markdown, /ran in a clean container(?! or on a disposable VM)/, "no row says it ran in a clean container");
-    });
-  }
-});
-
-function matchesExpected(run: ExpectedRun, a: FixtureAudit): void {
-  assert.equal(a.code, 0, a.out);
-  const r = a.report;
-  // A level that differs on one machine names what decided it, since the audit still exits 0.
-  const unpassed = r.details.evidence.filter((e: { result: string; supersededBy?: string }) => e.result !== "pass" && !e.supersededBy).map((e: { id: string; check: string; component?: string; result: string; summary: string }) => `${e.id} ${e.check} ${e.component ?? "*"} ${e.result}: ${e.summary}`);
-  assert.equal(r.maturity.level, run.level, ["repo rollup", ...unpassed].join("\n"));
-  const levels: Record<string, number> = {};
-  for (const c of r.components.included) levels[c.id] = c.level;
-  assert.deepEqual(levels, run.levels, "one standard level per assessed component");
-  const scenarioLevels: Record<string, Record<string, number>> = {};
-  for (const c of r.components.included) if (c.scenarios.length) scenarioLevels[c.id] = Object.fromEntries(c.scenarios.map((s: { id: string; level: number }) => [s.id, s.level]));
-  assert.deepEqual(scenarioLevels, run.scenarioLevels ?? {}, "scenarios appear only when added, under their components");
-  const top = r.actions.filter((x: { startNow: boolean }) => !x.startNow).map((x: { itemId: string }) => x.itemId);
-  assert.deepEqual(top, run.top, "top items in order");
-  const startNow = r.actions.find((x: { startNow: boolean }) => x.startNow)?.itemId ?? null;
-  assert.equal(startNow, run.startNow, "can-start-now item");
-  assert.equal(r.executive.noBlocker, run.noBlocker, "no-blocker result");
-  const safety = r.details.checks.find((c: { id: string }) => c.id === "safety.execution_boundary");
-  assert.equal(safety.ok ? "pass" : "fail", run.safety, "safety check");
-  const passedChecks = new Set(r.details.checks.filter((c: { ok: boolean | null }) => c.ok === true).map((c: { id: string }) => c.id));
-  for (const t of top) {
-    const item = a.roadmap.items.find((i: { id: string }) => i.id === t);
-    for (const f of item.fixes) assert.ok(!passedChecks.has(checkOf(f.condition)), `${t} names a check that passed`);
-  }
-  if (run.notAssessed) assert.deepEqual(r.components.excluded.filter((u: { reason: string }) => !u.reason.startsWith("not a component")).map((u: { id: string }) => u.id), run.notAssessed);
-  if (run.waiting) for (const w of run.waiting) assert.equal(a.roadmap.items.find((i: { id: string }) => i.id === w)?.status, "waiting", `${w} waits`);
-  if (run.diagnosis) assert.ok(r.details.evidence.some((e: { summary: string }) => e.summary.includes(run.diagnosis!)), `evidence says ${run.diagnosis}`);
-  if (run.outcome) assert.equal(r.maturity.outcome, run.outcome, "outcome");
-  if (run.confidence) assert.equal(r.maturity.confidence.level, run.confidence, "confidence");
-  if (run.neverAccused) assert.deepEqual(accusations(r, a.audit), [], "a repo healthy by construction is never accused");
-  if (run.shares) {
-    const all = [...r.components.included, ...r.components.excluded.filter((c: { reason: string }) => !c.reason.startsWith("not a component"))];
-    assert.deepEqual(Object.fromEntries(all.filter((c: { id: string }) => c.id in run.shares!).map((c: { id: string; changeShare: number }) => [c.id, c.changeShare])), run.shares, "share of changes, kept for components that aren't assessed");
-  }
-  if (run.satellites) assert.deepEqual(r.components.excluded.filter((c: { reason: string }) => c.reason.startsWith("not a component")).map((c: { path: string }) => c.path), run.satellites, "satellites");
-  if (run.assets) for (const [path, ok] of Object.entries(run.assets)) assert.equal(r.details.assets.find((x: { path: string }) => x.path === path)?.ok, ok, `asset ${path} ok`);
-  if (run.listed) assert.deepEqual([...new Set(a.audit.safety.filter((s: { blocking: boolean }) => !s.blocking).map((s: { kind: string }) => s.kind))].sort(), [...run.listed].sort(), "safety findings listed for review");
-  if (run.signals) assert.deepEqual(Object.fromEntries(r.details.signals.filter((s: { id: string }) => s.id in run.signals!).map((s: { id: string; found: boolean | null }) => [s.id, s.found])), run.signals, "informational signals");
-  if (run.coverage) assert.match(r.executive.coverage, new RegExp(run.coverage), "coverage line");
-  if (run.contract) for (const [id, command] of Object.entries(run.contract)) assert.equal(a.audit.contract.find((c: { id: string }) => c.id === id)?.command, command, `${id} runs check-only`);
-  if (run.neverRan) {
-    const ran = a.audit.evidence.map((e: { command?: string }) => e.command ?? "").filter(Boolean);
-    for (const text of run.neverRan) assert.deepEqual(ran.filter((c: string) => c.includes(text)), [], `no command the audit ran contains ${text}`);
-  }
-  if (run.skipped !== undefined) assert.equal(a.audit.instructions.filter((i: { category: string }) => i.category === "skipped").length, run.skipped, "instruction commands listed as skipped");
-  if (run.unassessed !== undefined) {
-    const u = r.executive.unassessed;
-    assert.deepEqual(u ? { share: u.share, supportLink: u.supportDoc !== null } : null, run.unassessed, "part 1 says what isn't assessed");
-    if (run.unassessed?.supportLink) assert.match(a.markdown, /\*\*Not assessed:\*\* .*What the audit supports/, "part 1 links the support list");
-  }
-  for (const value of run.absent ?? []) {
-    for (const [what, text] of [["report.md", a.markdown], ["report.json", JSON.stringify(r)], ["audit.json", JSON.stringify(a.audit)]]) assert.ok(!text.includes(value), `${what} doesn't echo ${value.slice(0, 6)}…`);
-  }
+function cleanupRepo(repo: string): void {
+  rmSync(dirname(repo), { recursive: true, force: true });
 }
 
-function checkOf(condition: string): string {
-  if (condition.startsWith("clean.") || condition === "toolchain" || condition === "lockfile") return "bootstrap.cold_replay";
-  if (condition === "commands") return "verify.canonical_interface";
-  if (condition === "faults") return "verify.behavioral_oracle";
-  if (condition === "instructions") return "context.instructions_verified";
-  return "safety.execution_boundary";
+function loadAuditAndReport(repo: string): { audit: Audit; report: ReportJson } {
+  const report = JSON.parse(readFileSync(join(repo, ".agent-readiness/latest/report.json"), "utf8")) as ReportJson;
+  const auditsDir = join(repo, ".agent-readiness/history/audits");
+  const latestId = readdirSync(auditsDir).sort().pop()!;
+  const audit = JSON.parse(readFileSync(join(auditsDir, latestId, "audit.json"), "utf8")) as Audit;
+  return { audit, report };
 }
+
+describe("Wave 4B field-test regression and fast-mode check parity fixtures", () => {
+  test("mutating-cli-help verifies mutating CLI snippets safely via cli-help-verified without executing writes", () => {
+    const repo = materialize("mutating-cli-help");
+    try {
+      const res = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--allow-host", "--no-mutants"], HOST);
+      assert.equal(res.code, 0, res.out);
+      const { audit } = loadAuditAndReport(repo);
+      const createItem = audit.instructions.find((i) => i.text.includes("scripts/admin.mjs create"));
+      const listItem = audit.instructions.find((i) => i.text.includes("scripts/admin.mjs list"));
+      assert.ok(createItem, "AGENTS.md mutating CLI command was discovered");
+      assert.equal(createItem.rule, "cli-help-verified", `expected cli-help-verified, got ${createItem.rule}`);
+      assert.equal(createItem.result, "pass", createItem.reason);
+      assert.ok(listItem, "AGENTS.md read-only CLI command was discovered");
+      assert.equal(listItem.result, "pass", listItem.reason);
+      assert.equal(existsSync(join(repo, ".mutated-by-admin")), false, "mutating create subcommand never wrote sentinel file");
+    } finally {
+      cleanupRepo(repo);
+    }
+  });
+
+  test("env-gated-db-script classifies DB migration and seed scripts as needs_access without false failure", () => {
+    const repo = materialize("env-gated-db-script");
+    try {
+      const res = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--allow-host", "--no-mutants"], HOST);
+      assert.equal(res.code, 0, res.out);
+      const { audit } = loadAuditAndReport(repo);
+      const migrateItem = audit.instructions.find((i) => i.text === "npm run db:migrate");
+      const seedItem = audit.instructions.find((i) => i.text === "npm run db:seed");
+      assert.ok(migrateItem && seedItem, "both DB scripts were discovered from AGENTS.md");
+      for (const item of [migrateItem, seedItem]) {
+        assert.equal(item.rule, "env-gated", `${item.text} rule should be env-gated`);
+        assert.equal(item.category, "needs_access", `${item.text} category should be needs_access`);
+        assert.notEqual(item.result, "fail", `${item.text} must not produce a false instruction failure`);
+      }
+      assert.deepEqual(audit.instructions.filter((i) => i.result === "fail"), [], "zero false instruction failures");
+    } finally {
+      cleanupRepo(repo);
+    }
+  });
+
+  test("origin-ci-discovery recognizes origin.ci.ts as CI configuration", () => {
+    const repo = materialize("origin-ci-discovery");
+    try {
+      const res = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--allow-host", "--no-mutants"], HOST);
+      assert.equal(res.code, 0, res.out);
+      const { audit, report } = loadAuditAndReport(repo);
+      assert.ok(audit.profile?.ciFiles.includes("origin.ci.ts"), `expected origin.ci.ts in ciFiles: ${JSON.stringify(audit.profile?.ciFiles)}`);
+      const ciSignal = report.details.signals.find((s) => s.id === "ci");
+      assert.equal(ciSignal?.found, true, "CI signal should be found via origin.ci.ts");
+      assert.match(ciSignal?.detail ?? "", /origin\.ci\.ts/);
+    } finally {
+      cleanupRepo(repo);
+    }
+  });
+
+  test("fast-check-parity runs Layer 0 + Layer 1 diff-scoped checks and untested spans with zero writes and matches audit findings", () => {
+    const repo = materialize("fast-check-parity");
+    try {
+      const checkRes = readiness(repo, ["check", "--base", "HEAD~1", "--json"], HOST);
+      assert.equal(existsSync(join(repo, ".agent-readiness")), false, "readiness check must write ZERO files to .agent-readiness/");
+      assert.equal(existsSync(join(repo, ".agent-readiness/roadmap.json")), false, "readiness check must never write roadmap.json");
+
+      const checkReport = JSON.parse(checkRes.out) as CheckReport;
+      assert.equal(checkReport.schema, "agent-readiness/check@1");
+      assert.equal(checkReport.sealed, false);
+      assert.equal(checkReport.level, null);
+      assert.equal(checkReport.layer0.ran, true);
+      assert.equal(checkReport.layer1.ran, true);
+      assert.ok(checkReport.layer0.staleInstructions >= 1, "Layer 0 detects stale instruction");
+      assert.ok(checkReport.findings.some((f) => f.layer === "layer0" && f.summary.includes("ghost-check")), "Layer 0 finding names ghost-check");
+      const lintCmd = checkReport.layer1.commands.find((c) => c.kind === "lint");
+      assert.equal(lintCmd?.status, "fail", "Layer 1 detects lint failure");
+      assert.match(lintCmd?.detail ?? "", /remove console\.log/);
+      const pricingSpan = checkReport.layer1.untestedSpans.find((u) => u.file === "src/pricing.js");
+      assert.ok(pricingSpan && pricingSpan.lines.length > 0, "Layer 1 reports diff-scoped untested-line spans in src/pricing.js");
+      assert.ok(pricingSpan.formatted.some((s) => /^src\/pricing\.js:\d+/.test(s)), "untested span uses file:line formatting");
+
+      // Parity: run readiness audit on the exact same defect and confirm both catch the same lint + instruction issues.
+      const auditRes = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--allow-host", "--no-mutants"], HOST);
+      assert.equal(auditRes.code, 0, auditRes.out);
+      const { audit } = loadAuditAndReport(repo);
+      assert.ok(audit.instructions.some((i) => i.text === "npm run ghost-check" && i.result === "fail"), "audit catches the same stale instruction");
+      assert.ok(audit.evidence.some((e) => e.kind === "lint" && e.result === "fail" && (e.outputTail ?? "").includes("remove console.log")), "audit catches the same lint defect");
+    } finally {
+      cleanupRepo(repo);
+    }
+  });
+});

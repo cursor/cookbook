@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { ACCELERATOR } from "../support/tools/fixture.ts";
-import { unprefixedEnvVars } from "../support/tools/env-prefix.ts";
+import { EXTERNAL, unprefixedEnvVars } from "../support/tools/env-prefix.ts";
 
 function tree(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), "env-prefix-"));
@@ -48,5 +48,14 @@ describe("environment variable prefix", () => {
       "scripts/a.ts:3 MY_SEED (set on an env object)",
       "scripts/a.ts:4 MY_RUNTIME (an env object key)",
     ]);
+  });
+
+  test("CURSOR_PLUGIN_ROOT is explicitly registered as an external variable", () => {
+    assert.ok(EXTERNAL.has("CURSOR_PLUGIN_ROOT"), "CURSOR_PLUGIN_ROOT must be listed in EXTERNAL");
+    const root = tree({
+      "plugin/README.md": "Hook command:\n\n```bash\nnode \"${CURSOR_PLUGIN_ROOT}/skills/agent-readiness/scripts/guard.ts\"\n```\n",
+      "scripts/hook.ts": "const pluginRoot = process.env.CURSOR_PLUGIN_ROOT;\n",
+    });
+    assert.deepEqual(unprefixedEnvVars(root), []);
   });
 });

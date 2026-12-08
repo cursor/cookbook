@@ -8,7 +8,7 @@
         "waived-instruction": 2
       },
       "top": [
-        "targets"
+        "safety.blast_radius:repo"
       ],
       "startNow": "delegate:waived-instruction",
       "noBlocker": true,

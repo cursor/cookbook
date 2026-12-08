@@ -8,7 +8,8 @@ import { quotedLines, sitesForLine } from "./fault-sites.ts";
 import { importedFiles, plantable, reachingTests } from "./imports.ts";
 import type { ContractContext, Ecosystem, LanguageDef } from "./language.ts";
 import { typecheckProbe } from "./probes.ts";
-import { isTestFile } from "./test-paths.ts";
+import { isPythonTestFile } from "./test-paths.ts";
+import { universalToolchainPin } from "./toolchain-pins.ts";
 
 export const VENV = ".readiness-venv";
 
@@ -1683,6 +1684,17 @@ function matchCiPython(c: CiCommand, pythonBin: string): string | null {
   if (toxNox && !TOX_LINT_ONLY.test(toxNox[2] ?? "")) {
     return withPrefix(toxNox[2] ? `${pythonBin} -m ${toxNox[1]} ${toxNox[2]}` : `${pythonBin} -m ${toxNox[1]}`);
   }
+  // `hatch test ...` or `hatch run ... pytest ...`
+  const hatchRun = stripped.match(/^hatch\s+run(?:\s+[\w.:-]+)?\s+(pytest(?:\s+.*)?|python(?:3(?:\.\d+)?)?\s+-m\s+(?:pytest|unittest)(?:\s+.*)?)$/);
+  if (hatchRun) {
+    const inner = hatchRun[1];
+    const pm = inner.match(/^pytest(?:\s+(.*))?$/);
+    if (pm) return withPrefix(pm[1] ? `${pythonBin} -m pytest ${pm[1]}` : `${pythonBin} -m pytest`);
+    const mm = inner.match(/^python(?:3(?:\.\d+)?)?\s+(-m\s+.*)$/);
+    if (mm) return withPrefix(`${pythonBin} ${mm[1]}`);
+  }
+  const hatchTest = stripped.match(/^hatch\s+test(?:\s+(.*))?$/);
+  if (hatchTest) return withPrefix(hatchTest[1] ? `${pythonBin} -m pytest ${hatchTest[1]}` : `${pythonBin} -m pytest`);
   return null;
 }
 
@@ -1849,7 +1861,8 @@ function pythonFor(dirs: string[]): string {
 function pythonImage(tree: string, dir: string, pm: Profile["packageManager"]): string {
   const file = [dir, "."].map((d) => join(tree, d, ".python-version")).find(exists);
   const pv = file ? readText(file).trim().match(/^(\d+\.\d+)/)?.[1] : null;
-  const version = pv ?? pythonFor([join(tree, dir)]);
+  const uni = !pv ? universalToolchainPin(tree, dir, "python")?.version.match(/^(\d+\.\d+)/)?.[1] ?? null : null;
+  const version = pv ?? uni ?? pythonFor([join(tree, dir)]);
   return pm === "uv" ? `ghcr.io/astral-sh/uv:python${version}-trixie-slim` : `python:${version}-slim`;
 }
 
@@ -1907,8 +1920,6 @@ function pythonTestCounts(raw: string): { passed: number; failed: number; total:
   return null;
 }
 
-const isPyTest = (f: string) => f.endsWith(".py") && isTestFile(f);
-
 export const python: LanguageDef = {
   id: "python",
   label: "Python",
@@ -1923,29 +1934,30 @@ export const python: LanguageDef = {
   ecosystems: [pip, uv, poetry],
   checks: {
     weakening: {
-      isTest: isTestFile,
+      isTest: isPythonTestFile,
       markers: { skip: /@pytest\.mark\.(skip|xfail)|\bpytest\.skip\(|@unittest\.skip/, testCase: /^\s*def test_|^\s*async def test_/ },
     },
     lockfiles: {
       // pip pins in requirements.txt, which is its lockfile.
-      diff: ["uv.lock", "poetry.lock", "Pipfile.lock", "requirements.txt"],
-      secretScanSkips: ["uv.lock", "poetry.lock"],
+      diff: ["uv.lock", "poetry.lock", "Pipfile.lock", "pdm.lock", "requirements.txt"],
+      secretScanSkips: ["uv.lock", "poetry.lock", "pdm.lock"],
       foreign: null,
     },
     manifestScripts: null,
-    tool: /^(python3?|pip3?|pytest|uv|uvx|poetry|tox|nox)$/,
-    countedTests: isPyTest,
+    tool: /^(python3?|pip3?|pytest|uv|uvx|poetry|pdm|hatch|tox|nox)$/,
+    countedTests: isPythonTestFile,
     ciTest: (comp, ctx) => {
-      const steps = ctx.ci().filter((c) => c.cwd === comp.path && !c.nonLinux).sort((a, b) => workflowRank(a.file) - workflowRank(b.file));
-      for (const c of steps) {
-        const cmd = matchCiPython(c, "python3");
-        if (cmd) return { command: cmd, source: `${c.file}:${c.line}` };
-      }
+      const steps = ctx.ci().filter((c) => c.cwd === comp.path && !c.nonLinux);
+      const hits = steps
+        .map((c, index) => ({ c, index, cmd: matchCiPython(c, "python3") }))
+        .filter((x): x is { c: CiCommand; index: number; cmd: string } => x.cmd !== null)
+        .sort((a, b) => workflowRank(a.c.file) - workflowRank(b.c.file) || Number(NON_HERMETIC_PY.test(a.cmd)) - Number(NON_HERMETIC_PY.test(b.cmd)) || a.index - b.index);
+      if (hits[0]) return { command: hits[0].cmd, source: `${hits[0].c.file}:${hits[0].c.line}` };
       return null;
     },
   },
   mutation: {
-    isTest: isPyTest,
+    isTest: isPythonTestFile,
     isSource: plantable,
     covered: (tree, comp, tests) => importedFiles(tree, comp, tests, "py"),
     sites: (line) => sitesForLine(line, "py"),

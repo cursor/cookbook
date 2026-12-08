@@ -6,6 +6,7 @@ import { clip, exists, git, listFiles, readJson, readText } from "../util.ts";
 import { ciForPath, ciMakeTest, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { inComponent, namedAfter } from "./coverage.ts";
 import type { ContractContext, DraftCommand, Ecosystem, LanguageDef } from "./language.ts";
+import { universalToolchainPin } from "./toolchain-pins.ts";
 
 // Owned by the PHP and Ruby group.
 
@@ -50,8 +51,8 @@ const RELEASE_TAG = /^v?\d+(\.\d+)*$/;
 const CI_FILES = [".gitlab-ci.yml", ".travis.yml"];
 const CI_ROOT_VERSION = /\bCOMPOSER_ROOT_VERSION\s*[:=]\s*["']?(v?\d[\w.+-]*)["']?/;
 
-// The repo the audit tree was cloned from: the tree is a one-commit clone with no tags or branches,
-// and its FETCH_HEAD names the checkout it was fetched from.
+// The repo the audit tree was exported from, via FETCH_HEAD (used as fallback when the tree has no
+// tags, such as a shallow fallback export).
 function sourceRepo(tree: string): string | null {
   const fetchHead = join(tree, ".git", "FETCH_HEAD");
   const from = exists(fetchHead) ? readText(fetchHead).match(/ of (.+)$/m)?.[1]?.trim() : undefined;
@@ -562,7 +563,9 @@ export const php: LanguageDef = {
     doctor: "php --version && composer --version",
     pins: (tree, dir) => {
       const file = dir === "." ? "composer.json" : `${dir}/composer.json`;
-      return phpConstraint(tree, dir) ? { found: [file], missing: [] } : { found: [], missing: ["the PHP version (require.php in composer.json)"] };
+      if (phpConstraint(tree, dir)) return { found: [file], missing: [] };
+      const uni = universalToolchainPin(tree, dir, "php");
+      return uni ? { found: [uni.file], missing: [] } : { found: [], missing: ["the PHP version (require.php in composer.json)"] };
     },
     commands: phpCommands,
     testCounts: phpTestCounts,

@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import { detectRuntime } from "../skill/agent-readiness/scripts/lib/container.ts";
 import { discoverContract, imagePlan } from "../skill/agent-readiness/scripts/lib/contract.ts";
 import { diagnose } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
-import { IMAGE_SDK, SDKS, dotnet, dotnetTestCounts, sdkFor, sdkSatisfies, windowsOnly } from "../skill/agent-readiness/scripts/lib/languages/dotnet.ts";
+import { IMAGE_SDK, SDKS, dotnet, dotnetPinStatus, dotnetTestCounts, isExactNugetVersion, sdkFor, sdkSatisfies, windowsOnly } from "../skill/agent-readiness/scripts/lib/languages/dotnet.ts";
 import { ecosystemOf } from "../skill/agent-readiness/scripts/lib/languages/index.ts";
 import { targetFiles, testFiles } from "../skill/agent-readiness/scripts/lib/mutate.ts";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
@@ -308,5 +308,54 @@ describe(".NET: fixture solutions are well-formed", () => {
       const mstest = [...pinned].find((p) => p.startsWith("MSTest.TestFramework."));
       if (mstest) for (const dll of ["TestFramework", "TestFramework.Extensions"]) assert.ok(text.includes(`<HintPath>..\\packages\\${mstest}\\lib\\net462\\Microsoft.VisualStudio.TestPlatform.${dll}.dll</HintPath>`), `${proj}: ${dll}.dll`);
     }
+  });
+});
+
+describe(".NET D2 = A exact pinning, test-file rules, lockfile diff, and CI ranking", () => {
+  test("isExactNugetVersion accepts exact/prerelease/bracket pins and rejects floating * and ranges", () => {
+    for (const ok of ["4.0.0", "1.0", "8.0.0.1", "2.0.0-beta4.22272.1", "[4.0.0]", "[2.0.0-rc.1+abc]"]) {
+      assert.equal(isExactNugetVersion(ok), true, ok);
+    }
+    for (const bad of ["", "*", "4.*", "4.0.*", "4.0.0-*", "[4.0.0, 5.0.0)", "(4.0.0,)", "$(MissingProp)", "(4.0.0)"]) {
+      assert.equal(isExactNugetVersion(bad), false, bad);
+    }
+  });
+
+  test("dotnetPinStatus checks Directory.Packages.props, GlobalPackageReference, and VersionOverride", () => {
+    const cpmOk = repo({
+      "Directory.Packages.props": '<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include="Serilog" Version="4.0.0" /><GlobalPackageReference Include="Nerdbank.GitVersioning" Version="3.6.133" /></ItemGroup></Project>',
+      "src/Api/Api.csproj": '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Serilog" /></ItemGroup></Project>',
+    });
+    const okStatus = dotnetPinStatus(cpmOk, ".");
+    assert.deepEqual([okStatus.locked, okStatus.exactPinned, okStatus.usesCpm, okStatus.unpinned], [false, true, true, []]);
+
+    const cpmOverrideFloat = repo({
+      "Directory.Packages.props": '<Project><ItemGroup><PackageVersion Include="Serilog" Version="4.0.0" /></ItemGroup></Project>',
+      "src/Api/Api.csproj": '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Serilog" VersionOverride="4.*" /></ItemGroup></Project>',
+    });
+    assert.equal(dotnetPinStatus(cpmOverrideFloat, ".").exactPinned, false);
+
+    const missingVersion = repo({
+      "src/Api/Api.csproj": '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Serilog" /></ItemGroup></Project>',
+    });
+    assert.equal(dotnetPinStatus(missingVersion, ".").exactPinned, false);
+  });
+
+  test("test-file detection excludes bin/obj, lockfile diff includes Directory.Packages.props, and ciTest ranks primary workflows first", () => {
+    assert.equal(dotnet.checks.countedTests!("tests/Api.Tests/OrderSpecs.cs"), true);
+    assert.equal(dotnet.checks.countedTests!("obj/Debug/net8.0/OrderTests.AssemblyInfo.cs"), false);
+    assert.ok(dotnet.checks.lockfiles.diff?.includes("packages.lock.json"));
+    assert.ok(dotnet.checks.lockfiles.diff?.includes("Directory.Packages.props"));
+
+    const ctx = {
+      ci: () => [
+        { file: ".github/workflows/coverage.yml", line: 8, cwd: ".", command: "dotnet test --collect:XPlat", env: {} },
+        { file: ".github/workflows/ci.yml", line: 12, cwd: ".", command: "dotnet test --configuration Release", env: {} },
+      ],
+    } as never;
+    assert.deepEqual(dotnet.checks.ciTest!({ id: "Api", path: "." } as never, ctx), {
+      command: "dotnet test --configuration Release",
+      source: ".github/workflows/ci.yml:12",
+    });
   });
 });

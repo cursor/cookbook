@@ -1,6 +1,8 @@
 import { citeOf } from "./cite.ts";
 import { levelResult, stateWord } from "./format.ts";
+import { baselineWindowDaysOf, level3Run, previousAtLevel3 } from "./levels.ts";
 import type { ModelInput } from "./model.ts";
+import { windowLabel } from "./outcomes.ts";
 import { INSTRUCTION_RULES, SAFETY_RULES } from "./static.ts";
 import type { Audit, CondId, CondState, Evidence, Explanation, InstructionItem, ReportJson, ReportWaivers, SafetyFinding } from "./types.ts";
 import { verdictWord } from "./verdict.ts";
@@ -21,6 +23,7 @@ const STATIC_PLACE = "read from the audited commit's files, nothing ran";
 const OFFLINE_RULE = "Tests run with the container's network switched off, so a test that needs the internet fails.";
 
 const CANARY_RULE = "A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone.";
+const LINT_CANARY_RULE = "A lint command that passes counts only once it fails on a planted lint violation in a throwaway copy and passes again once the line is removed; a component with no eligible file counts on the exit code alone.";
 
 function list(items: string[], max = 4): string {
   const shown = items.slice(0, max);
@@ -61,6 +64,8 @@ function levelNeeding(input: ModelInput, c: CondId): string {
   const { rubric } = input;
   if (rubric.level1.includes(c)) return "Level 1 needs it";
   if (rubric.level2.includes(c)) return "Level 2 needs it";
+  if (rubric.level3Conditions?.includes(c)) return "Level 3 needs it";
+  if (rubric.level4Conditions?.includes(c)) return "Level 4 needs it";
   return "Reported with Level 1; no level waits on it alone";
 }
 
@@ -124,10 +129,87 @@ function componentLevel(input: ModelInput, report: ReportJson): Explanation[] {
   return out;
 }
 
+function serviceOutcomeWord(outcome: NonNullable<Audit["serviceChecks"]>[string][number]["outcome"]): string {
+  switch (outcome) {
+    case "pass":
+      return "passed";
+    case "not_met":
+      return "not met";
+    case "blocked":
+      return "blocked";
+    case "exempt":
+      return "exempt";
+    case "undetermined":
+      return "undetermined";
+    default: {
+      const never: never = outcome;
+      throw new Error(`unknown service check outcome ${String(never)}`);
+    }
+  }
+}
+
+function serviceCheckExplanation(input: ModelInput, compId: string, c: CondId): { ran: string; where: string } | null {
+  const { audit } = input;
+  const sc = audit.serviceChecks?.[compId]?.find((r) => r.checkId === c);
+  if (sc) {
+    const outcomeWord = serviceOutcomeWord(sc.outcome);
+    const isStatic = sc.outcome === "exempt" || c === "api.external_fidelity" || c === "api.breaking_diff";
+    const where = sc.outcome === "blocked" ? "not run" : isStatic ? STATIC_PLACE : environmentLine(input);
+    return { ran: `${sc.checkId} (${outcomeWord})`, where };
+  }
+  if (
+    c === "service.emulated_deps" ||
+    c === "service.offline_stubs" ||
+    c === "service.boot_smoke" ||
+    c === "service.migrations_and_contracts" ||
+    c === "api.external_fidelity" ||
+    c === "api.breaking_diff"
+  ) {
+    const arch = audit.archetypes?.[compId]?.archetype ?? audit.profile?.components.find((x) => x.id === compId)?.archetype;
+    if (arch === "library" || arch === "cli") {
+      return { ran: `archetype classification (${arch})`, where: STATIC_PLACE };
+    }
+  }
+  if (c === "held_out") {
+    const ho = audit.heldOut?.components.find((x) => x.component === compId);
+    if (ho) {
+      return {
+        ran: `held-out check (${ho.q6 ? ho.q6.verdict : ho.state})`,
+        where: ho.state === "blocked" ? "not run" : environmentLine(input),
+      };
+    }
+  }
+  return null;
+}
+
+function repoConditionExplanation(input: ModelInput, c: CondId): { ran: string; where: string } | null {
+  const { audit } = input;
+  if (c === "safety.blast_radius" && audit.blastRadius) {
+    return { ran: `safety.blast_radius (${audit.blastRadius.outcome})`, where: STATIC_PLACE };
+  }
+  if (c === "ci_at_head" && audit.ciAtHead) {
+    return {
+      ran: `CI-at-HEAD parity (${audit.ciAtHead.parity})`,
+      where: audit.ciAtHead.repoSlug ? `GitHub CI status for ${audit.ciAtHead.repoSlug}` : "GitHub CI status",
+    };
+  }
+  if (c === "revert_rate" && audit.outcomes) {
+    return {
+      ran: `${audit.outcomes.agent.revertKnown ?? 0} merged agent PRs checked for reverts`,
+      where: audit.outcomes.source === "gh" ? "read from GitHub pull requests through gh" : "read from a recorded PR file",
+    };
+  }
+  if (c === "isolation") {
+    const iso = audit.signals?.find((s) => s.id === "isolation");
+    if (iso) return { ran: "worktree and port isolation scan", where: STATIC_PLACE };
+  }
+  return null;
+}
+
 function conditions(input: ModelInput): Explanation[] {
   const { audit, rubric } = input;
   const out: Explanation[] = [];
-  const conds: CondId[] = [...rubric.level1, ...rubric.level2.filter((c) => !rubric.level1.includes(c)), "toolchain", "lockfile"];
+  const conds: CondId[] = [...new Set<CondId>([...rubric.level1, ...rubric.level2, ...(rubric.level3Conditions ?? []), ...(rubric.level4Conditions ?? []), "toolchain", "lockfile"])].filter((c) => Boolean(rubric.conditions[c]));
   const repoDone = new Set<CondId>();
   for (const comp of input.components.filter((x) => x.assessed)) {
     const s = input.states.get(comp.id);
@@ -139,9 +221,111 @@ function conditions(input: ModelInput): Explanation[] {
       if (repo && repoDone.has(c)) continue;
       if (repo) repoDone.add(c);
       const evs = evidenceFor(audit, d.evidence);
+      const scExplain = !evs.length ? (repo ? repoConditionExplanation(input, c) : serviceCheckExplanation(input, comp.id, c)) : null;
       const offline = (c === "clean.test" || c === "clean.offline" || c === "faults") && evs.some((e) => e.where === "container" && e.result !== "not_run") ? ` ${OFFLINE_RULE}` : "";
-      const canary = c === "commands" && rubric.canary?.typecheck ? ` ${CANARY_RULE}` : "";
-      out.push({ kind: "condition", subject: repo ? `repo: ${rubric.conditions[c].label}` : `${comp.id}: ${rubric.conditions[c].label}`, result: stateWord(d.state), ran: ranOf(evs, rubric), where: evs.length ? places(audit, evs) : repo ? STATIC_PLACE : "not run", happened: d.reason, rule: conditionRule(input, c, d.state) + offline + canary, cite: citeOf(c) });
+      const canary = c === "commands" ? `${rubric.canary?.typecheck ? ` ${CANARY_RULE}` : ""}${rubric.canary?.lint ? ` ${LINT_CANARY_RULE}` : ""}` : "";
+      out.push({
+        kind: "condition",
+        subject: repo ? `repo: ${rubric.conditions[c].label}` : `${comp.id}: ${rubric.conditions[c].label}`,
+        result: stateWord(d.state),
+        ran: scExplain ? scExplain.ran : ranOf(evs, rubric),
+        where: evs.length ? places(audit, evs) : scExplain ? scExplain.where : repo ? STATIC_PLACE : "not run",
+        happened: d.reason,
+        rule: conditionRule(input, c, d.state) + offline + canary,
+        cite: citeOf(c),
+      });
+    }
+    const compRes = input.levels.get(comp.id);
+    const o = audit.outcomes;
+    const targets = input.roadmap.targets;
+    if (compRes && compRes.level >= 3 && rubric.level3.rule === "scored-0.3") {
+      const a = o ? (o.byComponent[comp.id] ?? o.agent) : null;
+      const w = o ? windowLabel(o) : null;
+      const sourceWhere = o ? (o.source === "gh" ? "read from GitHub pull requests through gh" : "read from a recorded PR file") : "audit evidence";
+      const ownerNote = input.roadmap.owner ? `, owner recorded (${input.roadmap.owner})` : "";
+      const l3Summary = a
+        ? `merged ${a.opened ? Math.round((a.merged / a.opened) * 100) : 0}% (${a.merged} of ${a.opened}), first-time CI pass ${a.firstTimeCiKnown ? Math.round((a.firstTimeCiPass / a.firstTimeCiKnown) * 100) : 0}% (${a.firstTimeCiPass} of ${a.firstTimeCiKnown}), 14-day revert rate within ceiling${ownerNote}, with held-out Q6, API contracts, blast-radius controls, CI-at-HEAD parity, and a ci-attested seal met`
+        : `held-out Q6, API contracts, blast-radius controls, CI-at-HEAD parity, 14-day revert rate within ceiling, and a ci-attested seal met${ownerNote}`;
+      out.push({
+        kind: "condition",
+        subject: `${comp.id}: meets scored Level 3 criteria`,
+        result: stateWord("met"),
+        ran: a && o && w ? `${a.opened} agent PRs and ${o.control.opened} other PRs in ${w}, plus scored Level 3 checks` : "scored Level 3 checks (Q6, API contracts, blast-radius, CI-at-HEAD, revert rate, ci-attested seal)",
+        where: o ? `${sourceWhere} and audit evidence` : "audit evidence",
+        happened: l3Summary,
+        rule: `Level 3 needs it: scored held-out Q6, Path A external-API fidelity, API breaking-change checks, blast-radius controls, CI-at-HEAD agreement, a ci-attested seal, a recorded owner, and 14-day revert rate within ceiling. ${STATE_RULE.met}`,
+        cite: citeOf("outcomes"),
+      });
+      if (compRes.level >= 4) {
+        const l4 = audit.level4Outcomes?.[comp.id] ?? audit.level4Outcomes?.["*"] ?? null;
+        const ledger = audit.ledger?.byComponent?.[comp.id] ?? audit.ledger?.byComponent?.["*"] ?? null;
+        const runOpts = o ? { production: !audit.seed.pinned && !audit.clockPinned && o.source !== "file", from: o.window.from, minOpened: rubric.level3.absoluteMinAgentPRs } : {};
+        const run = level3Run(input.history, comp.id, runOpts);
+        const base = run[0] ?? previousAtLevel3(input.history, comp.id);
+        const baselineDays = baselineWindowDaysOf(input.history, comp.id, runOpts) ?? rubric.level4.windowDays ?? rubric.outcomes.windowDays;
+        const currentDays = o?.window.days ?? l4?.lookback?.effectiveDays ?? baselineDays;
+        const currentOpened = a?.opened ?? l4?.agent.opened ?? 0;
+        const windows = ledger?.windows.length ?? run.length + 1;
+        const neededVolume = base ? rubric.level4.volumeMultiplier * base.opened : null;
+        const sealedNote = audit.sealedTeamTargets ? `, and optional sealed Level 4 team targets (set by ${audit.sealedTeamTargets.setBy}) met` : "";
+        const windowDesc = w ?? `${currentDays}-day lookback`;
+        out.push({
+          kind: "condition",
+          subject: `${comp.id}: agent PR volume grows with statistical control-group parity`,
+          result: stateWord("met"),
+          ran: base
+            ? `${currentOpened} agent PRs in ${windowDesc} compared with ${base.opened} in the baseline ${baselineDays}-day Level 3 window (${windows} contiguous ci-attested windows)`
+            : `${currentOpened} agent PRs in ${windowDesc} across ${windows} contiguous ci-attested windows`,
+          where: `${sourceWhere}, Newcombe-Wilson cohort parity, and agent-readiness/history ledger`,
+          happened: base
+            ? `agent PR volume reached ${currentOpened} against at least ${neededVolume} (${rubric.level4.volumeMultiplier}x the baseline ${base.opened} per ${baselineDays}-day window) across ${windows} contiguous ci-attested windows (target ${rubric.level4.consecutiveWindows}), with Newcombe-Wilson control-group parity, review-capacity, and 14-day revert guards met${sealedNote}`
+            : `agent PR volume grew across ${windows} contiguous ci-attested windows with Newcombe-Wilson control-group parity, review-capacity, and 14-day revert guards met${sealedNote}`,
+          rule: `Level 4 needs it: at least ${rubric.level4.consecutiveWindows} contiguous ${baselineDays}-day ci-attested ledger windows with weekly rechecks, at least ${rubric.level4.volumeMultiplier}x normalized agent PR volume growth, Newcombe-Wilson control-group parity, review-capacity and revert guards, worktree/port isolation, and any optional sealed team targets met. ${STATE_RULE.met}`,
+          cite: citeOf("outcomes"),
+        });
+      }
+    } else if (compRes && compRes.level >= 3 && o && targets) {
+      const a = o.byComponent[comp.id] ?? o.agent;
+      const w = windowLabel(o);
+      const mergePct = a.opened ? Math.round((a.merged / a.opened) * 100) : 0;
+      const targetMergePct = Math.round(targets.mergeRate * 100);
+      const firstPassPct = a.firstTimeCiKnown ? Math.round((a.firstTimeCiPass / a.firstTimeCiKnown) * 100) : 0;
+      const targetFirstPassPct = Math.round(targets.firstPass * 100);
+      const crPct = a.opened ? Math.round((a.changesRequested / a.opened) * 100) : 0;
+      const targetCrPct = Math.round(targets.maxChangesRequested * 100);
+      const floor = Math.max(rubric.level3.absoluteMinAgentPRs, targets.minAgentPrs);
+      const ownerNote = input.roadmap.owner ? `, owner recorded (${input.roadmap.owner})` : "";
+      const sourceWhere = o.source === "gh" ? "read from GitHub pull requests through gh" : "read from a recorded PR file";
+      out.push({
+        kind: "condition",
+        subject: `${comp.id}: agent PRs meet the team's targets`,
+        result: stateWord("met"),
+        ran: `${a.opened} agent PRs and ${o.control.opened} other PRs in ${w}`,
+        where: sourceWhere,
+        happened: `merged ${mergePct}% (${a.merged} of ${a.opened}) against at least ${targetMergePct}%, first-time CI pass ${firstPassPct}% (${a.firstTimeCiPass} of ${a.firstTimeCiKnown}) against at least ${targetFirstPassPct}%, change requests ${crPct}% (${a.changesRequested} of ${a.opened}) against at most ${targetCrPct}%, over ${a.opened} agent PRs (target at least ${floor})${ownerNote}`,
+        rule: `Level 3 needs it: agent PRs meet the team's targets over at least ${floor} agent PRs${rubric.level3.owner === "required" ? " with a recorded owner" : ""}. ${STATE_RULE.met}`,
+        cite: citeOf("outcomes"),
+      });
+      if (compRes.level >= 4) {
+        const runOpts = { production: !audit.seed.pinned && !audit.clockPinned && o.source !== "file", from: o.window.from, minOpened: rubric.level3.absoluteMinAgentPRs };
+        const run = level3Run(input.history, comp.id, runOpts);
+        const base = rubric.level4.rule === "streak" || rubric.level4.rule === "statistical-ledger" ? run[0] : previousAtLevel3(input.history, comp.id);
+        const windows = run.length + 1;
+        const neededVolume = base ? rubric.level4.volumeMultiplier * base.opened : null;
+        const baseCrPct = base && base.opened ? Math.round((base.changesRequested / base.opened) * 100) : null;
+        out.push({
+          kind: "condition",
+          subject: `${comp.id}: agent PR volume grows while the targets hold`,
+          result: stateWord("met"),
+          ran: base ? `${a.opened} agent PRs in ${w} compared with ${base.opened} in the baseline Level 3 window (${windows} consecutive windows)` : `${a.opened} agent PRs in ${w}`,
+          where: `${sourceWhere} and audit history`,
+          happened: base
+            ? `agent PR volume reached ${a.opened} against at least ${neededVolume} (${rubric.level4.volumeMultiplier}x the baseline ${base.opened}), with change requests at ${crPct}% against at most ${baseCrPct}% across ${windows} consecutive windows (target ${rubric.level4.consecutiveWindows})`
+            : "agent PR volume grew across back-to-back windows while the Level 3 targets held",
+          rule: `Level 4 needs it: targets hold across at least ${rubric.level4.consecutiveWindows} consecutive windows while agent PR volume grows by at least ${rubric.level4.volumeMultiplier}x without change requests rising. ${STATE_RULE.met}`,
+          cite: citeOf("outcomes"),
+        });
+      }
     }
   }
   return out;

@@ -362,13 +362,13 @@ describe("K2: CI exit-code-hiding commands and trivial no-op test scripts are re
     assert.equal(isRunnableCiCommand("pytest -q"), true);
   });
 
-  test("trivial no-op package.json test scripts are treated as placeholder tests", () => {
+  test("trivial no-op package.json test, lint and typecheck scripts are screened out", () => {
     const dir = mkdtempSync(join(tmpdir(), "readiness-k2-noop-"));
     try {
-      for (const script of ["exit 0", "true", ":", "echo no tests"]) {
+      for (const script of ["exit 0", "true", ":", "echo no tests", "eslint . || true"]) {
         const sub = join(dir, script.replace(/[^a-z0-9]/gi, "_"));
         mkdirSync(sub, { recursive: true });
-        writeFileSync(join(sub, "package.json"), JSON.stringify({ name: "app", scripts: { test: script } }));
+        writeFileSync(join(sub, "package.json"), JSON.stringify({ name: "app", scripts: { test: script, lint: script, typecheck: script } }));
         const profile: Profile = {
           repoType: "single",
           packageManager: "npm",
@@ -378,13 +378,15 @@ describe("K2: CI exit-code-hiding commands and trivial no-op test scripts are re
           instructionFiles: [],
           toolchain: { pinned: true, files: [".nvmrc"], missing: [] },
           environmentJson: null,
-          components: [{ id: "app", path: ".", language: "js", manifest: "package.json", scripts: { test: script }, changes: 10, changeShare: 1, assessed: true, testFiles: 0 }],
+          components: [{ id: "app", path: ".", language: "js", manifest: "package.json", scripts: { test: script, lint: script, typecheck: script }, changes: 10, changeShare: 1, assessed: true, testFiles: 0 }],
           satellites: [],
           historyDays: 90,
           totalChanges: 10,
         };
         const cmds = discoverContract(profile, sub, rubric, []);
         assert.equal(cmds.some((c) => c.kind === "test"), false, `script "${script}" must not be discovered as a real test command`);
+        assert.equal(cmds.some((c) => c.kind === "lint"), false, `script "${script}" must not be discovered as a real lint command`);
+        assert.equal(cmds.some((c) => c.kind === "typecheck"), false, `script "${script}" must not be discovered as a real typecheck command`);
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
