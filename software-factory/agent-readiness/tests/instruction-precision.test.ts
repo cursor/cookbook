@@ -259,7 +259,7 @@ describe("Wave 1A: mutating CLI --help verification, host-write guard, env-gated
       version: "1.0.0",
       scripts: {
         test: "node --test",
-        "db:exec-migrations": "node scripts/migrate.mjs",
+        "db:migrate": "node scripts/migrate.mjs",
         "db:seed": "node scripts/missing-seed.mjs",
       },
     });
@@ -267,9 +267,9 @@ describe("Wave 1A: mutating CLI --help verification, host-write guard, env-gated
       "package.json": pkg,
       "package-lock.json": "{}\n",
       "scripts/migrate.mjs": "console.log('ok');\n",
-      "AGENTS.md": "# Agents\n\n```bash\nnpm run db:exec-migrations\nnpm run db:seed\n```\n",
+      "AGENTS.md": "# Agents\n\n```bash\nnpm run db:migrate\nnpm run db:seed\n```\n",
     });
-    const mig = all.find((i) => i.text === "npm run db:exec-migrations")!;
+    const mig = all.find((i) => i.text === "npm run db:migrate")!;
     assert.deepEqual([mig.category, mig.staticResult, mig.result, mig.rule], ["needs_access", "pass", "not_run", "env-gated"]);
     const seed = all.find((i) => i.text === "npm run db:seed")!;
     assert.deepEqual([seed.staticResult, seed.result, seed.rule], ["fail", "fail", "file-exists"]);

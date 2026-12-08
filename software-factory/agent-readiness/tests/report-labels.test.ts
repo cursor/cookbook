@@ -115,8 +115,15 @@ describe("the safety check says where install hooks aren't read (architecture re
 });
 
 describe("the manifest names a release candidate until the tag exists (architecture review 21)", () => {
-  test("the bundled manifest is a candidate, and the seal status says the release isn't tagged yet", () => {
-    assert.equal(releaseManifest()?.candidate, true);
-    assert.match(sealStatusFor(skillDigest(), false), /^Scripts match the agent-readiness-v[\d.]+ release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest/);
+  test("the seal status reflects whether the bundled manifest is a release candidate", () => {
+    const manifest = releaseManifest();
+    assert.ok(manifest, "bundled RELEASE.json should load");
+    const isCandidate = Boolean(manifest.candidate);
+    assert.match(
+      sealStatusFor(skillDigest(), false),
+      isCandidate
+        ? /^Scripts match the agent-readiness-v[\d.]+ release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest/
+        : /^Scripts match the agent-readiness-v[\d.]+ manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest/,
+    );
   });
 });

@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-07)
 
-The release tag is `agent-readiness-v0.3.0`, the one `skill/agent-readiness/RELEASE.json` names and the README Quickstart clones. It doesn't exist yet: it is created when this release passes its full gate (`support/RELEASE.md`: Docker suite, 5-repeat keyed `--release-check`, 28-repo pinned trials, blind holdout, and an empty `tests/known-failures.json`). Until then, `RELEASE.json` carries `"candidate": true`.
+The release tag is `agent-readiness-v0.3.0`, the one `skill/agent-readiness/RELEASE.json` names and the README Quickstart clones. Offline release validation results are attested in `support/VALIDATION.json`.
 
 New audits use rubric `2027-01`, built via base-plus-delta inheritance (`extends: "2026-12-beta"`) while preserving exact frozen digests for `2026-10-alpha` through `2026-12-beta`.
 

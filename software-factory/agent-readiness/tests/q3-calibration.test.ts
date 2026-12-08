@@ -140,10 +140,10 @@ describe("persistent missed fault sites across re-audits", () => {
   const site = (file: string, line: number, before: string, after: string, operator = "boundary_flip"): Site => ({ file, line, operator, before, after });
 
   test("re-audits retain previously missed sites even when a smaller re-sample passes, and only clear caught or deleted sites", () => {
-    const s1 = site("src/salesforce.ts", 703, "if (n > 10) return true;", "if (n >= 10) return true;");
-    const s2 = site("src/tracker.ts", 441, "if (count < 5) return false;", "if (count <= 5) return false;");
-    const s3 = site("src/people.ts", 46, "return active === true;", "return active === false;", "swap_return");
-    const s4 = site("src/board-store.ts", 372, "if (limit > 0) return x;", "if (limit >= 0) return x;");
+    const s1 = site("src/billing.ts", 703, "if (n > 10) return true;", "if (n >= 10) return true;");
+    const s2 = site("src/orders.ts", 441, "if (count < 5) return false;", "if (count <= 5) return false;");
+    const s3 = site("src/users.ts", 46, "return active === true;", "return active === false;", "swap_return");
+    const s4 = site("src/inventory.ts", 372, "if (limit > 0) return x;", "if (limit >= 0) return x;");
 
     const prior: MissedFaultSite[] = [
       { faultId: faultId(s1), file: s1.file, line: s1.line, operator: s1.operator, firstSeenAudit: "aud-1", persistedAudits: 1, status: "new_miss" },
