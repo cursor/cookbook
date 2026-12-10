@@ -15,7 +15,7 @@ import { readPackageJson, yarnBerry, yarnPath, yarnPinned } from "./languages/no
 import { UV_WORKSPACE, pyproject } from "./languages/python.ts";
 import { COMPONENTS_FILE, POLICY_FILE, componentPolicy, loadDeclaredComponents, loadPolicyFromHead, loadScopedPolicy } from "./policy.ts";
 import type { DeclaredComponent, LoadedPolicy } from "./policy.ts";
-import { detectPackageManager, discoverLayout, instructionFiles } from "./profile.ts";
+import { detectPackageManager, discoverLayout, instructionFiles, isPinnedSemver, lockfileIn } from "./profile.ts";
 import { isCiFile } from "./plan/ci.ts";
 import { ownTestFiles } from "./plan/test-files.ts";
 import { redact, tail } from "./redact.ts";
@@ -28,7 +28,7 @@ import { staticSignals } from "./signals.ts";
 import { instructionItems, safetyScan } from "./static.ts";
 import { notSupportedReason, stack, supported } from "./support.ts";
 import type { Audit, CommandKind, Component, ContractCommand, InstructionItem, Language, PackageManager, Profile, SafetyFinding, ScanBound, SecretClass } from "./types.ts";
-import { exists, fail, git, ownSkillPath, readText, sanitizeTopic, today } from "./util.ts";
+import { exists, fail, git, ownSkillPath, pinLocation, readText, sanitizeTopic, today } from "./util.ts";
 import { WAIVER_FILE, applyWaivers, loadWaivers } from "./waivers.ts";
 import { canonicalRepoSlug, listSubmodulePaths } from "./workspace.ts";
 import type { ResumeState } from "./workspace.ts";
@@ -349,9 +349,50 @@ function matchesDeclaredScope(path: string, decl: DeclaredComponent): boolean {
   return false;
 }
 
-function lockfileAt(tree: string, dir: string): string | null {
-  const hit = LOCKFILES.find((l) => exists(join(tree, dir === "." ? "" : dir, l)));
-  return hit ? (dir === "." ? hit : `${dir}/${hit}`) : null;
+function componentLockfile(tree: string, dir: string, language: Language, pm: PackageManager | null, rootPm: PackageManager | null, allowRootFallback: boolean): string | null {
+  const isJs = language === "ts" || language === "js";
+  const effPm = isJs ? (pm ?? rootPm) : pm ?? (language === "py" ? rootPm : null);
+  const local = lockfileIn(tree, dir, language, effPm);
+  if (local) return local;
+  if (!allowRootFallback || dir === ".") return null;
+  return lockfileIn(tree, ".", language, effPm);
+}
+
+function rootLockfileMatchesAny(lockfile: string, components: readonly Component[], rootPm: PackageManager | null): boolean {
+  const name = basename(lockfile);
+  for (const c of components) {
+    const isJs = c.language === "ts" || c.language === "js";
+    const effPm = isJs ? (c.packageManager ?? rootPm) : c.packageManager ?? (c.language === "py" ? rootPm : null);
+    const ecoLocks = effPm ? (ecosystemOf(effPm)?.lockfiles ?? []) : [];
+    if (ecoLocks.includes(name)) return true;
+    if (c.lockfile && basename(c.lockfile) === name) return true;
+  }
+  return false;
+}
+
+function sharesRootEcosystem(c: Component, rootPm: PackageManager | null): boolean {
+  if (!rootPm) return false;
+  if (c.packageManager === rootPm) return true;
+  const rootEco = ecosystemOf(rootPm);
+  if (!rootEco) return false;
+  const isJs = c.language === "ts" || c.language === "js";
+  if (isJs && ["npm", "pnpm", "yarn", "bun"].includes(rootPm) && !c.packageManager) return true;
+  if (c.language === "py" && ["pip", "poetry", "uv", "pipenv", "pdm"].includes(rootPm) && !c.packageManager) return true;
+  return false;
+}
+
+function isEcosystemCompatibleRootCommand(cmd: ContractCommand, comp: Component): boolean {
+  if (cmd.component !== "*") return true;
+  const text = cmd.command.trim();
+  const isNodeCmd = /^(?:(?:corepack\s+)?(?:npm|pnpm|yarn|bun|npx|pnpx|bunx)|(?:node\s+)?(?:eslint|prettier|tsc|biome|oxlint|vitest|jest))\b/.test(text);
+  const isPyCmd = /^(?:uv\s+run\s+|poetry\s+run\s+|pipenv\s+run\s+)?(?:pytest|ruff|mypy|flake8|pylint|pyright|black|isort|python3?\s+-m\s+(?:pytest|mypy|ruff|flake8))\b/.test(text);
+  const isGoCmd = /^(?:go\s+(?:vet|test|build|tool\s+golangci-lint)|golangci-lint|gotestsum)\b/.test(text);
+  const isRustCmd = /^cargo\s+(?:clippy|check|test|build|fmt)\b/.test(text);
+  if (isNodeCmd) return comp.language === "ts" || comp.language === "js";
+  if (isPyCmd) return comp.language === "py";
+  if (isGoCmd) return comp.language === "go";
+  if (isRustCmd) return comp.language === "rust";
+  return true;
 }
 
 function inferLanguageAt(tree: string, dir: string, files: string[]): { language: Language; manifest: string | null; scripts: Record<string, string>; packageManager: PackageManager | null; stack?: string; toolchain?: string } {
@@ -400,7 +441,7 @@ export function applyDeclaredComponents(
 ): void {
   if (declared.length === 0) return;
   const members = [...(profile.members ?? [])];
-  const rootLock = lockfileAt(tree, ".");
+  const rootPm = profile.packageManager ?? detectPackageManager(tree);
   const declaredIds = new Set<string>();
 
   for (const decl of declared) {
@@ -422,7 +463,7 @@ export function applyDeclaredComponents(
       const inferred = inferLanguageAt(tree, decl.path, files);
       const language = decl.language ?? inferred.language;
       const packageManager = decl.packageManager ?? inferred.packageManager;
-      const lockfile = lockfileAt(tree, decl.path) ?? (decl.inheritRoot ? rootLock : null);
+      const lockfile = componentLockfile(tree, decl.path, language, packageManager, rootPm, decl.inheritRoot);
       comp = {
         id: decl.id,
         path: decl.path,
@@ -538,23 +579,23 @@ function recomputeToolchainForComponents(tree: string, components: Component[], 
       const bunPin = [".bun-version", ".tool-versions"].find((f) => exists(join(tree, dir, f)) || exists(join(tree, f)));
       if (/^bun@/.test(pkg?.packageManager ?? "")) found.push(`${prefix}package.json packageManager`);
       else if (/^bun@/.test(rootPkg?.packageManager ?? "")) found.push("package.json packageManager");
-      else if (pkg?.engines?.bun) found.push(`${prefix}package.json engines.bun`);
-      else if (rootPkg?.engines?.bun) found.push("package.json engines.bun");
+      else if (isPinnedSemver(pkg?.engines?.bun)) found.push(`${prefix}package.json engines.bun`);
+      else if (isPinnedSemver(rootPkg?.engines?.bun)) found.push("package.json engines.bun");
       else if (bunPin) found.push(exists(join(tree, dir, bunPin)) ? `${prefix}${bunPin}` : bunPin);
       else missing.push(`the Bun version${label} (packageManager or engines.bun in package.json)`);
       return;
     }
     const nodePin = [".nvmrc", ".node-version", ".tool-versions"].find((f) => exists(join(tree, dir, f)) || exists(join(tree, f)));
     if (nodePin) found.push(exists(join(tree, dir, nodePin)) ? `${prefix}${nodePin}` : nodePin);
-    else if (pkg?.engines?.node) found.push(`${prefix}package.json engines.node`);
-    else if (rootPkg?.engines?.node) found.push("package.json engines.node");
+    else if (isPinnedSemver(pkg?.engines?.node)) found.push(`${prefix}package.json engines.node`);
+    else if (isPinnedSemver(rootPkg?.engines?.node)) found.push("package.json engines.node");
     else if (pkg?.volta?.node) found.push(`${prefix}package.json volta`);
     else if (rootPkg?.volta?.node) found.push("package.json volta");
     else missing.push(`the Node version${label} (.nvmrc or engines.node)`);
     if (pm === "pnpm" || pm === "yarn") {
       const yp = pm === "yarn" ? yarnPath(tree, dir) : null;
-      if (pkg?.packageManager) found.push(`${prefix}package.json packageManager`);
-      else if (rootPkg?.packageManager) found.push("package.json packageManager");
+      if ((pkg?.packageManager ?? "").toLowerCase().startsWith(`${pm}@`)) found.push(`${prefix}package.json packageManager`);
+      else if ((rootPkg?.packageManager ?? "").toLowerCase().startsWith(`${pm}@`)) found.push("package.json packageManager");
       else if (yp) found.push(`${yp} yarnPath`);
       else missing.push(`the ${pm} version${label} (packageManager in package.json)`);
     }
@@ -711,7 +752,7 @@ export function buildScopedProfile(
     packageManager: pm,
     manifests: combinedFiles.filter((f) => /(^|\/)(package\.json|pyproject\.toml|setup\.py|requirements[^/]*\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(\.kts)?|Gemfile|composer\.json|Package\.swift|pubspec\.yaml|[^/]+\.(csproj|fsproj|vbproj|sln))$/.test(f) && !f.split("/").slice(0, -1).some((s) => SKIP_SEGMENT.test(s))),
     lockfiles: combinedFiles.filter((f) => LOCKFILES.includes(basename(f)) && (dirname(f) === "." || layout.components.some((c) => c.packageManager && c.path === dirname(f)))),
-    ciFiles: combinedFiles.filter(isCiFile),
+    ciFiles: combinedFiles.filter((f) => isCiFile(f, tree)),
     instructionFiles: instructionFiles(combinedFiles),
     toolchain: { pinned: false, files: [], missing: [] },
     environmentJson,
@@ -798,7 +839,6 @@ export function applyMonorepoScope(
   const declared = opts.declared ?? [];
   const scopedFiles = opts.scanFiles ?? scanTreeFiles(tree, { scopes: scopePaths, submodules, outputDirs: true }).files;
   const scopedCounts = changeCounts(repo, rubric, commit, scopePaths);
-  const rootLock = lockfileAt(tree, ".");
   const rootPm = profile.packageManager ?? detectPackageManager(tree);
 
   const matchedByPath = new Map<string, Component>();
@@ -846,7 +886,7 @@ export function applyMonorepoScope(
           changeShare: 0,
           assessed: false,
           packageManager: inferred.packageManager,
-          lockfile: lockfileAt(tree, scopePath) ?? rootLock,
+          lockfile: componentLockfile(tree, scopePath, inferred.language, inferred.packageManager, rootPm, true),
           ...(inferred.stack ? { stack: inferred.stack } : {}),
         };
         localMatched.unshift(direct);
@@ -913,8 +953,10 @@ export function applyMonorepoScope(
 
   const supportedMatched: Component[] = [];
   for (const c of matched) {
-    if (!c.lockfile && rootLock) c.lockfile = rootLock;
     const decl = declared.find((d) => d.id === c.id || normRelPath(d.path) === normRelPath(c.path));
+    if (!c.lockfile) {
+      c.lockfile = componentLockfile(tree, c.path, c.language, c.packageManager ?? null, rootPm, decl ? decl.inheritRoot : true);
+    }
     if (decl?.assessed === false) {
       c.assessed = false;
       c.notAssessedReason = `excluded by ${decl.sourceFile}`;
@@ -948,7 +990,9 @@ export function applyMonorepoScope(
     isInsideAnyScope(file, scopePaths) || matched.some((c) => c.path !== "." && insideFolder(file, c.path));
 
   const rootManifests = inheritedRoot ? profile.manifests.filter((f) => !f.includes("/")) : [];
-  const rootLockfiles = inheritedRoot ? profile.lockfiles.filter((f) => !f.includes("/")) : [];
+  const rootLockfiles = inheritedRoot
+    ? profile.lockfiles.filter((f) => !f.includes("/") && rootLockfileMatchesAny(f, matched, rootPm))
+    : [];
   const rootInstructions = inheritedRoot ? profile.instructionFiles.filter((f) => !f.includes("/") || f.startsWith(".cursor/") || f.startsWith(".github/") || f.startsWith(".claude/") || f.startsWith(".agents/")) : [];
 
   const scopedProfile: Profile = {
@@ -998,9 +1042,14 @@ export function inheritRootContract(
   const anyInherits = assessed.some((c) => inherits(c.id));
   if (!anyInherits) return out;
 
-  // If a scoped component uses the repo root's lockfile and has no install command yet, inherit the
-  // parent root's install from `discoverContract` against a minimal root view.
-  const needsRootInstall = assessed.some((c) => inherits(c.id) && !out.some((cmd) => cmd.kind === "install" && (cmd.component === c.id || cmd.component === "*")));
+  // If a scoped component shares the repo root's ecosystem and has no install command yet, inherit
+  // the parent root's install from `discoverContract` against a minimal root view.
+  const needsRootInstall = assessed.some(
+    (c) =>
+      inherits(c.id) &&
+      sharesRootEcosystem(c, profile.packageManager) &&
+      !out.some((cmd) => cmd.kind === "install" && (cmd.component === c.id || cmd.component === "*")),
+  );
   if (needsRootInstall && profile.packageManager) {
     const rootProbe: Profile = {
       ...profile,
@@ -1327,8 +1376,8 @@ export function completedReplayComponents(
     const cutByBudget = compEvs.some((e) => e.blocked === BUDGET_OUT || (e.condition === "faults" && FAULTS_CUT.test(e.summary)));
     if (cutByBudget) continue;
 
-    const testCmds = commandsFor(audit.contract, comp.id, "test");
-    const requiredCmds = [...commandsFor(audit.contract, comp.id, "build"), ...testCmds, ...commandsFor(audit.contract, comp.id, "lint"), ...commandsFor(audit.contract, comp.id, "typecheck")];
+    const testCmds = commandsFor(audit.contract, comp.id, "test", comp.language);
+    const requiredCmds = [...commandsFor(audit.contract, comp.id, "build", comp.language), ...testCmds, ...commandsFor(audit.contract, comp.id, "lint", comp.language), ...commandsFor(audit.contract, comp.id, "typecheck", comp.language)];
     const hasOwnOrRepoInstall = activeEvs.some((e) => e.kind === "install" && (e.component === comp.id || e.component === "*"));
     const allCmdsRan =
       requiredCmds.length > 0
@@ -1582,7 +1631,7 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
         severity: "fail",
         id: "toolchain.unpinned",
         component: "*",
-        location: `${scopePath}/package.json / .nvmrc`,
+        location: `${scopePath}/${pinLocation(profile.toolchain.missing)}`,
         summary: `Toolchain version is not pinned for ${scopeLabel}: missing ${profile.toolchain.missing.join(" and ")}`,
         fix: `Pin ${profile.toolchain.missing.join(" and ")} in \`${scopeLabel}\` or the repo root.`,
         payoff: "Prevents runtime version drift for the scoped feature.",
@@ -1639,7 +1688,8 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
     }
 
     const previewContract = inheritRootContract(discoverContract(profile, repo, rubric, safetyList), profile, repo, rubric, { scopePath, scopePaths, declared, policy, safety: safetyList });
-    for (const sig of staticSignals(repo, profile, previewContract)) {
+    const scopedSignalFiles = [...new Set([...rootShallowFiles(repo), ...scanTel.files])];
+    for (const sig of staticSignals(repo, profile, previewContract, policy, scopedSignalFiles)) {
       if (sig.found !== false) continue;
       if (sig.id === "env_sample") {
         findings.push({ layer: "layer0", severity: "warn", id: "signal.env_sample", component: null, location: ".env.example", summary: `Missing or incomplete .env.example: ${sig.detail}`, fix: "Add or update `.env.example` with placeholders for required env vars.", payoff: "Lets agents boot locally without guessing env vars." });
@@ -1673,7 +1723,9 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
       }
       const pickCmds = (kind: CommandKind) => {
         const own = contract.filter((c) => c.component === comp.id && c.kind === kind);
-        return own.length ? own : contract.filter((c) => c.component === "*" && c.kind === kind);
+        return own.length
+          ? own
+          : contract.filter((c) => c.component === "*" && c.kind === kind && isEcosystemCompatibleRootCommand(c, comp));
       };
 
       for (const kind of ["lint", "typecheck"] as const) {

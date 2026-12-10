@@ -9,10 +9,10 @@
     "dirtyTree": false,
     "rubric": "2027-01",
     "tier": "local-exec",
-    "scriptsDigest": "320b954ddbeb3720d9a3a7d5398b519924cb0f4c4587b83a3a88a40521925f02",
+    "scriptsDigest": "d3131b592cddcfb46bdf0cff7271887fb2195cd56a6214ef74b4aaa5a2a9f0fb",
     "seedPinned": true,
     "clockPinned": true,
-    "sealStatus": "Scripts match the agent-readiness-v0.3.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it",
+    "sealStatus": "Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it",
     "staleCopy": null,
     "previous": null,
     "storedAt": ".agent-readiness/history/audits/aud-2026-10-27-32729fb-cc66",
@@ -107,42 +107,100 @@
     ],
     "environment": {
       "kind": "disposable_vm",
-      "text": "fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services (no container runtime, detected by /exec-daemon and CLOUD_AGENT_INJECTED_SECRET_NAMES), network on for the tests, because the VM couldn't cut it"
+      "text": "fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services (no container runtime, detected by a cloud agent pod cgroup), network cut for the tests",
+      "budgetComponentMinutes": 15
     },
     "toolchains": [
       {
         "where": "this machine",
         "command": "node --version && npm --version",
-        "versions": "v24.21.0, 11.19.0"
+        "versions": "v22.23.5, 10.9.9"
       }
     ]
   },
   "scenarios": [],
   "maturity": {
-    "level": 1,
+    "level": 2,
     "rule": "The repo level is the lowest level among active components, the assessed components with at least 10% of changes over 90 days; a component joins or leaves that set only after two audits on the same side of the line, except that one the last audit didn't have joins at once; when no assessed component reaches 10%, the largest sets it; and components the audit can't assess never set it.",
-    "couldBe": 2,
-    "couldBeReason": "a check that would decide it couldn't run here",
+    "couldBe": null,
+    "couldBeReason": null,
     "setBy": [
       "healthy-node"
     ],
     "partialCoverage": false,
     "assessedComponents": 1,
-    "outcome": "blocked",
+    "outcome": "proven",
     "confidence": {
-      "level": "low",
+      "level": "high",
       "reasons": [
-        "a check that decides Level 2 was blocked on this machine"
+        "every check that decides the level ran"
       ]
     },
     "capReasons": [
       {
-        "component": "healthy-node",
-        "condition": "clean.offline",
-        "label": "tests pass with the network cut",
-        "state": "blocked",
-        "reason": "the tests ran with the network on, because this VM couldn't cut it, so whether they pass without it is unproven here",
-        "cite": "AR-01@0.5 Q3"
+        "component": "*",
+        "condition": "outcomes",
+        "label": "a recorded owner",
+        "state": "not_measured",
+        "reason": "no owner is recorded; Level 3 needs one",
+        "cite": null
+      },
+      {
+        "component": "*",
+        "condition": "outcomes",
+        "label": "a CI-attested seal",
+        "state": "not_measured",
+        "reason": "Level 3 requires a ci-attested seal (keyed HMAC or OIDC); this audit has a local unkeyed seal",
+        "cite": null
+      },
+      {
+        "component": "*",
+        "condition": "held_out",
+        "label": "tests catch faults on recent real changes (Q6)",
+        "state": "not_measured",
+        "reason": "held-out Q6 real-change verification hasn't been measured (requires >= 10 tasks)",
+        "cite": "AR-01@0.5 Q6"
+      },
+      {
+        "component": "*",
+        "condition": "safety.blast_radius",
+        "label": "branch protection, CODEOWNERS, and minimal CI permissions are enforced",
+        "state": "not_met",
+        "reason": "safety.blast_radius not met: branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met",
+        "cite": "AR-01@0.5 Q5",
+        "grounds": [
+          {
+            "kind": "static_fact",
+            "at": ".github/rulesets",
+            "rule": "blast-radius:branch_protection"
+          },
+          {
+            "kind": "static_fact",
+            "at": ".github/CODEOWNERS",
+            "rule": "blast-radius:codeowners"
+          },
+          {
+            "kind": "static_fact",
+            "at": ".github/workflows",
+            "rule": "blast-radius:oidc"
+          }
+        ]
+      },
+      {
+        "component": "*",
+        "condition": "ci_at_head",
+        "label": "local checks agree with CI at HEAD",
+        "state": "not_measured",
+        "reason": "CI-at-HEAD parity hasn't been verified",
+        "cite": "AR-01@0.5 Q2"
+      },
+      {
+        "component": "*",
+        "condition": "revert_rate",
+        "label": "14-day agent PR revert rate stays within ceiling",
+        "state": "not_measured",
+        "reason": "14-day agent PR revert rate hasn't been measured",
+        "cite": "AR-01@0.5 Q7"
       }
     ],
     "unproven": false,
@@ -150,10 +208,20 @@
     "provenIn": "disposable_vm",
     "settleBy": null,
     "next": {
-      "level": 2,
-      "name": "Verifiable",
-      "met": [],
-      "unmet": []
+      "level": 3,
+      "name": "Delegable",
+      "met": [
+        "external API stubs match pinned upstream contracts (Path A)",
+        "exposed API specs pass breaking-change diff checks"
+      ],
+      "unmet": [
+        "tests catch faults on recent real changes (Q6)",
+        "branch protection, CODEOWNERS, and minimal CI permissions are enforced",
+        "local checks agree with CI at HEAD",
+        "14-day agent PR revert rate stays within ceiling",
+        "a recorded owner",
+        "a CI-attested seal"
+      ]
     }
   },
   "components": {
@@ -168,8 +236,8 @@
         "changeShare": 1,
         "placement": "component",
         "active": true,
-        "level": 1,
-        "couldBe": 2,
+        "level": 2,
+        "couldBe": null,
         "unproven": false,
         "status": "proven",
         "provenIn": "disposable_vm",
@@ -177,17 +245,83 @@
         "capReasons": [
           {
             "component": "healthy-node",
-            "condition": "clean.offline",
-            "label": "tests pass with the network cut",
-            "state": "blocked",
-            "reason": "the tests ran with the network on, because this VM couldn't cut it, so whether they pass without it is unproven here",
-            "cite": "AR-01@0.5 Q3"
+            "condition": "outcomes",
+            "label": "a recorded owner",
+            "state": "not_measured",
+            "reason": "no owner is recorded; Level 3 needs one",
+            "cite": null
+          },
+          {
+            "component": "healthy-node",
+            "condition": "outcomes",
+            "label": "a CI-attested seal",
+            "state": "not_measured",
+            "reason": "Level 3 requires a ci-attested seal (keyed HMAC or OIDC); this audit has a local unkeyed seal",
+            "cite": null
+          },
+          {
+            "component": "healthy-node",
+            "condition": "held_out",
+            "label": "tests catch faults on recent real changes (Q6)",
+            "state": "not_measured",
+            "reason": "held-out Q6 real-change verification hasn't been measured (requires >= 10 tasks)",
+            "cite": "AR-01@0.5 Q6"
+          },
+          {
+            "component": "healthy-node",
+            "condition": "safety.blast_radius",
+            "label": "branch protection, CODEOWNERS, and minimal CI permissions are enforced",
+            "state": "not_met",
+            "reason": "safety.blast_radius not met: branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met",
+            "cite": "AR-01@0.5 Q5",
+            "grounds": [
+              {
+                "kind": "static_fact",
+                "at": ".github/rulesets",
+                "rule": "blast-radius:branch_protection"
+              },
+              {
+                "kind": "static_fact",
+                "at": ".github/CODEOWNERS",
+                "rule": "blast-radius:codeowners"
+              },
+              {
+                "kind": "static_fact",
+                "at": ".github/workflows",
+                "rule": "blast-radius:oidc"
+              }
+            ]
+          },
+          {
+            "component": "healthy-node",
+            "condition": "ci_at_head",
+            "label": "local checks agree with CI at HEAD",
+            "state": "not_measured",
+            "reason": "CI-at-HEAD parity hasn't been verified",
+            "cite": "AR-01@0.5 Q2"
+          },
+          {
+            "component": "healthy-node",
+            "condition": "revert_rate",
+            "label": "14-day agent PR revert rate stays within ceiling",
+            "state": "not_measured",
+            "reason": "14-day agent PR revert rate hasn't been measured",
+            "cite": "AR-01@0.5 Q7"
           }
         ],
         "scenarios": [],
         "faultReach": {
           "reached": 1,
+          "planted": 1,
           "total": 3
+        },
+        "archetype": {
+          "kind": "library",
+          "source": "structural",
+          "exempt": "library_component",
+          "signals": [
+            "no server, app, or CLI entry points detected"
+          ]
         }
       }
     ],
@@ -196,12 +330,12 @@
     "unownedTop": []
   },
   "executive": {
-    "heading": "Level 1 of 4, bootable; Level 2 is blocked on this machine",
-    "headline": "Level 2 couldn't be proved for healthy-node because the network couldn't be cut for the tests on this machine. A rerun where these checks can run can prove it.",
+    "heading": "Level 2 of 4, verifiable",
+    "headline": "Nothing blocks agents in healthy-node: from a clean checkout it installs, builds and passes its tests, and its tests caught the planted bugs. Start giving agents work there.",
     "numbers": [
       {
         "label": "Components ready for agents",
-        "value": "0 of 1",
+        "value": "1 of 1",
         "comparison": "Level 2 needs 1 of 1"
       },
       {
@@ -211,18 +345,68 @@
       },
       {
         "label": "Recent changes in components below Level 2",
-        "value": "100%",
-        "comparison": "Level 2 needs 0%, counting the last 90 days"
+        "value": "0%",
+        "comparison": "Level 2 needs 0%, no commits in the last 90 days (equal-weight share)"
       }
     ],
-    "nextLine": "Next: Level 2, verifiable. Met: build, lint and test commands pass, tests catch planted faults, agent instructions are accurate, normal work needs no production access, a frozen install reproduces the lockfile, emulated backing services pass two consecutive resettable offline runs, external API calls use local offline stubs with zero public egress, the service boots offline, passes readiness, runs a smoke path, and exits cleanly and database migrations apply cleanly and API specs validate with zero drift. Blocked on this machine: healthy-node tests pass with the network cut.",
-    "gaps": [],
-    "ask": "Decision needed: where to rerun this audit so it can prove Level 2, for example a CI job. Also name an owner for agent readiness.",
-    "coverage": "The level covers 1 component.",
-    "noBlocker": false,
+    "nextLine": "Next: Level 3, delegable. It needs held-out change verification, contract checks, blast-radius controls, CI agreement at HEAD, a recorded owner, and revert rate within ceiling: no owner is recorded; Level 3 needs one.",
+    "gaps": [
+      {
+        "rank": 1,
+        "text": "Enforce branch protection, CODEOWNERS, and minimal CI permissions",
+        "blocks": "Blocks Level 3 for healthy-node",
+        "itemId": "safety.blast_radius:repo"
+      }
+    ],
+    "ask": "Decision needed: which work goes to agents first. Also name an owner for agent readiness.",
+    "coverage": "The level covers 1 component. No commits touched the repo in the last 90 days, so component shares are weighted equally.",
+    "noBlocker": true,
     "unassessed": null
   },
-  "actions": [],
+  "actions": [
+    {
+      "rank": 1,
+      "itemId": "safety.blast_radius:repo",
+      "title": "Enforce branch protection, CODEOWNERS, and minimal CI permissions",
+      "startNow": false,
+      "why": "Level 3 requires programmatic blast-radius controls: protected default branch, CODEOWNERS over sensitive paths, and minimal CI job permissions with OIDC.",
+      "movesTheNeedle": "Contributes toward healthy-node to Level 3 (other Level 3 gates remain unmet or unmeasured), covering 100% of recent changes. Branch protection, CODEOWNERS, and minimal CI permissions bound the blast radius of delegated agent PRs.",
+      "watch": "Share of merged agent PRs reverted soon after merging. Now: not measured (outcomes need the external-systems tier).",
+      "research": null,
+      "effortAndOwner": "Small: repository governance and workflow permissions. Security owner.",
+      "decision": null,
+      "doneWhen": "A new audit confirms branch protection, sensitive-path CODEOWNERS coverage, and minimal CI permissions/OIDC.",
+      "dependsOn": [],
+      "impact": 1,
+      "effort": "small",
+      "evidence": [],
+      "risk": {
+        "level": "high",
+        "rationale": "Missing branch protection, CODEOWNERS coverage, or minimal CI permissions expands the blast radius of delegated agent PRs."
+      }
+    },
+    {
+      "rank": 2,
+      "itemId": "delegate:healthy-node",
+      "title": "Give agents work in healthy-node",
+      "startNow": true,
+      "why": "healthy-node is already at Level 2, so agents can check their own work there.",
+      "movesTheNeedle": "Unlocks measured agent work in healthy-node. The next report has real agent PR numbers for healthy-node, which Level 3 is measured on.",
+      "watch": "Merged agent PRs touching healthy-node. Now: not measured (outcomes need the external-systems tier).",
+      "research": null,
+      "effortAndOwner": "Small: pick the work. Component owner.",
+      "decision": "Which tasks go to agents first, and who reviews them",
+      "doneWhen": "Agent PRs in healthy-node appear in the outcome numbers.",
+      "dependsOn": [],
+      "impact": 0,
+      "effort": "small",
+      "evidence": [],
+      "risk": {
+        "level": "low",
+        "rationale": "Delegating scoped tasks to agents produces the real PR data needed to measure Level 3 outcomes."
+      }
+    }
+  ],
   "matrix": {
     "quadrants": [
       "Do first",
@@ -230,19 +414,36 @@
       "Quick fills",
       "Later"
     ],
-    "points": []
+    "points": [
+      {
+        "label": "1. Enforce branch protection, CODEOWNERS, and minimal CI permissions",
+        "x": 0.2,
+        "y": 1,
+        "impact": 1,
+        "quadrant": "Do first",
+        "itemId": "safety.blast_radius:repo"
+      },
+      {
+        "label": "2. Give agents work in healthy-node",
+        "x": 0.22,
+        "y": 0,
+        "impact": 0,
+        "quadrant": "Quick fills",
+        "itemId": "delegate:healthy-node"
+      }
+    ]
   },
   "roadmap": {
     "owner": null,
     "doneCount": 0,
-    "total": 2,
+    "total": 3,
     "items": [
       {
         "id": "owner",
         "order": 1,
         "title": "Name an owner for agent readiness",
-        "status": "later",
-        "statusText": "later",
+        "status": "next",
+        "statusText": "next",
         "unlocks": "a named owner for approvals, targets and the weekly recheck",
         "decision": "Who owns agent readiness for this repo",
         "level": null,
@@ -255,21 +456,72 @@
         "id": "safety.blast_radius:repo",
         "order": 2,
         "title": "Enforce branch protection, CODEOWNERS, and minimal CI permissions",
-        "status": "later",
-        "statusText": "later",
-        "unlocks": "Level 3 once Level 2 is reached",
+        "status": "next",
+        "statusText": "next, alongside step 1",
+        "unlocks": "contributes toward healthy-node to Level 3 (other Level 3 gates remain unmet or unmeasured)",
         "decision": null,
         "level": 3,
         "risk": {
           "level": "high",
           "rationale": "Missing branch protection, CODEOWNERS coverage, or minimal CI permissions expands the blast radius of delegated agent PRs."
         }
+      },
+      {
+        "id": "delegate:healthy-node",
+        "order": 3,
+        "title": "Give agents work in healthy-node",
+        "status": "start_now",
+        "statusText": "can start now",
+        "unlocks": "measured agent work in healthy-node",
+        "decision": "Which tasks go to agents first, and who reviews them",
+        "level": 3,
+        "risk": {
+          "level": "low",
+          "rationale": "Delegating scoped tasks to agents produces the real PR data needed to measure Level 3 outcomes."
+        }
       }
     ]
   },
   "progress": null,
   "details": {
-    "steps": [],
+    "steps": [
+      {
+        "itemId": "safety.blast_radius:repo",
+        "title": "Enforce branch protection, CODEOWNERS, and minimal CI permissions",
+        "steps": [
+          {
+            "title": "Protect the default branch",
+            "detail": "Require pull requests and status checks before merge and disable force pushes."
+          },
+          {
+            "title": "Cover sensitive paths in CODEOWNERS",
+            "detail": "Add owners for `.cursor/`, `.agent-readiness/`, auth, migrations, and infrastructure paths."
+          },
+          {
+            "title": "Scope CI permissions",
+            "detail": "Declare explicit minimal `permissions:` blocks in workflows and prefer OIDC over long-lived static deploy secrets."
+          }
+        ]
+      },
+      {
+        "itemId": "delegate:healthy-node",
+        "title": "Give agents work in healthy-node",
+        "steps": [
+          {
+            "title": "Pick 3 to 5 real tasks",
+            "detail": "Well-scoped tasks that touch only healthy-node."
+          },
+          {
+            "title": "Hand them to agents",
+            "detail": "Agents run the verify skill before they push."
+          },
+          {
+            "title": "Review as usual",
+            "detail": "The next audit counts these PRs by component."
+          }
+        ]
+      }
+    ],
     "checks": [
       {
         "id": "scope.profile",
@@ -325,11 +577,11 @@
         },
         "evidence": [
           "ev-002",
-          "ev-003",
           "ev-004",
-          "ev-006",
+          "ev-005",
           "ev-007",
-          "ev-008"
+          "ev-008",
+          "ev-009"
         ]
       },
       {
@@ -347,10 +599,10 @@
           "notRun": 0
         },
         "evidence": [
-          "ev-005",
           "ev-006",
           "ev-007",
-          "ev-009"
+          "ev-008",
+          "ev-010"
         ]
       },
       {
@@ -374,7 +626,7 @@
           "notRun": 0
         },
         "evidence": [
-          "ev-010"
+          "ev-011"
         ]
       },
       {
@@ -413,7 +665,7 @@
         "name": "Emulated backing services are offline and resettable",
         "why": "Mocked-only unit tests let broken database, cache, and queue integrations pass; two consecutive clean offline runs against local emulated services prove resettable state.",
         "sources": [],
-        "result": "passed: healthy-node",
+        "result": "exempt (library): healthy-node",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -429,7 +681,7 @@
         "name": "External API calls use local offline stubs",
         "why": "Default test suites must stay 100% offline with zero public egress, using local stubs such as WireMock, Prism, MSW, or VCR.",
         "sources": [],
-        "result": "passed: healthy-node",
+        "result": "exempt (library): healthy-node",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -445,7 +697,7 @@
         "name": "Service boots offline and passes a live smoke check",
         "why": "Unit tests can pass while the service fails to start or serve requests; booting offline, passing readiness, running a smoke path, and tearing down cleanly proves runtime health.",
         "sources": [],
-        "result": "passed: healthy-node",
+        "result": "exempt (library): healthy-node",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -461,7 +713,7 @@
         "name": "Migrations and API contracts validate cleanly",
         "why": "Applying migrations from an empty emulated database and validating OpenAPI, Protobuf, GraphQL, or JSON Schema specs catches schema drift before merge.",
         "sources": [],
-        "result": "passed: healthy-node",
+        "result": "exempt (library): healthy-node",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -493,7 +745,7 @@
         "name": "External API stubs match pinned upstream contracts",
         "why": "Local stubs drift from real upstream APIs over time; Path A contract-pinned emulation and spec-drift verification keep offline mocks honest.",
         "sources": [],
-        "result": "passed: healthy-node",
+        "result": "exempt (library): healthy-node",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -509,7 +761,7 @@
         "name": "Exposed APIs have no unannounced breaking changes",
         "why": "Autonomous edits can accidentally break API consumers unless OpenAPI, Protobuf, GraphQL, or JSON Schema diffs check backward compatibility.",
         "sources": [],
-        "result": "passed: healthy-node",
+        "result": "exempt (library): healthy-node",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -525,16 +777,18 @@
         "name": "Programmatic blast-radius controls are enforced",
         "why": "Delegated agent PRs require mechanical guardrails: branch protection, CODEOWNERS over sensitive paths, and minimal CI permissions with OIDC.",
         "sources": [],
-        "result": "branch protection unknown; 2 sensitive path(s) uncovered in CODEOWNERS; CI permissions/OIDC not_met",
+        "result": "branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met",
         "ok": false,
         "counts": {
           "passed": 0,
-          "failed": 0,
+          "failed": 1,
           "blocked": 0,
           "undetermined": 0,
           "notRun": 0
         },
-        "evidence": []
+        "evidence": [
+          "ev-003"
+        ]
       },
       {
         "id": "verify.ci_parity",
@@ -626,6 +880,16 @@
         "detail": "no flaky test reruns observed during this audit"
       }
     ],
+    "engineeringGaps": [
+      {
+        "id": "eng:cursor_setup",
+        "kind": "cursor_setup",
+        "title": "Add `.cursor/environment.json` and `.cursor/hooks.json` for Cursor agents",
+        "why": "Without `.cursor/environment.json` and `.cursor/hooks.json`, cloud agents must rediscover setup on every run and lack automated pre-edit or pre-push guardrails.",
+        "payoff": "Makes cloud agent startup faster and deterministic while enforcing safety and verification checks automatically.",
+        "action": "Run `readiness draft-env` to draft `.cursor/environment.json`, and add `.cursor/hooks.json` for automated guardrails."
+      }
+    ],
     "evidence": [
       {
         "id": "ev-001",
@@ -653,66 +917,78 @@
       },
       {
         "id": "ev-003",
-        "check": "bootstrap.cold_replay",
+        "check": "safety.blast_radius",
         "component": null,
-        "ran": "node --version && npm --version",
-        "where": "ran on a disposable VM",
-        "result": "pass",
-        "summary": "doctor passed",
-        "durationMs": 97,
-        "repro": "bash -lc 'node --version && npm --version'",
+        "ran": "branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met",
+        "where": "read from files",
+        "result": "fail",
+        "summary": "branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met",
+        "durationMs": null,
+        "repro": null,
         "supersededBy": null
       },
       {
         "id": "ev-004",
         "check": "bootstrap.cold_replay",
         "component": null,
-        "ran": "npm ci",
+        "ran": "node --version && npm --version",
         "where": "ran on a disposable VM",
         "result": "pass",
-        "summary": "install passed",
-        "durationMs": 228,
-        "repro": "bash -lc 'npm ci'",
+        "summary": "doctor passed",
+        "durationMs": 78,
+        "repro": "bash -lc 'node --version && npm --version'",
         "supersededBy": null
       },
       {
         "id": "ev-005",
+        "check": "bootstrap.cold_replay",
+        "component": null,
+        "ran": "npm ci",
+        "where": "ran on a disposable VM",
+        "result": "pass",
+        "summary": "install passed",
+        "durationMs": 259,
+        "repro": "bash -lc 'npm ci'",
+        "supersededBy": null
+      },
+      {
+        "id": "ev-006",
         "check": "verify.canonical_interface",
         "component": "healthy-node",
         "ran": "npm run lint",
         "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 138,
+        "durationMs": 109,
         "repro": "bash -lc 'npm ci && npm run lint'",
-        "supersededBy": null
-      },
-      {
-        "id": "ev-006",
-        "check": "bootstrap.cold_replay",
-        "component": "healthy-node",
-        "ran": "npm run build",
-        "where": "ran on a disposable VM",
-        "result": "pass",
-        "summary": "build passed",
-        "durationMs": 116,
-        "repro": "bash -lc 'npm ci && npm run build'",
         "supersededBy": null
       },
       {
         "id": "ev-007",
         "check": "bootstrap.cold_replay",
         "component": "healthy-node",
-        "ran": "npm run test",
+        "ran": "npm run build",
         "where": "ran on a disposable VM",
         "result": "pass",
-        "summary": "test passed (5 of 5 tests)",
-        "durationMs": 156,
-        "repro": "bash -lc 'npm ci && npm run build && npm run test'",
+        "summary": "build passed",
+        "durationMs": 107,
+        "repro": "bash -lc 'npm ci && npm run build'",
         "supersededBy": null
       },
       {
         "id": "ev-008",
+        "check": "bootstrap.cold_replay",
+        "component": "healthy-node",
+        "ran": "npm run test",
+        "where": "ran on a disposable VM",
+        "result": "pass",
+        "summary": "test passed (5 of 5 tests)",
+        "durationMs": 188,
+        "repro": "bash -lc 'npm ci && npm run build && npm run test'",
+        "supersededBy": null
+      },
+      {
+        "id": "ev-009",
         "check": "bootstrap.cold_replay",
         "component": "healthy-node",
         "ran": "frozen install reproduced the lockfile",
@@ -724,7 +1000,7 @@
         "supersededBy": null
       },
       {
-        "id": "ev-009",
+        "id": "ev-010",
         "check": "verify.canonical_interface",
         "component": "healthy-node",
         "ran": "npm run lint",
@@ -736,13 +1012,13 @@
         "supersededBy": null
       },
       {
-        "id": "ev-010",
+        "id": "ev-011",
         "check": "verify.behavioral_oracle",
         "component": "healthy-node",
-        "ran": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); a comment added to src/pricing.js left the tests passing",
+        "ran": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); each ran only the tests that import its file; a comment added to src/pricing.js left the tests passing",
         "where": "ran on a disposable VM",
         "result": "pass",
-        "summary": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); a comment added to src/pricing.js left the tests passing",
+        "summary": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); each ran only the tests that import its file; a comment added to src/pricing.js left the tests passing",
         "durationMs": null,
         "repro": null,
         "supersededBy": null
@@ -767,7 +1043,7 @@
       },
       {
         "label": "Seal",
-        "value": "Scripts match the agent-readiness-v0.3.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it"
+        "value": "Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it"
       },
       {
         "label": "Integrity",
@@ -775,7 +1051,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "320b954ddbeb"
+        "value": "d3131b592cdd"
       },
       {
         "label": "Planted faults",
@@ -783,7 +1059,7 @@
       },
       {
         "label": "Replay environment",
-        "value": "fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services (no container runtime, detected by /exec-daemon and CLOUD_AGENT_INJECTED_SECRET_NAMES), network on for the tests, because the VM couldn't cut it"
+        "value": "fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services (no container runtime, detected by a cloud agent pod cgroup), network cut for the tests"
       },
       {
         "label": "Environment self-check",
@@ -801,19 +1077,19 @@
     {
       "kind": "level",
       "subject": "repo",
-      "result": "Level 1 (could be 2)",
+      "result": "Level 2",
       "ran": "the level rules over the active component, healthy-node",
-      "where": "in a fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services, detected by /exec-daemon and CLOUD_AGENT_INJECTED_SECRET_NAMES, with the network on for the tests, because the VM couldn't cut it",
-      "happened": "Set by healthy-node, held by healthy-node: tests pass with the network cut, blocked on this machine (the tests ran with the network on, because this VM couldn't cut it, so whether they pass without it is unproven here).",
-      "rule": "The repo level is the lowest level among active components, the assessed components with at least 10% of changes over 90 days; a component joins or leaves that set only after two audits on the same side of the line, except that one the last audit didn't have joins at once; when no assessed component reaches 10%, the largest sets it; and components the audit can't assess never set it. A check that decides the next level was blocked on this machine, so the next level is unproven here."
+      "where": "in a fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services, detected by a cloud agent pod cgroup, with the network cut for the tests",
+      "happened": "Set by healthy-node, held by repo: a recorded owner, not yet measured (no owner is recorded; Level 3 needs one), repo: a CI-attested seal, not yet measured (Level 3 requires a ci-attested seal (keyed HMAC or OIDC); this audit has a local unkeyed seal), repo: tests catch faults on recent real changes (Q6), not yet measured (held-out Q6 real-change verification hasn't been measured (requires >= 10 tasks)), repo: branch protection, CODEOWNERS, and minimal CI permissions are enforced, not met (safety.blast_radius not met: branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met), repo: local checks agree with CI at HEAD, not yet measured (CI-at-HEAD parity hasn't been verified) and repo: 14-day agent PR revert rate stays within ceiling, not yet measured (14-day agent PR revert rate hasn't been measured).",
+      "rule": "The repo level is the lowest level among active components, the assessed components with at least 10% of changes over 90 days; a component joins or leaves that set only after two audits on the same side of the line, except that one the last audit didn't have joins at once; when no assessed component reaches 10%, the largest sets it; and components the audit can't assess never set it."
     },
     {
       "kind": "level",
       "subject": "healthy-node",
-      "result": "Level 1 (could be 2)",
+      "result": "Level 2",
       "ran": "`node --version && npm --version` (pass), `npm ci` (pass), `npm run build` (pass), `npm run lint` (pass) and `npm run test` (pass)",
       "where": "in a fresh copy on a disposable VM, with no container",
-      "happened": "Held at Level 1 by tests pass with the network cut: blocked on this machine (the tests ran with the network on, because this VM couldn't cut it, so whether they pass without it is unproven here)",
+      "happened": "Held at Level 2 by a recorded owner: not yet measured (no owner is recorded; Level 3 needs one), a CI-attested seal: not yet measured (Level 3 requires a ci-attested seal (keyed HMAC or OIDC); this audit has a local unkeyed seal), tests catch faults on recent real changes (Q6): not yet measured (held-out Q6 real-change verification hasn't been measured (requires >= 10 tasks)), branch protection, CODEOWNERS, and minimal CI permissions are enforced: not met (safety.blast_radius not met: branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met), local checks agree with CI at HEAD: not yet measured (CI-at-HEAD parity hasn't been verified) and 14-day agent PR revert rate stays within ceiling: not yet measured (14-day agent PR revert rate hasn't been measured)",
       "rule": "Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate, normal work needs no production access, a frozen install reproduces the lockfile, emulated backing services pass two consecutive resettable offline runs, external API calls use local offline stubs with zero public egress, the service boots offline, passes readiness, runs a smoke path, and exits cleanly and database migrations apply cleanly and API specs validate with zero drift. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets."
     },
     {
@@ -849,11 +1125,11 @@
     {
       "kind": "condition",
       "subject": "healthy-node: tests pass with the network cut",
-      "result": "blocked on this machine",
+      "result": "met",
       "ran": "`npm run test` (pass)",
       "where": "in a fresh copy on a disposable VM, with no container",
-      "happened": "the tests ran with the network on, because this VM couldn't cut it, so whether they pass without it is unproven here",
-      "rule": "Level 2 needs it: tests pass with the network cut (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo.",
+      "happened": "passed with the network cut",
+      "rule": "Level 2 needs it: tests pass with the network cut (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed.",
       "cite": "AR-01@0.5 Q3"
     },
     {
@@ -870,9 +1146,9 @@
       "kind": "condition",
       "subject": "healthy-node: tests catch planted faults",
       "result": "met",
-      "ran": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); a comment added to src/pricing.js left the tests passing",
+      "ran": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); each ran only the tests that import its file; a comment added to src/pricing.js left the tests passing",
       "where": "in a fresh copy on a disposable VM, with no container",
-      "happened": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); a comment added to src/pricing.js left the tests passing",
+      "happened": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); each ran only the tests that import its file; a comment added to src/pricing.js left the tests passing",
       "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Met means it ran at the strength the check requires and passed.",
       "cite": "AR-01@0.5 Q3"
     },
@@ -982,7 +1258,7 @@
       "result": "not met",
       "ran": "safety.blast_radius (not_met)",
       "where": "read from the audited commit's files, nothing ran",
-      "happened": "branch protection unknown; 2 sensitive path(s) uncovered in CODEOWNERS; CI permissions/OIDC not_met",
+      "happened": "branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met",
       "rule": "Level 3 needs it: branch protection, CODEOWNERS, and minimal CI permissions are enforced (Programmatic blast-radius controls are enforced). Not met means it ran and failed, or the repo lacks what it needs.",
       "cite": "AR-01@0.5 Q5"
     },

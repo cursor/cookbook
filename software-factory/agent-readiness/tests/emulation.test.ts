@@ -344,7 +344,7 @@ describe("D7: Testcontainers detection and execution policy without DinD or dock
     const cloudVm = resolveTestcontainersPolicy({
       detected: true,
       hasComposeFallback: false,
-      vm: { kind: "cursor_cloud_agent", label: "a Cursor Cloud Agent VM", signals: ["/exec-daemon"] },
+      vm: { kind: "cursor_cloud_agent", label: "a Cursor Cloud Agent VM", signals: ["a cloud agent pod cgroup"] },
       dockerAvailable: true,
     });
     assert.equal(cloudVm.mode, "native_disposable_vm");
@@ -414,7 +414,7 @@ describe("D7: Testcontainers detection and execution policy without DinD or dock
     const prevPath = process.env.PATH;
     try {
       const audit = makeAudit({ rubric: "2027-01", components: [{ id: "app", share: 1, archetype: "service" }] });
-      const cloudVm = { kind: "cursor_cloud_agent" as const, label: "a Cursor Cloud Agent VM", signals: ["/exec-daemon"] };
+      const cloudVm = { kind: "cursor_cloud_agent" as const, label: "a Cursor Cloud Agent VM", signals: ["a cloud agent pod cgroup"] };
       const ciRunner = { kind: "ci_runner" as const, label: "an ephemeral CI runner", signals: ["RUNNER_ENVIRONMENT=github-hosted"] };
 
       assert.deepEqual(

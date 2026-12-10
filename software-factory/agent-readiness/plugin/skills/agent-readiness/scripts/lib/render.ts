@@ -1,6 +1,6 @@
 import type { Rubric } from "./rubric.ts";
 import type { Level, ReportJson } from "./types.ts";
-import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, notAssessedLine, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, truncateSummary, unownedLine, waiverHint } from "./format.ts";
+import { EXPERIMENTAL_NOTE, RERUN_NOTE, archetypeLine, assumptionLines, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, notAssessedLine, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, recommendedBudgetComponentMinutes, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, truncateSummary, unownedLine, waiverHint } from "./format.ts";
 
 export { scaleLine } from "./format.ts";
 
@@ -25,7 +25,7 @@ function supportLink(doc: string | null): string {
 
 // The provenance and eval-mode lines that need no action from a reader; they close the report.
 function aboutLines(r: ReportJson): string[] {
-  const fromFile = r.details.outcomes !== null && r.details.outcomes.source !== "GitHub through gh";
+  const fromFile = r.details.outcomes !== null && r.details.outcomes.source === "a recorded PR file";
   const lines: string[] = [];
   if (r.audit.seedPinned) lines.push("Eval run with a pinned seed; not a production result.");
   if (r.audit.clockPinned) lines.push("Eval run with its clock set by SA_READINESS_NOW; not a production result.");
@@ -118,7 +118,15 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
       const level = levelShort(c);
       out.push(`| \`${c.id}\` | ${level} | ${c.unproven ? miniLadder(null) : miniLadder(c.level)} | ${Math.round(c.changeShare * 100)}%${c.active ? "" : " (under 10%)"} | ${componentTrend(r, c.id)} | ${holdsText(r, c)} |`);
     }
-    for (const c of listed) out.push(`| \`${c.id}\` | not assessed: ${c.reason} | | ${Math.round(c.changeShare * 100)}% | | |`);
+    if (listed.length <= 10) {
+      for (const c of listed) out.push(`| \`${c.id}\` | not assessed: ${c.reason} | | ${Math.round(c.changeShare * 100)}% | | |`);
+    } else {
+      const sortedListed = [...listed].sort((a, b) => b.changeShare - a.changeShare);
+      for (const c of sortedListed.slice(0, 5)) out.push(`| \`${c.id}\` | not assessed: ${c.reason} | | ${Math.round(c.changeShare * 100)}% | | |`);
+      const rest = sortedListed.slice(5);
+      const restShare = rest.reduce((s, c) => s + c.changeShare, 0);
+      out.push(`| *${rest.length} more excluded components* | not assessed (see Part 5) | | ${Math.round(restShare * 100)}% | | |`);
+    }
     out.push("", "Share of changes: the component's share of changed files over the last 90 days.", "");
   }
   if (ex.unassessed) out.push(`- **Not assessed:** ${ex.unassessed.text}.${supportLink(ex.unassessed.supportDoc)}`, "");
@@ -148,7 +156,10 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
 
   out.push("## 3. What moves the needle next", "", `> **Recommendation:** ${ex.ask}`, "", ex.nextLine, "");
   if (ex.gaps.length) {
-    for (const g of ex.gaps) out.push(`${g.rank}. **${g.text}.** ${g.blocks}.`);
+    for (const g of ex.gaps) {
+      const n = stepOf(r, g.itemId);
+      out.push(n !== null ? `- **Step ${n}: ${g.text}.** ${g.blocks}.` : `${g.rank}. **${g.text}.** ${g.blocks}.`);
+    }
     out.push("");
   }
   r.actions.forEach((a, i) => {
@@ -179,7 +190,17 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     }
     out.push("");
   }
-  if (r.actions.length === 0) out.push(r.maturity.assessedComponents === 0 ? "No actions can be planned yet: no component could be assessed, so nothing was checked. Part 1 says why." : noResults ? "No actions can be planned yet: this audit has no real check results to plan from. Part 1 says why." : r.maturity.outcome === "blocked" ? `No actions are open: nothing in the repo blocks Level ${(r.maturity.level ?? 0) + 1}. Proving it needs a rerun where this machine's limits don't apply, such as CI with Docker.` : "No actions are open.", "");
+  const blockedCaps = r.maturity.capReasons.filter((c) => c.state === "blocked");
+  const unknownCaps = r.maturity.capReasons.filter((c) => c.state === "unknown");
+  const allBlockedAreBudget = r.maturity.outcome === "blocked" && blockedCaps.length > 0 && blockedCaps.every((c) => /time budget|budget/i.test(c.reason));
+  const blockedOnlyBudget = allBlockedAreBudget && r.maturity.capReasons.every((c) => c.state === "blocked");
+  const nextBudget = recommendedBudgetComponentMinutes(r.assumptions?.environment.budgetComponentMinutes);
+  const blockedNoActions = blockedOnlyBudget
+    ? `No actions are open: nothing in the repo blocks Level ${(r.maturity.level ?? 0) + 1}. Proving it needs a rerun with a larger time budget (for example \`--budget-component ${nextBudget}\`).`
+    : allBlockedAreBudget && unknownCaps.length > 0
+      ? `No repo actions are open yet, but Level ${(r.maturity.level ?? 0) + 1} still needs a rerun with a larger time budget (for example \`--budget-component ${nextBudget}\`) and still has unproven checks: ${unknownCaps.map((c) => `${c.label.toLowerCase()} (${c.reason})`).join("; ")}.`
+      : `No actions are open: nothing in the repo blocks Level ${(r.maturity.level ?? 0) + 1}. Proving it needs a rerun where this machine's limits don't apply, such as CI with Docker.`;
+  if (r.actions.length === 0) out.push(r.maturity.assessedComponents === 0 ? "No actions can be planned yet: no component could be assessed, so nothing was checked. Part 1 says why." : noResults ? "No actions can be planned yet: this audit has no real check results to plan from. Part 1 says why." : r.maturity.outcome === "undetermined" ? "No actions can be planned yet: Level 1 is undetermined. Part 1 and Part 5 say what would settle it." : r.maturity.outcome === "blocked" ? blockedNoActions : "No actions are open.", "");
 
   out.push("## 4. Roadmap to the max level", "");
   if (noResults) out.push("This audit added no steps, because it has no real check results to plan from. The roadmap is as the last audit left it.", "");
@@ -190,10 +211,11 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     const s = r.scale[L];
     const state = here !== null && here >= L ? "reached" : (here ?? -1) + 1 === L ? "next" : "later";
     const needs = L === 1 ? r.details.levelRules.level1 : L === 2 ? r.details.levelRules.level2 : `Level ${L} means: ${s.meaning.charAt(0).toLowerCase()}${s.meaning.slice(1).replace(/\.$/, "")}`;
-    out.push(`### Level ${L}, ${s.plain} (${state}${isExperimental(L, r) ? ", experimental" : ""})`, "", `${needs}.${L >= 3 && r.details.levelRules.levels3and4 ? ` ${r.details.levelRules.levels3and4}.` : ""}`, "");
+    const yardstick = L === 3 && r.details.levelRules.levels3and4 ? ` ${r.details.levelRules.levels3and4}.` : "";
+    out.push(`### Level ${L}, ${s.plain} (${state}${isExperimental(L, r) ? ", experimental" : ""})`, "", `${needs}.${yardstick}`, "");
     const items = groupedSteps(r.roadmap.items.filter((i) => i.level === L));
     if (items.length) out.push(...items.map(step), "");
-    else if (state !== "reached") out.push(state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached.", "");
+    else if (state !== "reached") out.push(L === 1 ? "Steps appear once a component can be assessed." : state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached.", "");
   }
   const every = groupedSteps(r.roadmap.items.filter((i) => i.level === null || i.level === undefined));
   if (every.length) out.push("### For every level", "", ...every.map(step), "");
@@ -218,7 +240,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   }
   if (r.matrix.points.length) {
     out.push(`Effort against impact (impact is the share of recent changes an action unblocks): ${r.matrix.points.map((p) => {
-      const together = r.roadmap.items.find((i) => i.id === p.itemId)?.unlocks.includes(" together with ") ?? false;
+      const together = (r.roadmap.items.find((i) => i.id === p.itemId)?.unlocks.includes(" together with ") ?? false) && (p.impact ?? p.y) > 0;
       const pctLabel = `${Math.round((p.impact ?? p.y) * 100)}%${together ? " shared" : ""}`;
       return `${p.label} (${p.quadrant ? `${p.quadrant}: ` : ""}effort ${p.x <= 0.35 ? "small" : p.x <= 0.7 ? "medium" : "large"}, ${pctLabel})`;
     }).join("; ")}.`, "");
@@ -244,13 +266,58 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     out.push(`| \`${c.id}\`${c.active ? "" : " (under 10%)"} | \`${c.path}\` | ${c.toolchain} | ${file(c.manifest)} | ${file(c.lockfile)} | ${Math.round(c.changeShare * 100)}% | ${levelCell(c.level, c.couldBe, c.unproven, c.status)} |`);
     for (const s of c.scenarios) out.push(`| \`${c.id}\` › ${s.label} | | | | | | ${levelCell(s.level, s.couldBe, s.unproven)} |`);
   }
-  for (const c of comps.excluded) out.push(`| \`${c.id}\` | \`${c.path}\` | ${c.toolchain} | ${file(c.manifest)} | ${file(c.lockfile)} | ${c.reason.startsWith("not a component") ? "n/a" : `${Math.round(c.changeShare * 100)}%`} | not assessed: ${c.reason} |`);
+  const nonSatExcluded = comps.excluded.filter((c) => !c.reason.startsWith("not a component"));
+  const satExcluded = comps.excluded.filter((c) => c.reason.startsWith("not a component"));
+  if (nonSatExcluded.length <= 20) {
+    for (const c of nonSatExcluded) out.push(`| \`${c.id}\` | \`${c.path}\` | ${c.toolchain} | ${file(c.manifest)} | ${file(c.lockfile)} | ${Math.round(c.changeShare * 100)}% | not assessed: ${c.reason} |`);
+  } else {
+    const sortedNonSat = [...nonSatExcluded].sort((a, b) => b.changeShare - a.changeShare);
+    for (const c of sortedNonSat.slice(0, 10)) out.push(`| \`${c.id}\` | \`${c.path}\` | ${c.toolchain} | ${file(c.manifest)} | ${file(c.lockfile)} | ${Math.round(c.changeShare * 100)}% | not assessed: ${c.reason} |`);
+    const rest = sortedNonSat.slice(10);
+    const groups = new Map<string, typeof rest>();
+    for (const c of rest) {
+      const top = c.path.includes("/") ? `${c.path.split("/")[0]}/*` : c.path;
+      groups.set(top, [...(groups.get(top) ?? []), c]);
+    }
+    for (const [prefix, items] of [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
+      const toolchains = [...new Set(items.map((x) => x.toolchain))].join(", ");
+      const share = Math.round(items.reduce((s, x) => s + x.changeShare, 0) * 100);
+      const sample = items.slice(0, 3).map((x) => `\`${x.id}\``).join(", ");
+      const suffix = items.length > 3 ? ` and ${items.length - 3} more` : "";
+      out.push(`| ${prefix} (${items.length} excluded) | \`${prefix}\` | ${toolchains} | various | various | ${share}% | not assessed: ${items[0].reason} (${sample}${suffix}) |`);
+    }
+  }
+  if (satExcluded.length <= 10) {
+    for (const c of satExcluded) out.push(`| \`${c.id}\` | \`${c.path}\` | ${c.toolchain} | ${file(c.manifest)} | ${file(c.lockfile)} | n/a | not assessed: ${c.reason} |`);
+  } else {
+    // Group large satellite lists by parent directory to keep report.md concise.
+    const groups = new Map<string, typeof satExcluded>();
+    for (const c of satExcluded) {
+      const top = c.path.includes("/") ? `${c.path.split("/")[0]}/*` : c.path;
+      groups.set(top, [...(groups.get(top) ?? []), c]);
+    }
+    for (const [prefix, items] of [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
+      const toolchains = [...new Set(items.map((x) => x.toolchain))].join(", ");
+      const sample = items.slice(0, 3).map((x) => `\`${x.id}\``).join(", ");
+      const suffix = items.length > 3 ? ` and ${items.length - 3} more` : "";
+      out.push(`| ${prefix} (${items.length} satellites) | \`${prefix}\` | ${toolchains} | various | none | n/a | not assessed: satellites (${sample}${suffix}) |`);
+    }
+  }
   out.push("", `Repo level: ${levelResult({ level: noResults ? null : r.maturity.level, couldBe: null, unproven: r.maturity.unproven, status: r.maturity.status }, (l) => levelWord(rubric, l))}. ${r.maturity.rule}`, "");
   if (unowned) out.push(`Unowned code share: ${unowned}.`, "");
+  const kinds = archetypeLine(r);
+  if (kinds) out.push(kinds, "");
   const reach = faultReachLine(r);
   if (reach) out.push(reach, "");
   if (r.maturity.capReasons.length) {
-    out.push(r.maturity.unproven ? "What keeps Level 1 unproven on this machine:" : `What holds the repo at Level ${r.maturity.level ?? 0}:`, "");
+    out.push(
+      r.maturity.status === "undetermined"
+        ? "What keeps Level 1 undetermined:"
+        : r.maturity.unproven
+          ? "What keeps Level 1 unproven on this machine:"
+          : `What holds the repo at Level ${r.maturity.level ?? 0}:`,
+      "",
+    );
     for (const c of r.maturity.capReasons) out.push(`- ${c.component === "*" ? "Repo" : `\`${c.component}\``}: ${c.label}, ${stateWord(c.state)} (${c.reason}).`);
     out.push("");
   }

@@ -12,16 +12,32 @@ export interface Filter {
 }
 
 export interface ExtendedPrRecord extends PrRecord {
+  authorKind?: "user" | "service_account" | "app" | string;
   isDraft?: boolean;
   additions?: number;
   deletions?: number;
+  changedFiles?: number;
   closedAt?: string | null;
+}
+
+function authorMatchesFilter(prAuthor: string, filterAuthor: string, caseInsensitive = false): boolean {
+  const rawPr = prAuthor.trim();
+  const rawFilter = filterAuthor.trim();
+  if (!rawPr || !rawFilter) return false;
+  const a = caseInsensitive ? rawPr.toLowerCase() : rawPr;
+  const f = caseInsensitive ? rawFilter.toLowerCase() : rawFilter;
+  if (a === f) return true;
+  // App and service accounts may be formatted as `app/<name>`; allow matching by raw `<name>` or `app/<name>`.
+  const stripApp = (s: string) => (s.toLowerCase().startsWith("app/") ? s.slice(4) : s);
+  const aStripped = stripApp(a);
+  const fStripped = stripApp(f);
+  return aStripped === fStripped || aStripped === f || a === fStripped;
 }
 
 export function isAgentPr(pr: PrRecord, f: Filter): boolean {
   if (f.branchPrefixes.some((p) => pr.headRefName.startsWith(p))) return true;
   if (f.labels.some((l) => pr.labels.includes(l))) return true;
-  if (f.authors.some((a) => pr.author === a)) return true;
+  if (f.authors.some((a) => authorMatchesFilter(pr.author, a))) return true;
   if (f.coAuthorTrailers.some((t) => (pr.coAuthors ?? []).some((c) => coAuthorMatches(c, t)))) return true;
   return false;
 }
@@ -90,7 +106,7 @@ export function componentsTouched(pr: PrRecord, comps: Component[]): string[] {
 
 // Reverts are reported, never scored under 2026-12-beta. Without a revert field on any PR record
 // nothing was looked for, so the rates are left out rather than shown as zero.
-function revertsOf(rubric: Rubric, inWindow: PrRecord[], agent: PrRecord[], to: string, source: "gh" | "file", unavailable?: string, limited?: string): RevertsSnapshot | undefined {
+function revertsOf(rubric: Rubric, inWindow: PrRecord[], agent: PrRecord[], to: string, source: "gh" | "origin" | "file", unavailable?: string, limited?: string): RevertsSnapshot | undefined {
   const days = rubric.outcomes.revertDays;
   if (days === undefined) return undefined;
   const looked = inWindow.some((p) => p.revertedAt !== undefined);
@@ -112,7 +128,7 @@ function withoutReverts(s: OutcomeStats): OutcomeStats {
   return rest;
 }
 
-export function computeOutcomes(prs: PrRecord[], comps: Component[], rubric: Rubric, filter: Filter, windowDays: number, source: "gh" | "file", pathPatterns: string[] = [], truncated = false, revertNotes: { unavailable?: string; limited?: string } = {}): OutcomesSnapshot {
+export function computeOutcomes(prs: PrRecord[], comps: Component[], rubric: Rubric, filter: Filter, windowDays: number, source: "gh" | "origin" | "file", pathPatterns: string[] = [], truncated = false, revertNotes: { unavailable?: string; limited?: string } = {}): OutcomesSnapshot {
   const to = today();
   const from = addDays(to, -windowDays);
   const inWindow = prs.filter((p) => p.createdAt.slice(0, 10) >= from && p.createdAt.slice(0, 10) <= to);
@@ -123,8 +139,13 @@ export function computeOutcomes(prs: PrRecord[], comps: Component[], rubric: Rub
   let incomplete = 0;
   for (const c of comps) byComponent[c.id] = emptyStats();
   const grouped = new Map<string, PrRecord[]>();
+  const singleRootComponent = comps.length === 1 && comps[0].path === "." ? comps[0] : null;
   for (const pr of agent) {
     if (pr.filesIncomplete) {
+      if (singleRootComponent) {
+        grouped.set(singleRootComponent.id, [...(grouped.get(singleRootComponent.id) ?? []), pr]);
+        continue;
+      }
       incomplete++;
       continue;
     }
@@ -163,7 +184,7 @@ export function describeRate(r: RateValue): string {
   return `${Math.round(r.rate * 100)}% (${r.count} of ${r.n})`;
 }
 
-// --- Level 4 statistical PR cohort comparison (Wave 3A) ---
+// --- Level 4 statistical PR cohort comparison ---
 
 export const ADAPTIVE_LOOKBACK = {
   primaryDays: 90,
@@ -398,16 +419,17 @@ export function isDraftPr(pr: Pick<ExtendedPrRecord, "isDraft" | "state">): bool
 }
 
 export function isBotPr(
-  pr: Pick<ExtendedPrRecord, "author">,
+  pr: Pick<ExtendedPrRecord, "author" | "authorKind">,
   filter: Filter,
   botAuthorPatterns: readonly string[] = DEFAULT_BOT_PATTERNS,
 ): boolean {
   const author = (pr.author ?? "").trim();
-  if (!author) return false;
   const lower = author.toLowerCase();
-  if (AUTOMATION_BOT_PATTERNS.some((p) => lower.includes(p))) return true;
+  if (lower && AUTOMATION_BOT_PATTERNS.some((p) => lower.includes(p))) return true;
   // If the team explicitly tracks an agent bot identity in filter.authors, keep it as an agent PR.
-  if (filter.authors.some((a) => a.toLowerCase() === lower)) return false;
+  if (lower && filter.authors.some((a) => authorMatchesFilter(author, a, true))) return false;
+  if (pr.authorKind === "service_account" || pr.authorKind === "app") return true;
+  if (!author) return false;
   if (/\[bot\]$|^app\//i.test(author)) return true;
   return botAuthorPatterns.some((p) => lower.includes(p.toLowerCase()));
 }
@@ -568,7 +590,9 @@ export function summarizeCohort(
     if (typeof pr.additions === "number" || typeof pr.deletions === "number") {
       diffSizes.push((pr.additions ?? 0) + (pr.deletions ?? 0));
     }
-    if (!pr.filesIncomplete && pr.files.length > 0) {
+    if (typeof pr.changedFiles === "number" && pr.changedFiles > 0) {
+      fileCounts.push(pr.changedFiles);
+    } else if (!pr.filesIncomplete && pr.files.length > 0) {
       fileCounts.push(pr.files.length);
     }
   }

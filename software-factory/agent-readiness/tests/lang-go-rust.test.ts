@@ -62,7 +62,7 @@ describe("Go", () => {
     assert.deepEqual(imagePlan(profile, dir).map((g) => g.image), ["node:22-bookworm", "golang:1.24-bookworm"]);
     const cmds = discoverContract(profile, dir, rubric, []).filter((c) => c.component === api.id).map((c) => [c.kind, c.command, c.cwd]);
     assert.deepEqual(cmds, [
-      ["doctor", "go version", "."],
+      ["doctor", "go version", "api"],
       ["install", "GOFLAGS=-mod=readonly go mod download", "api"],
       ["build", "go build ./...", "api"],
       ["lint", "go vet ./...", "api"],
@@ -154,7 +154,7 @@ describe("Rust", () => {
     assert.equal(discoverContract(buildProfile(lone, lone, rubric), lone, rubric, []).find((c) => c.kind === "test")!.command, "cargo test --locked --offline -q");
   });
 
-  test("faults go only in member source files that hold their own tests, never in their test modules", () => {
+  test("faults cover member sources when integration tests exist, never test modules, build.rs, or excluded crates", () => {
     const withTests = "pub fn f(n: u8) -> bool {\n    if n > 3 {\n        return true;\n    }\n    false\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert!(super::f(4) == true); }\n}\n";
     const dir = repo({
       "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/legacy"]\n',
@@ -170,7 +170,7 @@ describe("Rust", () => {
       "fuzz/src/lib.rs": withTests,
     });
     const comp = buildProfile(dir, dir, rubric).components.find((c) => c.assessed)!;
-    assert.deepEqual(targetFiles(dir, comp), ["crates/a/src/lib.rs"]);
+    assert.deepEqual(targetFiles(dir, comp), ["crates/a/src/lib.rs", "crates/a/src/plain.rs"]);
     assert.deepEqual(allSites(dir, ["crates/a/src/lib.rs"], "rust").map((s) => s.line), [2, 2, 2, 3], "no site in the #[cfg(test)] module");
   });
 
@@ -228,7 +228,7 @@ describe("fault targets for tests that don't sit in or name their source (final 
     assert.deepEqual(rustCovered(featured, ".", ["tests/t.rs"], ["src/lib.rs", "src/serde.rs", "src/plain.rs"]), ["src/lib.rs", "src/plain.rs", "src/serde.rs"], "default features turn serde on and leave eval off");
   });
 
-  test("a crate with inline tests keeps them as its targets, and a tests.rs module is test code", () => {
+  test("a crate with inline tests keeps them as its targets unless tests/*.rs integration tests exist, and a tests.rs module is test code", () => {
     const dir = repo({
       "Cargo.toml": crate("x"),
       "src/lib.rs": "pub fn f() -> u8 { 1 }\n#[cfg(test)]\nmod tests;\n",
@@ -238,7 +238,8 @@ describe("fault targets for tests that don't sit in or name their source (final 
       "tests/it.rs": "",
     });
     assert.equal(rust.mutation!.isTest("src/tests.rs"), true);
-    assert.deepEqual(rustCovered(dir, ".", ["src/tests.rs", "tests/it.rs"], ["src/lib.rs", "src/tests.rs", "src/inline.rs", "src/other.rs"]), ["src/inline.rs", "src/lib.rs"]);
+    assert.deepEqual(rustCovered(dir, ".", ["src/tests.rs"], ["src/lib.rs", "src/tests.rs", "src/inline.rs", "src/other.rs"]), ["src/inline.rs", "src/lib.rs"]);
+    assert.deepEqual(rustCovered(dir, ".", ["src/tests.rs", "tests/it.rs"], ["src/lib.rs", "src/tests.rs", "src/inline.rs", "src/other.rs"]), ["src/inline.rs", "src/lib.rs", "src/other.rs"]);
   });
 
   test("an item under a cfg that isn't on everywhere gets no fault: features, other platforms, architectures", () => {

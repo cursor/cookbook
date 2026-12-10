@@ -52,7 +52,7 @@
       "why": "pinned trial: audited by npm run trials in CI, and in the Nov 14 reviews"
     },
     {
-      "repo": "neverfield/cookbook",
+      "repo": "cursor/cookbook",
       "commit": "0695c7896dca31d95adfca8aeecaebcf98b59265",
       "date": "2026-11-14",
       "by": "ci:trials",
@@ -111,22 +111,22 @@
       "repo": "umami-software/umami",
       "commit": "dbb8d606fbd4e99220fb83bcb4abad3e0f97f42a",
       "date": "2026-11-24",
-      "by": "bc-ea29f187-3967-5a13-bc80-7e7fc913c148",
-      "why": "pinned trial: audited by npm run trials in CI; recorded on the PR A worker's VM, and audited in the Nov 24 first-run sims"
+      "by": "ci:trials",
+      "why": "pinned trial: audited by npm run trials in CI; recorded on a disposable Linux VM"
     },
     {
       "repo": "uber-go/zap",
       "commit": "4892335e05f14bce8a98a69a577fcf3844a42623",
       "date": "2026-11-24",
-      "by": "bc-ea29f187-3967-5a13-bc80-7e7fc913c148",
-      "why": "pinned trial: audited by npm run trials in CI; recorded on the PR A worker's VM, and audited in the Nov 24 first-run sims"
+      "by": "ci:trials",
+      "why": "pinned trial: audited by npm run trials in CI; recorded on a disposable Linux VM and re-audited in field:batch-4 (2026-12-09)"
     },
     {
       "repo": "Flexget/Flexget",
       "commit": "881fc079ba0f47eaa67ab7a34ec44477278c9bb9",
       "date": "2026-11-24",
-      "by": "bc-ea29f187-3967-5a13-bc80-7e7fc913c148",
-      "why": "pinned trial: audited by npm run trials in CI; recorded on the PR A worker's VM, and audited in the Nov 24 first-run sims"
+      "by": "ci:trials",
+      "why": "pinned trial: audited by npm run trials in CI; recorded on a disposable Linux VM"
     },
     {
       "repo": "sindresorhus/slugify",
@@ -372,6 +372,244 @@
       "date": "2026-11-27",
       "by": "ci:trials",
       "why": "pinned trial added by Plan A of the trial representativeness review: scanned read-only by npm run trials"
+    },
+    {
+      "repo": "serde-rs/serde",
+      "commit": "5be4690236e16d8a16d80f76703e59091ac3be2e",
+      "date": "2026-12-08",
+      "by": "field:batch-1",
+      "why": "blinded end-user audit of 0.3.0 on a disposable VM; its failures are reproduced by shape in tests/field-batch-1.test.ts"
+    },
+    {
+      "repo": "fastapi/fastapi",
+      "commit": "0124309edd2a59c8413716739e267c4f4e6e2d14",
+      "date": "2026-12-08",
+      "by": "field:batch-1",
+      "why": "blinded end-user audit of 0.3.0 on a disposable VM; its failures are reproduced by shape in tests/field-batch-1.test.ts"
+    },
+    {
+      "repo": "goreleaser/goreleaser",
+      "commit": "b633a143db7f2c211227d858fb3ca669c2d8d72a",
+      "date": "2026-12-08",
+      "by": "field:batch-1",
+      "why": "blinded end-user audit of 0.3.0 on a disposable VM; its failures are reproduced by shape in tests/field-batch-1.test.ts"
+    },
+    {
+      "repo": "temporalio/temporal",
+      "commit": "417387c06ee48153cf9e6f1855e4b0c0e11130a1",
+      "date": "2026-12-08",
+      "by": "field:batch-1",
+      "why": "blinded end-user audit of 0.3.0 on a disposable VM; its failures are reproduced by shape in tests/field-batch-1.test.ts"
+    },
+    {
+      "repo": "pallets/flask",
+      "commit": "49943b5a94413a530761350f04e896f76e8d620e",
+      "date": "2026-12-08",
+      "by": "field:batch-2",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-2.test.ts"
+    },
+    {
+      "repo": "sinelaw/fresh",
+      "commit": "9a645b70b6811104968fc00769ce77a7bef82f1f",
+      "date": "2026-12-08",
+      "by": "field:batch-2",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-2.test.ts"
+    },
+    {
+      "repo": "gin-gonic/gin",
+      "commit": "eb4d4b52e5a0cf794e915ac2a62f0b0e3c631fa8",
+      "date": "2026-12-08",
+      "by": "field:batch-2",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-2.test.ts"
+    },
+    {
+      "repo": "GoogleContainerTools/skaffold",
+      "commit": "0933f992f23b4dfb155ba4458303a934ea054cb5",
+      "date": "2026-12-08",
+      "by": "field:batch-2",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-2.test.ts"
+    },
+    {
+      "repo": "colinhacks/zod",
+      "commit": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+      "date": "2026-12-08",
+      "by": "field:batch-2",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-2.test.ts"
+    },
+    {
+      "repo": "go-chi/chi",
+      "commit": "7a71d40988a63728d8a700c0667325ed29fd3933",
+      "date": "2026-12-09",
+      "by": "field:batch-3",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-3.test.ts"
+    },
+    {
+      "repo": "encode/httpx",
+      "commit": "e347fb5e93b91f7cf63a575f595f33db8d90fe20",
+      "date": "2026-12-09",
+      "by": "field:batch-3",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-3.test.ts"
+    },
+    {
+      "repo": "cli/cli",
+      "commit": "2006248664a76fafebb5a2914f81fcd4013b0200",
+      "date": "2026-12-09",
+      "by": "field:batch-3",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-3.test.ts"
+    },
+    {
+      "repo": "keystonejs/keystone",
+      "commit": "286ddd812e7868091c1b7b2de57e4d1b1e846fcc",
+      "date": "2026-12-09",
+      "by": "field:batch-3",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-3.test.ts"
+    },
+    {
+      "repo": "containerd/containerd",
+      "commit": "d0b3e1ff7acbe01a8205ff486abb02fadb536f31",
+      "date": "2026-12-09",
+      "by": "field:batch-3",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-3.test.ts"
+    },
+    {
+      "repo": "kcosr/assistant",
+      "commit": "a34199311e5c9b1b6a2c0c33ae3b73bdb974dfc3",
+      "date": "2026-12-09",
+      "by": "field:batch-4",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-4.test.ts"
+    },
+    {
+      "repo": "fastapi/typer",
+      "commit": "ffcf321fe35a9bd9ecf73439bbda607718cd945c",
+      "date": "2026-12-09",
+      "by": "field:batch-4",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-4.test.ts"
+    },
+    {
+      "repo": "aio-libs/aiohttp",
+      "commit": "719cbefb370bcee89449d55680969edf23a10931",
+      "date": "2026-12-09",
+      "by": "field:batch-4",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-4.test.ts"
+    },
+    {
+      "repo": "apache/superset",
+      "commit": "402b929ba4b6d6cb07cbc1f8e640f14d4fd446e9",
+      "date": "2026-12-09",
+      "by": "field:batch-4",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-4.test.ts"
+    },
+    {
+      "repo": "go-kit/kit",
+      "commit": "78fbbceece7bbcf073bee814a7772f4397ea756c",
+      "date": "2026-12-09",
+      "by": "field:batch-5",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-5.test.ts"
+    },
+    {
+      "repo": "arindam200/awesome-ai-apps",
+      "commit": "a171478e316ed52e00edf316fdf856cefb40c231",
+      "date": "2026-12-09",
+      "by": "field:batch-5",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-5.test.ts"
+    },
+    {
+      "repo": "nektos/act",
+      "commit": "9ae6f10002ba61c3af7112d2a2df1458e22d872a",
+      "date": "2026-12-09",
+      "by": "field:batch-5",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-5.test.ts"
+    },
+    {
+      "repo": "pytest-dev/pytest",
+      "commit": "26a3e489cd504a7302540d0fd929fa91c54b0b20",
+      "date": "2026-12-09",
+      "by": "field:batch-5",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-5.test.ts"
+    },
+    {
+      "repo": "streamlit/streamlit",
+      "commit": "058474264eb947776ba01eb3c195f372fe56e09e",
+      "date": "2026-12-09",
+      "by": "field:batch-5",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-5.test.ts"
+    },
+    {
+      "repo": "realzachi/whisperswift",
+      "commit": "5113246a99a2848bba25a4b00069cd073c5ce932",
+      "date": "2026-12-09",
+      "by": "field:batch-6",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-6.test.ts"
+    },
+    {
+      "repo": "kcosr/build-service",
+      "commit": "25c47b39f97044fc170439769a5ad71f60a59c70",
+      "date": "2026-12-09",
+      "by": "field:batch-6",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-6.test.ts"
+    },
+    {
+      "repo": "mellow-artificial-intelligence/open-xtract",
+      "commit": "f66e61e1eef5b8f9edd66f6791379df2da7ecd35",
+      "date": "2026-12-09",
+      "by": "field:batch-6",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-6.test.ts"
+    },
+    {
+      "repo": "sudz/sam-lms",
+      "commit": "8312a1453236077cdd212242e3b891a01e098c1d",
+      "date": "2026-12-09",
+      "by": "field:batch-6",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-6.test.ts"
+    },
+    {
+      "repo": "montrellcruse/quorum-sql",
+      "commit": "71a2b2c0efe59e246849f295d7743a705de63df0",
+      "date": "2026-12-09",
+      "by": "field:batch-6",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-6.test.ts"
+    },
+    {
+      "repo": "microsoft/terminal",
+      "commit": "44c28f8a0315dbb53ebd0ff4358ba1f59ab1b11f",
+      "date": "2026-12-09",
+      "by": "field:batch-7",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-7.test.ts"
+    },
+    {
+      "repo": "cockroachdb/cockroach",
+      "commit": "11147ab57483aac4cbd8bf18193ff0492f409db6",
+      "date": "2026-12-09",
+      "by": "field:batch-7",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-7.test.ts"
+    },
+    {
+      "repo": "openai/codex",
+      "commit": "b6ca75f2c9286c7224df85531d6421294d586047",
+      "date": "2026-12-09",
+      "by": "field:batch-7",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-7.test.ts"
+    },
+    {
+      "repo": "badlogic/pi-mono",
+      "commit": "a980bd961bda36f9af9306a8bd8a9524fbf043ab",
+      "date": "2026-12-09",
+      "by": "field:batch-7",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-7.test.ts"
+    },
+    {
+      "repo": "zed-industries/zed",
+      "commit": "d68056de83980c92283bc9db0479ab0576e06b15",
+      "date": "2026-12-09",
+      "by": "field:batch-7",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-7.test.ts"
+    },
+    {
+      "repo": "pingcap/tidb",
+      "commit": "0c55bd87c60350dcbc1e5dba3d8227c5199c73d3",
+      "date": "2026-12-09",
+      "by": "field:batch-7",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-7.test.ts"
     }
   ]
 }

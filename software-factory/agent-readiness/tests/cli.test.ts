@@ -160,7 +160,7 @@ describe("CLI", { concurrency: 4 }, () => {
       assert.ok(ev(app, "planted faults").length > 0, `${app} got planted faults`);
       assert.ok(ev(app, "test passed (").some((e: { summary: string }) => /^test passed \(\d+ of \d+ tests\)$/.test(e.summary)), `${app}'s test count is in the report`);
     }
-    assert.ok(report.details.evidence.some((e: { summary: string }) => /^caught 0 of \d+ planted faults(, below the \d+% the rubric requires| \(0%\): weak, at most \d+% with (?:95|97\.5)% confidence)?(; a comment added to \S+ left the tests passing)?; missed: \w+ at apps\/admin-web\/src\/roles\.js:\d+/.test(e.summary)), "the missed faults are named by operator and line");
+    assert.ok(report.details.evidence.some((e: { summary: string }) => /^caught 0 of \d+ planted faults(, below the \d+% the rubric requires| \(0%\): weak, at most \d+% with (?:95|97\.5)% confidence)?(; each ran only the tests that import its file)?(; a comment added to \S+ left the tests passing)?; missed: \w+ at apps\/admin-web\/src\/roles\.js:\d+/.test(e.summary)), "the missed faults are named by operator and line");
     const faultsItem = report.roadmap.items.find((i: { id: string; status: string }) => i.id === "faults:admin-web");
     assert.ok(faultsItem, "the test gap is planned in the roadmap");
     assert.equal(report.actions[0].startNow, true, "top Level 2 gap can start now, without the clean container");

@@ -173,12 +173,12 @@ describe("a release is bound to the code it measured", () => {
 
 describe("the judge panel", () => {
   test("two judges of other families than the driver and each other", () => {
-    const picked = chooseJudges("claude-opus-5-5", ["claude-opus-5-5", "gpt-5.6-sol", "gpt-5.6-sol-high", "gemini-4-argon", "grok-4.7"]);
-    assert.deepEqual(picked.map((p) => p.model), ["gpt-5.6-sol", "gemini-4-argon"]);
+    const picked = chooseJudges("claude-opus-4-6", ["claude-opus-4-6", "gpt-5", "gpt-5-high", "gemini-2.5-pro", "grok-4"]);
+    assert.deepEqual(picked.map((p) => p.model), ["gpt-5", "gemini-2.5-pro"]);
     assert.equal(new Set(picked.map((p) => family(p.model))).size, PANEL_SIZE);
-    assert.deepEqual(chooseJudges("gpt-5.6-sol", ["gpt-5.6-sol", "claude-opus-5-5", "grok-4.7-high"]).map((p) => p.model), ["claude-opus-5-5", "grok-4.7"]);
-    assert.equal(chooseJudges("claude-opus-5-5", ["claude-opus-5-5", "gpt-5.6-sol"]).length, 1, "only one other family available");
-    assert.deepEqual(chooseJudges("claude-opus-5-5", null).map((p) => p.model), ["gpt-5.6-sol", "gemini-4-argon"]);
+    assert.deepEqual(chooseJudges("gpt-5", ["gpt-5", "claude-opus-4-6", "grok-4-high"]).map((p) => p.model), ["claude-opus-4-6", "grok-4"]);
+    assert.equal(chooseJudges("claude-opus-4-6", ["claude-opus-4-6", "gpt-5"]).length, 1, "only one other family available");
+    assert.deepEqual(chooseJudges("claude-opus-4-6", null).map((p) => p.model), ["gpt-5", "gemini-2.5-pro"]);
     assert.deepEqual(chooseJudges("x", [], ["a", "b"]).map((p) => p.model), ["a", "b"]);
   });
 
@@ -211,8 +211,8 @@ describe("the judge panel", () => {
 
   test("a calibration from before the panel reads as one judge with one call per label", () => {
     const dir = mkdtempSync(join(tmpdir(), "cal-"));
-    writeFileSync(join(dir, "c.json"), JSON.stringify({ ranAt: "2026-11-03", judgeModel: "gpt-5.6-sol", judgePrompt: "aea851576ede", agree: 13, total: 15, auc: 1 }));
-    assert.deepEqual(loadCalibration(join(dir, "c.json")), { ranAt: "2026-11-03", judgePrompt: "aea851576ede", models: ["gpt-5.6-sol"], samples: 1, agree: 13, total: 15, auc: 1 });
+    writeFileSync(join(dir, "c.json"), JSON.stringify({ ranAt: "2026-11-03", judgeModel: "gpt-5", judgePrompt: "aea851576ede", agree: 13, total: 15, auc: 1 }));
+    assert.deepEqual(loadCalibration(join(dir, "c.json")), { ranAt: "2026-11-03", judgePrompt: "aea851576ede", models: ["gpt-5"], samples: 1, agree: 13, total: 15, auc: 1 });
     assert.equal(loadCalibration(join(dir, "missing.json")), null);
   });
 });

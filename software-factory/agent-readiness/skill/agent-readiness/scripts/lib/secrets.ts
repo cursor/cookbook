@@ -1,6 +1,6 @@
 import type { SecretClass } from "./types.ts";
 import { rustTestLines } from "./languages/rust.ts";
-import { ASSIGNMENT, ENV_ASSIGNMENT, ENV_PLACEHOLDER, EXAMPLE_KEYS, LOCAL_HOST, PATTERNS, PLACEHOLDER, TOKEN_PLACEHOLDER, URL_CREDENTIAL, URL_PLACEHOLDER, describesItself, envSecret, isSecretEnvAssignmentName, placeholderValue, shannonEntropy } from "./redact.ts";
+import { ASSIGNMENT, ENV_ASSIGNMENT, ENV_PLACEHOLDER, EXAMPLE_KEYS, LOCAL_HOST, PATTERNS, PLACEHOLDER, TOKEN_PLACEHOLDER, URL_CREDENTIAL, URL_PLACEHOLDER, assignmentMatch, describesItself, envSecret, isSecretEnvAssignmentName, placeholderValue, shannonEntropy } from "./redact.ts";
 import { sha256 } from "./util.ts";
 
 // Findings become advice, so they are precision-biased: redact.ts hides anything that might be a
@@ -178,8 +178,10 @@ export function scanText(text: string): SecretHit[] {
     ASSIGNMENT.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = ASSIGNMENT.exec(line))) {
-      if (EXAMPLE_KEYS.has(m[2])) generic(m[1], m[2], true);
-      else if (!placeholderValue(m[1], m[2])) generic(m[1], m[2], isExampleGenericValue(m[2]));
+      const hit = assignmentMatch(m);
+      if (!hit) continue;
+      if (EXAMPLE_KEYS.has(hit.value)) generic(hit.key, hit.value, true);
+      else if (!placeholderValue(hit.key, hit.value)) generic(hit.key, hit.value, isExampleGenericValue(hit.value));
     }
     if (hits.some((h) => h.line === i + 1)) return;
     ENV_ASSIGNMENT.lastIndex = 0;
@@ -236,7 +238,8 @@ export function secretValuesAt(text: string, line: number, name?: string): strin
   ASSIGNMENT.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = ASSIGNMENT.exec(raw))) {
-    if (!name || m[1] === name) values.push(m[2]);
+    const hit = assignmentMatch(m);
+    if (hit && (!name || hit.key === name)) values.push(hit.value);
   }
   ENV_ASSIGNMENT.lastIndex = 0;
   const env = ENV_ASSIGNMENT.exec(raw);
@@ -352,7 +355,9 @@ export interface SecretFinding {
 // The review hold is for the app's own code. CI workflows and scripts, a docs site's config, seed
 // data and generated files ship with the repo but not with the app, so a generic value there is
 // listed only. A provider-shaped token in them still blocks: this narrows the hold, not notShipped.
-const NOT_APP_CODE = /(^|\/)(\.github|\.gitlab|\.circleci|\.buildkite|ci)\/|(^|\/)(seeds?|seeders?)\/|(^|\/)mkdocs\.ya?ml$|[._-]generated\.[a-z]+$|(^|\/)(__)?generated(__)?\//i;
+const NOT_APP_CODE = /(^|\/)(\.github|\.gitlab|\.circleci|\.buildkite|ci)\/|(^|\/)(seeds?|seeders?)\/|(^|\/)(docs?(?:[-._]v?\d+)?|codelabs?|examples?|vendor|locales?|i18n|l10n|messages|lang|translations?(?:-[a-z]{2,5})?)\/|(^|\/)mkdocs\.ya?ml$|[._-]generated\.[a-z]+$|(^|\/)(__)?generated(__)?\/|(^|\/)[^/]*schema[^/]*\.json$/i;
+
+const LOCALE_CATALOG_FILE = /(^|\/)(?:messages|locales?|i18n|l10n|lang|translations?(?:-[a-z]{2,5})?)\/[^/]+\.(?:json|ya?ml|po|pot|arb|xlf|xliff|ftl|properties)$/i;
 
 export function appCode(file: string): boolean {
   return !NOT_APP_CODE.test(file) && !/(^|\/)\.gitlab-ci\.ya?ml$/i.test(file);
@@ -411,17 +416,36 @@ function inlineDocExampleLines(file: string, lines: string[]): Set<number> | nul
 // `blockingClasses`: the classes that block when found in shipped code. Rubrics before 2026-12-beta
 // name none, and every class blocks. `reviewClasses`: of the rest, the classes held for review in
 // the app's shipped code; test, example, documentation, no-key and non-app findings stay listed only.
+// A synthetic GCP service-account JSON test fixture whose `client_email` is obviously fake or whose
+// `token_uri` points to a local mock OAuth endpoint (never a real Google credential).
+function isSyntheticServiceAccountJson(file: string, text: string): boolean {
+  if (!/\.json$/i.test(file) || !/"type"\s*:\s*"service_account"/i.test(text)) return false;
+  const email = text.match(/"client_email"\s*:\s*"([^"]+)"/i)?.[1] ?? "";
+  const tokenUri = text.match(/"token_uri"\s*:\s*"([^"]+)"/i)?.[1] ?? "";
+  const fakeEmail = /^(?:test|example|dummy|fake|sample|mock)@/i.test(email) || /@(?:email\.com|example\.(?:com|org|net)|test\.\w+|localhost)$/i.test(email);
+  const localTokenUri = /^http:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|oauth|mock-?oauth|fake-?oauth)(?::\d+)?(?:\/|$)/i.test(tokenUri);
+  return fakeEmail || localTokenUri;
+}
+
 export function secretFindings(file: string, text: string, notShipped: string | null, blockingClasses?: readonly SecretClass[], reviewClasses?: readonly SecretClass[]): SecretFinding[] {
+  const isLocaleCatalog = !notShipped && LOCALE_CATALOG_FILE.test(file);
   const lines = text.split("\n");
   const inlineTests = !notShipped && file.endsWith(".rs") ? rustTestLines(text) : null;
   const inlineDocExamples = !notShipped ? inlineDocExampleLines(file, lines) : null;
   const isConfigFile = CONFIG_FILE_EXT.test(file);
+  const syntheticSaJson = !notShipped && isSyntheticServiceAccountJson(file, text);
   return scanText(text).map((hit) => {
     const line = lines[hit.line - 1] ?? "";
-    const where = notShipped ?? (inlineTests?.has(hit.line - 1) ? "test" : inlineDocExamples?.has(hit.line - 1) ? "docs or example" : null);
+    // Locale catalogs only suppress generic_assignment labels (e.g. "Password", pseudo-localized UI
+    // strings); provider-shaped tokens, private keys, and URL credentials still block.
+    const where =
+      notShipped ??
+      (inlineTests?.has(hit.line - 1) ? "test" : inlineDocExamples?.has(hit.line - 1) ? "docs or example" : null) ??
+      (isLocaleCatalog && hit.class === "generic_assignment" ? "locale catalog" : null);
     const masked = hit.name ? `${hit.name} = "…" (${hit.length} characters)` : "";
     const base = { class: hit.class, type: hit.type, file, line: hit.line, masked, tracked: true as const, notShipped: where, ...(hit.name ? { name: hit.name } : {}) };
     if (where) return { ...base, blocking: false, rule: "secret-not-shipped" as const, detail: `${hit.type} in a ${where} file, listed for review` };
+    if (syntheticSaJson) return { ...base, blocking: false, rule: "secret-example" as const, detail: `${hit.type}: a synthetic test-fixture service account, listed for review` };
     if (hit.example || DOCUMENTED_EXAMPLES.test(line) || (isConfigFile && (EXAMPLE_FIELD.test(line) || (hit.class !== "private_key" && REGEX_FIELD.test(line))))) return { ...base, blocking: false, rule: "secret-example" as const, detail: `${hit.type}: a documented example value, listed for review` };
     if (hit.privateHost) return { ...base, blocking: false, rule: "secret-private-host" as const, detail: `${hit.type} for a private address, listed for review` };
     if (hit.class === "private_key" && !pemHasKey(lines, hit.line - 1)) return { ...base, blocking: false, rule: "secret-no-key" as const, detail: "a private key header with no key after it, listed for review" };

@@ -50,7 +50,7 @@ function outcome(exitCode: number, output: string, timedOut = false): RunOutcome
 }
 
 describe("K2: failed or blocked clean installs never promote to Level >= 1", () => {
-  test("a passing fallback repo-wide install never masks a blocked declared primary install", async () => {
+  test("blocked declared primary install is emitted before its passing fallback and rescued, while a real primary fail still caps at Level 0", async () => {
     const audit = makeAudit({ components: [{ id: "app", share: 1 }] });
     audit.evidence = [];
     audit.contract = [
@@ -69,19 +69,30 @@ describe("K2: failed or blocked clean installs never promote to Level >= 1", () 
     const results = await runContract(ex, audit.contract, { components: new Set(["app"]), budget: newBudget(15, 60), registryValues: [], profile: audit.profile! });
     const ordered = orderPhaseResults(results);
     assert.ok(ordered.findIndex((r) => r.cmd.id === "cmd-repo-doctor") < ordered.findIndex((r) => r.cmd.id === "cmd-repo-install"), "doctor stays ahead of install so groundContext sees it");
-    assert.ok(ordered.findIndex((r) => r.cmd.id === "cmd-repo-frozen-install") < ordered.findIndex((r) => r.cmd.id === "cmd-repo-install"), "fallback install is emitted before the blocked primary install");
+    assert.ok(ordered.findIndex((r) => r.cmd.id === "cmd-repo-install") < ordered.findIndex((r) => r.cmd.id === "cmd-repo-frozen-install"), "blocked declared primary install is emitted before its fallback install");
 
     for (const r of ordered) evidenceFromPhase(audit, ex, r, []);
     const states = componentStates(audit, rubric, "app");
-    assert.equal(states["clean.install"].state, "blocked");
-    const lvl = levelOf(states);
-    assert.equal(lvl.level, 0);
-    assert.equal(lvl.unproven, true);
+    assert.equal(states["clean.install"].state, "met");
+    assert.equal(levelOf(states).level, 1);
 
-    const report = reportFor(audit);
-    const comp = report.components.included.find((c) => c.id === "app")!;
-    assert.equal(comp.unproven, true);
-    assert.equal(comp.level, 0);
+    // K2 negative control: a real (non-blocked) primary repo install failure is still emitted after
+    // fallback installs and caps the component at Level 0.
+    const failAudit = makeAudit({ components: [{ id: "app", share: 1 }] });
+    failAudit.evidence = [];
+    failAudit.contract = audit.contract;
+    const rawFail = [
+      { cmd: audit.contract[0], status: "pass" as const, outcome: outcome(0, "v22.14.0\n"), diagnosis: null, note: "" },
+      { cmd: audit.contract[1], status: "fail" as const, outcome: outcome(1, "npm error ERESOLVE unable to resolve dependency tree\n"), diagnosis: { cause: "unknown" as const, detail: "dependency resolution failed" }, note: "" },
+      { cmd: audit.contract[2], status: "pass" as const, outcome: outcome(0, "added 10 packages in 1s\n"), diagnosis: null, note: "" },
+      { cmd: audit.contract[3], status: "pass" as const, outcome: outcome(0, "      Tests  5 passed (5)\n"), diagnosis: null, note: "" },
+    ];
+    const orderedFail = orderPhaseResults(rawFail);
+    assert.ok(orderedFail.findIndex((r) => r.cmd.id === "cmd-repo-frozen-install") < orderedFail.findIndex((r) => r.cmd.id === "cmd-repo-install"), "real failing primary install stays after fallback install");
+    for (const r of orderedFail) evidenceFromPhase(failAudit, ex, r, []);
+    const failStates = componentStates(failAudit, rubric, "app");
+    assert.equal(failStates["clean.install"].state, "not_met");
+    assert.equal(levelOf(failStates).level, 0);
   });
 
   test("two primary installs where one passes and one fails never promote to Level >= 1", () => {

@@ -9,7 +9,7 @@ import type { AuditServiceCheckRecord, Evidence } from "./types.ts";
 // One verdict per result. Scoring, the model, the explanations, the roadmap, the recheck and the CLI
 // read a row's verdict from here, never its raw result, so a step that is blocked or undetermined
 // can't read as failed in one place and as blocked in another.
-export type Verdict = "pass" | "repo_fault" | "blocked" | "undetermined" | "not_run";
+export type Verdict = "pass" | "repo_fault" | "blocked" | "undetermined" | "not_run" | "inconclusive";
 
 export interface Judgement {
   verdict: Verdict;
@@ -51,6 +51,10 @@ function needsContainer(rubric: Rubric, check: string): boolean {
   return rubric.checks.find((x) => x.id === check)?.minStrengthForPass === "clean_replay";
 }
 
+function isLevel1Check(rubric: Rubric, check: string): boolean {
+  return rubric.level1.some((c) => rubric.conditions[c]?.check === check);
+}
+
 // Whether a pass of this row would fall short of what the check asks.
 export function belowProof(rubric: Rubric, ev: Evidence, check = ev.checkId): boolean {
   const min = rubric.checks.find((c) => c.id === check)?.minStrengthForPass ?? "executed";
@@ -68,8 +72,17 @@ function placeFailure(rubric: Rubric, ev: Evidence, check: string): Judgement {
 // check: the check the row is scored for, when that isn't the row's own.
 export function judge(ev: Evidence, rubric: Rubric, check = ev.checkId): Judgement {
   const blocked = blockedBy(ev);
-  if (blocked) return { verdict: "blocked", reason: ev.where === "container" ? `${blocked}, a limit of the audit's environment rather than a repo defect` : `${blocked}, an environment limit rather than a repo defect; Level 1 needs a clean container` };
+  if (blocked) {
+    if (ev.where === "container") return { verdict: "blocked", reason: `${blocked}, a limit of the audit's environment rather than a repo defect` };
+    // Where to go instead is worth saying only for a check Level 1 rests on, run somewhere that
+    // can't prove it: a disposable VM the rubric counts already is such a place, and a planted-fault
+    // or service check isn't settled by moving.
+    const proves = ev.where === "disposable_vm" && provingPlace(rubric).includes("disposable VM");
+    const move = needsContainer(rubric, check) && isLevel1Check(rubric, check) && !proves ? `; Level 1 needs ${provingPlace(rubric)}` : "";
+    return { verdict: "blocked", reason: `${blocked}, an environment limit rather than a repo defect${move}` };
+  }
   if (ev.result === "blocked") return { verdict: "blocked", reason: ev.summary };
+  if (ev.result === "inconclusive") return { verdict: "inconclusive", reason: ev.summary };
   if (ev.result === "not_run") {
     if (ev.exempt) return { verdict: "pass", reason: ev.summary };
     return { verdict: "not_run", reason: ev.summary };
@@ -113,7 +126,7 @@ export function judge(ev: Evidence, rubric: Rubric, check = ev.checkId): Judgeme
   const a = attributionOf(ev);
   if (a?.verdict === "environment") return { verdict: "blocked", reason: `${a.detail}, a limit of the audit's environment rather than a repo defect` };
   if (a?.verdict === "undetermined") return { verdict: "undetermined", reason: `${UNDETERMINED}${a.detail}` };
-  if (a?.basis !== "experiment" && belowProof(rubric, ev, check)) return placeFailure(rubric, ev, check);
+  if (a?.basis !== "experiment" && a?.basis !== "static" && belowProof(rubric, ev, check)) return placeFailure(rubric, ev, check);
   return { verdict: "repo_fault", reason: ev.summary };
 }
 
@@ -121,7 +134,7 @@ export function verdictOf(ev: Evidence, rubric: Rubric, check = ev.checkId): Ver
   return judge(ev, rubric, check).verdict;
 }
 
-// Single-owner verdict mapping for structured Wave 3B service & API checks (`service.*`, `api.*`).
+// Single-owner verdict mapping for structured service & API checks (`service.*`, `api.*`).
 export function judgeServiceCheck(report: Pick<AuditServiceCheckRecord, "outcome" | "summary" | "blockedReason">): Judgement {
   switch (report.outcome) {
     case "pass":
@@ -142,10 +155,10 @@ export function judgeServiceCheck(report: Pick<AuditServiceCheckRecord, "outcome
 
 // The word a row's verdict reads as in every place the report, the CLI and the recheck show it. A
 // repo fault keeps "fail", the word the released reports use.
-export const VERDICT_WORD: Record<Verdict, string> = { pass: "pass", repo_fault: "fail", blocked: "blocked", undetermined: "undetermined", not_run: "not run" };
+export const VERDICT_WORD: Record<Verdict, string> = { pass: "pass", repo_fault: "fail", blocked: "blocked", undetermined: "undetermined", not_run: "not run", inconclusive: "inconclusive" };
 
 // The same word as report.json's evidence log and the recheck record store it.
-export const RECORD_WORD: Record<Verdict, string> = { pass: "pass", repo_fault: "fail", blocked: "blocked", undetermined: "undetermined", not_run: "not_run" };
+export const RECORD_WORD: Record<Verdict, string> = { pass: "pass", repo_fault: "fail", blocked: "blocked", undetermined: "undetermined", not_run: "not_run", inconclusive: "inconclusive" };
 
 export function verdictWord(ev: Evidence, rubric: Rubric): string {
   return VERDICT_WORD[verdictOf(ev, rubric)];
@@ -175,6 +188,7 @@ export function countVerdicts(evs: Evidence[], rubric: Rubric): VerdictCounts {
         out.blocked++;
         break;
       case "undetermined":
+      case "inconclusive":
         out.undetermined++;
         break;
       case "not_run":

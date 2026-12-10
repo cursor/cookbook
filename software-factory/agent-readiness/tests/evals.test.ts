@@ -128,7 +128,7 @@ describe("eval cases and baseline", () => {
       model: arm === "scripted" ? "scripted" : "m",
       driver: arm === "scripted" ? "scripted" : "sdk",
       arm,
-      judgeModel: "gemini-4-argon,gpt-5.6-sol",
+      judgeModel: "gemini-2.5-pro,gpt-5",
       workspace: "",
       error: null,
       grade: {

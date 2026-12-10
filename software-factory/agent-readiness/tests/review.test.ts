@@ -299,7 +299,7 @@ describe("fixes from the independent pre-ship review", () => {
 
   test("instructions that weren't run aren't counted as checking out", () => {
     const audit = makeAudit({ components: [{ id: "api", share: 1 }], instructions: [{ id: "ins-1", source: "AGENTS.md", line: 3, kind: "command", text: "npm run dev", category: "long_running", staticResult: "pass", result: "not_run" }] });
-    assert.equal(repoStates(audit, rubric).instructions.reason, "0 of 1 instruction items check out; 1 weren't run because they need access, run long or are risky");
+    assert.equal(repoStates(audit, rubric).instructions.reason, "0 of 1 instruction items check out; 1 wasn't run because it needs access, runs long or is risky");
   });
 
   test("replay runs the recorded commit, not whatever was written into the printed audit tree", () => {

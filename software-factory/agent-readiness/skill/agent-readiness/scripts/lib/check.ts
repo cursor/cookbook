@@ -36,7 +36,7 @@ import { COMPOSE_FILES } from "./skill.ts";
 import { instructionItems, safetyScan } from "./static.ts";
 import { onTeardown, tempDir } from "./teardown.ts";
 import type { CommandKind, Component, ContractCommand, Profile, ScanBound } from "./types.ts";
-import { exists, fail, git, listFiles, ownSkillPath, readText, sanitizeTopic, shellQuote, today } from "./util.ts";
+import { exists, fail, git, listFiles, ownSkillPath, pinAdvice, pinLocation, readText, sanitizeTopic, shellQuote, today } from "./util.ts";
 import { applyWaivers, loadWaivers, WAIVER_FILE } from "./waivers.ts";
 
 export const CHECK_SCHEMA = "agent-readiness/check@1";
@@ -1060,9 +1060,9 @@ export async function runCheck(opts: CheckOptions): Promise<CheckReport> {
         severity: "fail",
         id: "toolchain.unpinned",
         component: "*",
-        location: "package.json / .nvmrc",
+        location: pinLocation(profile.toolchain.missing),
         summary: `Toolchain version is not pinned: missing ${profile.toolchain.missing.join(" and ")}`,
-        fix: `Pin ${profile.toolchain.missing.join(" and ")} (for example commit \`.nvmrc\` or \`engines.node\` / \`packageManager\` in \`package.json\`).`,
+        fix: `${profile.toolchain.missing.map(pinAdvice).join("; ").replace(/^./, (c) => c.toUpperCase())}.`,
         payoff: "Prevents runtime version drift between local dev, cloud agents, and CI.",
       });
     }

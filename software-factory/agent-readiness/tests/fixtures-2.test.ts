@@ -59,7 +59,7 @@ function getFreePort(): Promise<number> {
   });
 }
 
-describe("Wave 4B archetype, service L2/L3, security, and passing L3/L4 fixtures", () => {
+describe("archetype, service L2/L3, security, and passing L3/L4 fixtures", () => {
   test("library-component-exempt gets exempt: library_component and passes Level 2 without service gates", () => {
     const repo = materialize("library-component-exempt");
     try {

@@ -18,7 +18,7 @@ permissions:
 env:
   SA_ACCELERATOR_REPO: cursor/cookbook
   # The cursor/cookbook commit you copied the skill from: the hash `git -C /tmp/cookbook rev-parse HEAD`
-  # printed in the README's quickstart, which clones release agent-readiness-v0.3.0. Pin that commit,
+  # printed in the README's quickstart, which clones release agent-readiness-v0.3.1. Pin that commit,
   # not the tag or a branch, since a commit can't move.
   SA_ACCELERATOR_REF: ""
   SA_READINESS: node --experimental-strip-types --no-warnings .readiness-accelerator/software-factory/agent-readiness/skill/agent-readiness/scripts/readiness.ts

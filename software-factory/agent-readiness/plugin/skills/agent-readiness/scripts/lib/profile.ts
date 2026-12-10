@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { LANGUAGES, ecosystemOf, languageOf as languageFile, languageOfStack, lockfileNames, manifestRules, rootAppRules, sourceRules } from "./languages/index.ts";
 import type { LanguageDef } from "./languages/language.ts";
@@ -15,21 +16,71 @@ import { assignShares, changeCounts, shareUnder } from "./discover/ownership.ts"
 import type { ChangeCounts } from "./discover/ownership.ts";
 import { isCiFile } from "./plan/ci.ts";
 import { ownTestFiles } from "./plan/test-files.ts";
+import { isNonProductPath, isTestFile } from "./languages/test-paths.ts";
 
 export { pyproject, readPackageJson, uvWorkspaceMembers, yarnBerry };
 
-export function detectPackageManager(tree: string): PackageManager | null {
-  if (exists(join(tree, "bun.lock")) || exists(join(tree, "bun.lockb"))) return "bun";
-  if (exists(join(tree, "pnpm-lock.yaml"))) return "pnpm";
-  if (exists(join(tree, "yarn.lock"))) return "yarn";
-  if (exists(join(tree, "package-lock.json"))) return "npm";
-  if (exists(join(tree, "package.json"))) {
-    const pm = readPackageJson(tree)?.packageManager ?? "";
-    if (pm.startsWith("bun")) return "bun";
-    if (pm.startsWith("pnpm")) return "pnpm";
-    if (pm.startsWith("yarn")) return "yarn";
-    return "npm";
+// Returns the unsupported JS package manager name (e.g. "nub@0.8.3") when package.json declares
+// a packageManager outside the supported Node managers (npm, pnpm, yarn, bun).
+export function unsupportedNodePackageManager(tree: string): string | null {
+  if (!exists(join(tree, "package.json"))) return null;
+  const raw = (readPackageJson(tree)?.packageManager ?? "").trim();
+  if (!raw) return null;
+  const m = raw.match(/^([a-z0-9._-]+)@/i);
+  if (!m) return null;
+  const name = m[1].toLowerCase();
+  if (name === "npm" || name === "pnpm" || name === "yarn" || name === "bun") return null;
+  return raw;
+}
+
+function ciPackageManagerHint(tree: string, candidates: readonly ("bun" | "pnpm" | "yarn" | "npm")[]): ("bun" | "pnpm" | "yarn" | "npm") | null {
+  const wfDir = join(tree, ".github", "workflows");
+  if (!exists(wfDir)) return null;
+  let entries: string[];
+  try {
+    entries = readdirSync(wfDir).filter((f) => /\.ya?ml$/i.test(f));
+  } catch {
+    return null;
   }
+  if (entries.length === 0) return null;
+  const text = entries.map((f) => readText(join(wfDir, f))).join("\n");
+  const scores = new Map<"bun" | "pnpm" | "yarn" | "npm", number>();
+  const bump = (pm: "bun" | "pnpm" | "yarn" | "npm", weight: number) => {
+    if (candidates.includes(pm)) scores.set(pm, (scores.get(pm) ?? 0) + weight);
+  };
+  for (const m of text.matchAll(/\bcache:\s*['"]?(npm|pnpm|yarn|bun)['"]?/gi)) bump(m[1].toLowerCase() as "bun" | "pnpm" | "yarn" | "npm", 3);
+  if (/\boven-sh\/setup-bun\b/i.test(text)) bump("bun", 3);
+  if (/\bpnpm\/action-setup\b/i.test(text)) bump("pnpm", 3);
+  if (/\bnpm\s+(?:ci|install|run|test)\b/.test(text)) bump("npm", 2);
+  if (/\bpnpm\s+(?:install|i|run|test)\b/.test(text)) bump("pnpm", 2);
+  if (/\byarn\s+(?:install|run|test|--frozen-lockfile)\b/.test(text)) bump("yarn", 2);
+  if (/\bbun\s+(?:install|i|run|test)\b/.test(text)) bump("bun", 2);
+  const ranked = [...scores.entries()].sort((a, b) => b[1] - a[1]);
+  if (ranked.length === 0) return null;
+  if (ranked.length === 1 || ranked[0][1] > ranked[1][1]) return ranked[0][0];
+  return null;
+}
+
+export function detectPackageManager(tree: string): PackageManager | null {
+  if (exists(join(tree, "package.json"))) {
+    const pm = (readPackageJson(tree)?.packageManager ?? "").trim();
+    if (/^bun@/i.test(pm)) return "bun";
+    if (/^pnpm@/i.test(pm)) return "pnpm";
+    if (/^yarn@/i.test(pm)) return "yarn";
+    if (/^npm@/i.test(pm)) return "npm";
+    if (unsupportedNodePackageManager(tree)) return null;
+  }
+  const jsLockCandidates: ("bun" | "pnpm" | "yarn" | "npm")[] = [];
+  if (exists(join(tree, "bun.lock")) || exists(join(tree, "bun.lockb"))) jsLockCandidates.push("bun");
+  if (exists(join(tree, "pnpm-lock.yaml"))) jsLockCandidates.push("pnpm");
+  if (exists(join(tree, "yarn.lock"))) jsLockCandidates.push("yarn");
+  if (exists(join(tree, "package-lock.json"))) jsLockCandidates.push("npm");
+  if (jsLockCandidates.length > 1) {
+    const hinted = ciPackageManagerHint(tree, jsLockCandidates);
+    if (hinted) return hinted;
+  }
+  if (jsLockCandidates.length > 0) return jsLockCandidates[0];
+  if (exists(join(tree, "package.json"))) return "npm";
   if (exists(join(tree, "uv.lock")) || UV_WORKSPACE.test(pyproject(tree))) return "uv";
   if (exists(join(tree, "poetry.lock")) || /^\[tool\.poetry\]/m.test(pyproject(tree))) return "poetry";
   if (exists(join(tree, "pyproject.toml")) || exists(join(tree, "requirements.txt")) || exists(join(tree, "setup.py"))) return "pip";
@@ -85,7 +136,47 @@ function workspacePatterns(tree: string): string[] {
   return [...fromPkg, ...fromPnpm];
 }
 
-function languageOf(tree: string, path: string, files: string[]): Language {
+interface DirLangIndex {
+  tsDirs: Set<string>;
+  pyDirs: Set<string>;
+  byTop: Map<string, string[]>;
+}
+
+function buildDirLangIndex(files: string[]): DirLangIndex {
+  const tsDirs = new Set<string>();
+  const pyDirs = new Set<string>();
+  const byTop = new Map<string, string[]>();
+  const markAncestors = (set: Set<string>, f: string) => {
+    set.add(".");
+    let idx = f.lastIndexOf("/");
+    while (idx > 0) {
+      const dir = f.slice(0, idx);
+      if (set.has(dir)) break;
+      set.add(dir);
+      idx = dir.lastIndexOf("/");
+    }
+  };
+  for (const f of files) {
+    const slash = f.indexOf("/");
+    if (slash > 0) {
+      const top = f.slice(0, slash);
+      const list = byTop.get(top);
+      if (list) list.push(f);
+      else byTop.set(top, [f]);
+    }
+    if (/\.(ts|tsx|mts|cts)$/.test(f) && !f.endsWith(".d.ts")) markAncestors(tsDirs, f);
+    else if (f.endsWith(".py")) markAncestors(pyDirs, f);
+  }
+  return { tsDirs, pyDirs, byTop };
+}
+
+function languageOf(tree: string, path: string, files: string[], langIndex?: DirLangIndex): Language {
+  if (langIndex) {
+    if (langIndex.tsDirs.has(path)) return "ts";
+    if (exists(join(tree, path, "package.json"))) return "js";
+    if (langIndex.pyDirs.has(path)) return "py";
+    return "other";
+  }
   const inside = files.filter((f) => path === "." || f.startsWith(path + "/"));
   if (inside.some((f) => /\.(ts|tsx|mts|cts)$/.test(f) && !f.endsWith(".d.ts"))) return "ts";
   if (exists(join(tree, path, "package.json"))) return "js";
@@ -135,12 +226,12 @@ const deepestFound = (xs: FoundManifest[], dir: string) => xs.filter((x) => with
 // Folders that hold tests, samples, benchmarks or repo tooling rather than the product. A manifest
 // there stays a satellite regardless of change share, and becomes a component only when the repo
 // has nothing else to assess.
-const UNAMBIGUOUS_SATELLITE_SEGMENT = /^(tests?|__tests__|specs?|e2e|samples?|examples?|demos?|bench|benches|benchmarks?|tooling|dev|scripts|fuzz|build-logic|buildSrc)$/i;
+const UNAMBIGUOUS_SATELLITE_SEGMENT = /^_?(?:tests?\d*|__tests__|specs?|e2e|samples?|examples?|demos?|codelabs?|installers?|bench|benches|benchmarks?|tooling|dev|scripts?|fuzz|build-logic|buildSrc)$/i;
 // Folder names that are usually satellites, unless the folder holds enough of the repo's changes
 // that it is the product (such as a plugins/ folder holding most of the work).
 const AMBIGUOUS_SATELLITE_SEGMENT = /^(plugins?|utils?|configs?)$/i;
-const SATELLITE_SEGMENT = /^(tests?|__tests__|specs?|e2e|samples?|examples?|demos?|bench|benches|benchmarks?|plugins?|utils?|configs?|tooling|dev|scripts|fuzz|build-logic|buildSrc)$/i;
-const EXAMPLE_SEGMENT = /^(samples?|examples?|demos?|bench|benches|benchmarks?)$/i;
+const SATELLITE_SEGMENT = /^_?(?:tests?\d*|__tests__|specs?|e2e|samples?|examples?|demos?|codelabs?|installers?|bench|benches|benchmarks?|plugins?|utils?|configs?|tooling|dev|scripts?|fuzz|build-logic|buildSrc)$/i;
+const EXAMPLE_SEGMENT = /^_?(?:samples?|examples?|demos?|bench|benches|benchmarks?)$/i;
 const TOOLS_SEGMENT = /^tools$/i;
 const SATELLITE_SUFFIX = /(?:[-._])(examples?|samples?|demos?|benchmarks?|benches)$/i;
 // Packaging and mobile platform folders, such as a Homebrew formula next to a Rust CLI or the
@@ -150,9 +241,10 @@ const MOBILE_SEGMENT = /^(android|ios)$/;
 
 // An android/ or ios/ folder is a cross-platform app's shell only when the folder holding it is a
 // React Native, Capacitor or Flutter project; next to anything else it is a native app of its own.
-function packagingSegment(tree: string, dir: string): string | undefined {
+// In Go repos, `pkg/` is the standard library code layout, never packaging.
+function packagingSegment(tree: string, dir: string, stack?: string): string | undefined {
   const parts = dir.split("/");
-  const i = parts.findIndex((s) => PACKAGING_SEGMENT.test(s));
+  const i = parts.findIndex((s) => PACKAGING_SEGMENT.test(s) && !(s === "pkg" && (stack === "go" || exists(join(tree, dir, "go.mod")))));
   if (i < 0) return undefined;
   if (!MOBILE_SEGMENT.test(parts[i])) return parts[i];
   const parent = parts.slice(0, i).join("/") || ".";
@@ -161,7 +253,7 @@ function packagingSegment(tree: string, dir: string): string | undefined {
 const CONFIG_PACKAGE = /^(@[^/]+\/)?((eslint|prettier|stylelint|babel|jest|vitest|tsconfig|typescript)-config(-[\w.-]+)?|eslint-config|tsconfig|config)$/;
 
 // A documentation or website folder next to the product is a docs build, not a product component.
-const DOCS_SEGMENT = /^(docs?|documentation|website)$/i;
+const DOCS_SEGMENT = /^(docs?(?:[-._]v?\d+)?|documentation|website)$/i;
 
 const SATELLITE_HOLDS = "tests, samples or tooling";
 const PACKAGING_HOLDS = "packaging or a mobile platform shell";
@@ -174,6 +266,7 @@ interface Hint {
   reason: string;
   folder: string;
   overridable: boolean;
+  excludedApp?: boolean;
 }
 
 interface HintContext extends LayoutOptions {
@@ -193,10 +286,18 @@ function satelliteHint(tree: string, m: FoundManifest, ctx: HintContext = {}): H
     return { reason: `it sits under ${toolsSeg}/, which usually holds ${SATELLITE_HOLDS} rather than the product`, folder: upTo(toolsSeg), overridable: false };
   }
   const docs = parts.find((s) => DOCS_SEGMENT.test(s));
-  if (docs) return { reason: `it sits under ${docs}/, which usually holds the documentation build rather than the product`, folder: upTo(docs), overridable: false };
+  if (docs) {
+    const docsPkg = m.kind === "js" ? readPackageJson(join(tree, m.dir)) : null;
+    const isRunnableDocsApp = Boolean(
+      m.kind === "js"
+        ? hasTestScript(docsPkg?.scripts) || Boolean(docsPkg?.scripts?.build)
+        : m.kind === "py",
+    );
+    return { reason: `it sits under ${docs}/, which usually holds the documentation build rather than the product`, folder: upTo(docs), overridable: isRunnableDocsApp, ...(isRunnableDocsApp ? { excludedApp: true } : {}) };
+  }
   const last = parts[parts.length - 1];
   if (last && SATELLITE_SUFFIX.test(last)) return { reason: `${last} looks like a sample, demo or benchmark rather than the product`, folder: m.dir, overridable: false };
-  const packaging = m.kind === "other" ? packagingSegment(tree, m.dir) : undefined;
+  const packaging = m.kind === "other" ? packagingSegment(tree, m.dir, m.stack) : undefined;
   if (packaging) return { reason: `it sits under ${packaging}/, which usually holds ${PACKAGING_HOLDS} rather than the product`, folder: upTo(packaging), overridable: false };
   const name = m.kind === "js" ? readPackageJson(join(tree, m.dir))?.name : undefined;
   if (name && CONFIG_PACKAGE.test(name)) return { reason: `${name} is a shared config package, not a product`, folder: m.dir, overridable: false };
@@ -216,11 +317,11 @@ export interface LayoutOptions {
 
 // A hint demotes a project to a satellite; ambiguous folder names such as plugins/ stay components
 // when the folder holds enough of the changes.
-function satelliteReason(tree: string, m: FoundManifest, opts: HintContext = {}): string | null {
+function satelliteDecision(tree: string, m: FoundManifest, opts: HintContext = {}): { reason: string; excludedApp?: boolean } | null {
   const hint = satelliteHint(tree, m, opts);
   if (!hint) return null;
   if (hint.overridable && opts.shareOf && opts.hintShare !== undefined && opts.shareOf(hint.folder) >= opts.hintShare) return null;
-  return hint.reason;
+  return { reason: hint.reason, ...(hint.excludedApp ? { excludedApp: true } : {}) };
 }
 
 // A manifest that only lists other projects, such as a Dart workspace's root pubspec.yaml.
@@ -228,11 +329,19 @@ function workspaceOnly(tree: string, manifestPath: string, language: LanguageDef
   return Boolean(language.detect.workspaceOnly?.(manifestPath, readText(join(tree, manifestPath))));
 }
 
-// Several solution or project files in one folder: the one named after the folder or repo, else the
-// shortest name, so ShareX isn't named after ShareX.ImageEditor.sln.
+// Several solution or project files in one folder: the one named after the folder or repo, else
+// a modern .slnx over .sln when both sit side-by-side, else the shortest name, so ShareX isn't
+// named after ShareX.ImageEditor.sln and microsoft/terminal prefers OpenConsole.slnx over Scratch.sln.
 function pickManifest(names: string[], preferred: string): string {
   const stem = (n: string) => n.replace(/\.\w+$/, "").toLowerCase();
-  const sorted = [...names].sort((a, b) => (a === "main.tf" ? -1 : b === "main.tf" ? 1 : a.length - b.length || a.localeCompare(b)));
+  const sorted = [...names].sort((a, b) => {
+    if (a === "main.tf") return -1;
+    if (b === "main.tf") return 1;
+    const aSlnx = a.endsWith(".slnx");
+    const bSlnx = b.endsWith(".slnx");
+    if (aSlnx !== bSlnx && names.some((n) => n.endsWith(".sln"))) return aSlnx ? -1 : 1;
+    return a.length - b.length || a.localeCompare(b);
+  });
   return sorted.find((n) => stem(n) === preferred.toLowerCase()) ?? sorted[0];
 }
 
@@ -241,14 +350,14 @@ function pickManifest(names: string[], preferred: string): string {
 // is still its own component, and so is a nested project the language builds apart, such as a nested
 // go.mod. Next to a root package of the same language, only nested packages with their own lockfile
 // count; a Python service next to a Node root can't be part of it.
-function discoverManifests(tree: string, files: string[], claimed: Claim[], hasRoot: boolean, rootPy: boolean, repoName: string, opts: LayoutOptions, seeds: FoundManifest[] = []): { found: FoundManifest[]; satellites: (FoundManifest & { reason: string })[] } {
+function discoverManifests(tree: string, files: string[], claimed: Claim[], hasRoot: boolean, rootPy: boolean, repoName: string, opts: LayoutOptions, seeds: FoundManifest[] = []): { found: FoundManifest[]; satellites: (FoundManifest & { reason: string; excludedApp?: boolean })[] } {
   const byDir = new Map<string, string[]>();
   for (const [dir, names] of namesByDir(files)) if (!skipSegment(dir, LOCKFILES.some((l) => names.includes(l)))) byDir.set(dir, names);
   const found: FoundManifest[] = [];
-  const satellites: (FoundManifest & { reason: string })[] = [];
+  const satellites: (FoundManifest & { reason: string; excludedApp?: boolean })[] = [];
   const add = (m: FoundManifest, ctx: HintContext) => {
-    const reason = m.dir === "." ? null : satelliteReason(tree, m, ctx);
-    if (reason) satellites.push({ ...m, reason });
+    const decision = m.dir === "." ? null : satelliteDecision(tree, m, ctx);
+    if (decision) satellites.push({ ...m, ...decision });
     else found.push(m);
   };
   for (const dir of [...byDir.keys()].sort((a, b) => (a === "." ? -1 : b === "." ? 1 : a.split("/").length - b.split("/").length || a.localeCompare(b)))) {
@@ -267,9 +376,9 @@ function discoverManifests(tree: string, files: string[], claimed: Claim[], hasR
     const free = (kind: "js" | "py") => !outer || (outer.kind !== "other" && outer.kind !== kind && (kind === "js" ? NODE_LOCKFILES : PY_LOCKFILES).some(has));
     if (dir !== "." && has("package.json") && free("js")) {
       const m: FoundManifest = { dir, kind: "js", manifest: `${dir}/package.json` };
-      const reason = satelliteReason(tree, m, ctx);
-      if (reason) {
-        satellites.push({ ...m, reason });
+      const decision = satelliteDecision(tree, m, ctx);
+      if (decision) {
+        satellites.push({ ...m, ...decision });
         continue;
       }
       if (!hasAnyRoot || NODE_LOCKFILES.some(has)) {
@@ -280,9 +389,9 @@ function discoverManifests(tree: string, files: string[], claimed: Claim[], hasR
     const py = pythonManifest(names);
     if (dir !== "." && py && free("py")) {
       const m: FoundManifest = { dir, kind: "py", manifest: `${dir}/${py}` };
-      const reason = satelliteReason(tree, m, ctx);
-      if (reason) {
-        satellites.push({ ...m, reason });
+      const decision = satelliteDecision(tree, m, ctx);
+      if (decision) {
+        satellites.push({ ...m, ...decision });
         continue;
       }
       if (!hasRoot || !rootPy || PY_LOCKFILES.some(has)) {
@@ -318,8 +427,21 @@ function projectName(tree: string, manifest: string, repoName: string): string {
   return repoName;
 }
 
-function lockfileIn(tree: string, dir: string): string | null {
-  const name = LOCKFILES.find((l) => exists(join(tree, dir, l)));
+export function lockfileIn(tree: string, dir: string, language?: Language, pm?: PackageManager | null): string | null {
+  const candidates = (() => {
+    if (pm) {
+      const eco = ecosystemOf(pm);
+      if (eco?.lockfiles.length) return eco.lockfiles;
+    }
+    if (language === "js" || language === "ts") return NODE_LOCKFILES;
+    if (language === "py") return PY_LOCKFILES;
+    if (language && language !== "other") {
+      const lang = languageFile(language);
+      if (lang?.detect.lockfiles?.length) return lang.detect.lockfiles;
+    }
+    return LOCKFILES;
+  })();
+  const name = candidates.find((l) => exists(join(tree, dir, l)));
   return name ? (dir === "." ? name : `${dir}/${name}`) : null;
 }
 
@@ -411,10 +533,12 @@ function rootApps(tree: string, files: string[], repoName: string): Component[] 
 const JS_SOURCE = /\.(c|m)?[jt]sx?$/;
 const JS_CONFIG = /(^|\/)[^/]*(\.config|rc)\.(c|m)?[jt]s$/;
 
+const NON_JS_MANIFEST_FILE = /^(?:Cargo\.toml|go\.mod|pyproject\.toml|setup\.py|pom\.xml|build\.gradle(?:\.kts)?|Gemfile|composer\.json|Package\.swift|pubspec\.yaml|mix\.exs)$|\.(?:cs|fs|vb)proj$/;
+
 // A package.json that holds only repo or auxiliary tooling (such as markdownlint, prettier,
 // release-it or a Playwright e2e harness): no runtime dependencies, entry points or test script,
-// and no JS/TS product source of its own. Returns the devDependency names, or null when it is a
-// real package.
+// and no JS/TS product source or nested non-JS app manifest (e.g. `src-tauri/Cargo.toml`).
+// Returns the devDependency names, or null when it is a real package.
 function toolingOnlyPackage(tree: string, dir: string, files: string[], elsewhere: string[]): string[] | null {
   const pkg = readPackageJson(dir === "." ? tree : join(tree, dir)) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null;
   if (!pkg) return null;
@@ -426,10 +550,12 @@ function toolingOnlyPackage(tree: string, dir: string, files: string[], elsewher
   const ownSource = files.some((f) => {
     if (prefix && !f.startsWith(prefix)) return false;
     const rel = prefix ? f.slice(prefix.length) : f;
-    if (!JS_SOURCE.test(rel) || rel.endsWith(".d.ts") || JS_CONFIG.test(rel)) return false;
     const parentSegs = rel.split("/").slice(0, -1);
     if (parentSegs.some((s) => s.startsWith(".") || SKIP_SEGMENT.test(s) || SATELLITE_SEGMENT.test(s) || DOCS_SEGMENT.test(s) || TOOLS_SEGMENT.test(s))) return false;
-    return !elsewhere.some((p) => within(f, p));
+    if (elsewhere.some((p) => within(f, p))) return false;
+    if (dir !== "." && rel.includes("/") && NON_JS_MANIFEST_FILE.test(basename(rel))) return true;
+    if (!JS_SOURCE.test(rel) || rel.endsWith(".d.ts") || JS_CONFIG.test(rel)) return false;
+    return true;
   });
   const tools = Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {});
   return ownSource || tools.length === 0 ? null : tools;
@@ -473,6 +599,7 @@ function placeUnits(files: string[], layout: Omit<Layout, "units">, workspace: {
 }
 
 export function discoverLayout(tree: string, files: string[], repoName = basename(tree), opts: LayoutOptions = {}): Layout {
+  const langIndex = buildDirLangIndex(files);
   const comps: Component[] = [];
   const memberSatellites: Profile["satellites"] = [];
   const memberList: Layout["members"] = [];
@@ -488,16 +615,19 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     const rootProject = Boolean(rootPkg) && !all.includes(".") && (rootRunsTests(rootPkg?.scripts) || rootTests(files, [...all, ...excludedDirs]));
     const wsCtx: HintContext = { ...opts, hasRoot: rootProject || all.includes("."), files };
     // Workspace members under tooling/ or examples/ are satellites too, unless nothing else exists.
-    const reasons = new Map(all.map((d) => [d, d === "." ? null : satelliteReason(tree, { dir: d, kind: "js", manifest: `${d}/package.json` }, wsCtx)]));
+    const reasons = new Map(all.map((d) => [d, d === "." ? null : satelliteDecision(tree, { dir: d, kind: "js", manifest: `${d}/package.json` }, wsCtx)]));
     const product = all.filter((d) => !reasons.get(d));
     const dirs = product.length ? product : all;
-    if (product.length) for (const d of all.filter((x) => reasons.get(x))) memberSatellites.push({ path: d, manifest: `${d}/package.json`, toolchain: "Node", reason: reasons.get(d)! });
+    if (product.length) for (const d of all.filter((x) => reasons.get(x))) {
+      const dec = reasons.get(d)!;
+      memberSatellites.push({ path: d, manifest: `${d}/package.json`, toolchain: "Node", ...dec });
+    }
     // The workspace root is a project of its own beside its members when it runs a test runner itself,
     // as an app at the root of a pnpm workspace does, or has tests of its own. Members with no test
     // script of their own are then built and tested through the root's test run.
     const rootRuns = rootProject && rootRunsTests(rootPkg?.scripts);
     const rootId = sanitizeId(rootPkg?.name ?? "root");
-    if (rootProject) comps.push({ id: rootId, path: ".", language: languageOf(tree, ".", files), manifest: "package.json", scripts: rootPkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false });
+    if (rootProject) comps.push({ id: rootId, path: ".", language: languageOf(tree, ".", files, langIndex), manifest: "package.json", scripts: rootPkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false });
     const names = namesByDir(files);
     for (const dir of dirs) {
       const pkg = readPackageJson(join(tree, dir));
@@ -514,7 +644,7 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
       comps.push({
         id: dir === "." ? sanitizeId(pkg?.name ?? "root") : sanitizeId(basename(dir)),
         path: dir,
-        language: languageOf(tree, dir, files),
+        language: languageOf(tree, dir, files, langIndex),
         manifest: dir === "." ? "package.json" : `${dir}/package.json`,
         scripts: pkg?.scripts ?? {},
         changes: 0,
@@ -524,7 +654,7 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     }
   } else if (exists(join(tree, "package.json"))) {
     const pkg = readPackageJson(tree);
-    comps.push({ id: sanitizeId(pkg?.name ?? "root"), path: ".", language: languageOf(tree, ".", files), manifest: "package.json", scripts: pkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false });
+    comps.push({ id: sanitizeId(pkg?.name ?? "root"), path: ".", language: languageOf(tree, ".", files, langIndex), manifest: "package.json", scripts: pkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false });
   } else if (exists(join(tree, "pyproject.toml")) || exists(join(tree, "setup.py")) || exists(join(tree, "requirements.txt"))) {
     const manifest = exists(join(tree, "pyproject.toml")) ? "pyproject.toml" : exists(join(tree, "setup.py")) ? "setup.py" : "requirements.txt";
     const pyName = exists(join(tree, "pyproject.toml")) ? readText(join(tree, "pyproject.toml")).match(/^name\s*=\s*["']([^"']+)["']/m)?.[1] : undefined;
@@ -534,12 +664,13 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     if (uvMembers.length && !/^\[project\]/m.test(pyproject(tree))) comps.pop();
     // Members under dev/, scripts/ or docs/ are tooling, as in a Node workspace, unless nothing else is.
     const uvCtx: HintContext = { ...opts, hasRoot: comps.some((c) => c.path === "."), files };
-    const uvReasons = new Map(uvMembers.map((d) => [d, satelliteReason(tree, { dir: d, kind: "py", manifest: `${d}/pyproject.toml` }, uvCtx)]));
+    const uvReasons = new Map(uvMembers.map((d) => [d, satelliteDecision(tree, { dir: d, kind: "py", manifest: `${d}/pyproject.toml` }, uvCtx)]));
     const uvProduct = uvMembers.some((d) => !uvReasons.get(d));
     for (const dir of uvMembers) {
       members.add(dir);
-      if (uvProduct && uvReasons.get(dir)) {
-        memberSatellites.push({ path: dir, manifest: `${dir}/pyproject.toml`, toolchain: "Python", reason: uvReasons.get(dir)! });
+      const dec = uvReasons.get(dir);
+      if (uvProduct && dec) {
+        memberSatellites.push({ path: dir, manifest: `${dir}/pyproject.toml`, toolchain: "Python", ...dec });
         continue;
       }
       const name = pyproject(join(tree, dir)).match(/^name\s*=\s*["']([^"']+)["']/m)?.[1];
@@ -587,7 +718,7 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
         comps.push(languageComponent(tree, { id: partId, path: p.path, manifest: p.manifest }, p.stack));
       }
     } else {
-      comps.push({ id, path: m.dir, language: m.kind === "js" ? languageOf(tree, m.dir, files) : "py", manifest: m.manifest, scripts: pkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false, packageManager: detectPackageManager(join(tree, m.dir)) });
+      comps.push({ id, path: m.dir, language: m.kind === "js" ? languageOf(tree, m.dir, files, langIndex) : "py", manifest: m.manifest, scripts: pkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false, packageManager: detectPackageManager(join(tree, m.dir)) });
     }
   }
   // A tooling-only root would take every change outside the projects and set the level with no tests.
@@ -603,23 +734,31 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     }
   }
   const rootPm = detectPackageManager(tree);
+  const rootUnsupportedPm = unsupportedNodePackageManager(tree);
   // A workspace member installs from the workspace root's lockfile.
-  const rootLockfile = lockfileIn(tree, ".");
   for (const c of comps) {
-    c.lockfile = lockfileIn(tree, c.path) ?? (members.has(c.path) ? rootLockfile : null);
+    const isJs = c.language === "ts" || c.language === "js";
+    const cPm = isJs ? (c.packageManager ?? rootPm) : c.packageManager ?? (c.language === "py" ? rootPm : null);
+    c.lockfile = lockfileIn(tree, c.path, c.language, cPm) ?? (members.has(c.path) ? lockfileIn(tree, ".", c.language, cPm) : null);
+    if (isJs && !c.notAssessedReason) {
+      const unsup = unsupportedNodePackageManager(join(tree, c.path)) ?? (c.path === "." || members.has(c.path) ? rootUnsupportedPm : null);
+      if (unsup) {
+        c.notAssessedReason = `packageManager "${unsup}" isn't supported yet (supported Node package managers: npm, pnpm, yarn, bun)`;
+      }
+    }
     if (c.stack || c.language === "other") continue;
     c.stack = stackOf(tree, c, rootPm, members.has(c.path) && c.path !== ".");
     if (!supported(c.stack) && !c.notAssessedReason) c.notAssessedReason = notSupportedReason(c.stack);
   }
-  const satelliteList: Profile["satellites"] = [...memberSatellites, ...(deferred ? [] : satellites.map((s) => ({ path: s.dir, manifest: s.manifest, toolchain: s.kind === "js" ? "Node" : s.kind === "py" ? "Python" : stack(s.stack!).label, reason: s.reason })))];
+  const satelliteList: Profile["satellites"] = [...memberSatellites, ...(deferred ? [] : satellites.map((s) => ({ path: s.dir, manifest: s.manifest, toolchain: s.kind === "js" ? "Node" : s.kind === "py" ? "Python" : stack(s.stack!).label, reason: s.reason, ...(s.excludedApp ? { excludedApp: true } : {}) })))];
   // Unsupported source with no manifest, such as infra/*.tf, is listed by its top-level folder,
   // next to a root package too, so the root doesn't take its share of changes.
   const rootOnly = comps.length > 0 && comps.every((c) => c.path === ".");
   const rootStacks = new Set(comps.filter((c) => c.path === ".").map((c) => c.stack));
   const claimed = new Set([...comps.map((c) => c.path), ...satelliteList.map((s) => s.path), ...memberList.map((m) => m.path)].map((p) => p.split("/")[0]));
-  const topDirs = [...new Set(files.filter((f) => f.includes("/")).map((f) => f.split("/")[0]))].filter((d) => !d.startsWith(".") && !claimed.has(d) && !VENDORED.test(d) && !OUTPUT_SEGMENT.test(d));
+  const topDirs = [...langIndex.byTop.keys()].filter((d) => !d.startsWith(".") && !claimed.has(d) && !VENDORED.test(d) && !OUTPUT_SEGMENT.test(d));
   for (const dir of topDirs.sort()) {
-    const inside = files.filter((f) => f.startsWith(dir + "/"));
+    const inside = langIndex.byTop.get(dir) ?? [];
     const hit = UNSUPPORTED.find((u) => inside.some((f) => u.ext.test(f)));
     if (!hit) continue;
     // A root project's own folders, such as a Go root's packages or a PHP app's tests/, are part of
@@ -667,6 +806,16 @@ function uniqueIds(comps: Component[]): Component[] {
   return comps;
 }
 
+// An open-ended major-only lower bound (e.g. ">= 18", "> 18", "*", "latest") does not pin a runtime version;
+// minor/patch lower bounds like ">=22.14.0" follow npm's engines.node convention and count as pinned.
+export function isPinnedSemver(range: string | undefined): boolean {
+  if (!range) return false;
+  const trimmed = range.trim();
+  if (!trimmed) return false;
+  if (/^(?:\*|x|X|latest|>=?\s*v?\d+)$/i.test(trimmed)) return false;
+  return true;
+}
+
 function nodePins(tree: string, dir: string, pm: PackageManager | null, label: string, found: string[], missing: string[]): void {
   const pkg = readPackageJson(join(tree, dir));
   const prefix = dir === "." ? "" : `${dir}/`;
@@ -674,19 +823,19 @@ function nodePins(tree: string, dir: string, pm: PackageManager | null, label: s
   if (pm === "bun") {
     const bunPin = [".bun-version", ".tool-versions"].find((f) => exists(join(tree, dir, f)) || exists(join(tree, f)));
     if (/^bun@/.test(pkg?.packageManager ?? "")) found.push(`${prefix}package.json packageManager`);
-    else if (pkg?.engines?.bun) found.push(`${prefix}package.json engines.bun`);
+    else if (isPinnedSemver(pkg?.engines?.bun)) found.push(`${prefix}package.json engines.bun`);
     else if (bunPin) found.push(exists(join(tree, dir, bunPin)) ? `${prefix}${bunPin}` : bunPin);
     else missing.push(`the Bun version${label} (packageManager or engines.bun in package.json)`);
     return;
   }
   const nodePin = [".nvmrc", ".node-version", ".tool-versions"].find((f) => exists(join(tree, dir, f)) || exists(join(tree, f)));
   if (nodePin) found.push(exists(join(tree, dir, nodePin)) ? `${prefix}${nodePin}` : nodePin);
-  else if (pkg?.engines?.node) found.push(`${prefix}package.json engines.node`);
+  else if (isPinnedSemver(pkg?.engines?.node)) found.push(`${prefix}package.json engines.node`);
   else if (pkg?.volta?.node) found.push(`${prefix}package.json volta`);
   else missing.push(`the Node version${label} (.nvmrc or engines.node)`);
   if (pm === "pnpm" || pm === "yarn") {
     const path = pm === "yarn" ? yarnPath(tree, dir) : null;
-    if (pkg?.packageManager) found.push(`${prefix}package.json packageManager`);
+    if ((pkg?.packageManager ?? "").toLowerCase().startsWith(`${pm}@`)) found.push(`${prefix}package.json packageManager`);
     else if (path) found.push(`${path} yarnPath`);
     else missing.push(`the ${pm} version${label} (packageManager in package.json)`);
   }
@@ -713,25 +862,34 @@ function dockerfilePins(tree: string, dockerfile: string | undefined): { node: b
 function toolchain(tree: string, files: string[], pm: PackageManager | null, components: Component[], dockerfile?: string) {
   const found: string[] = [];
   let missing: string[] = [];
-  const isNode = exists(join(tree, "package.json"));
-  const isPy = files.some((f) => f.endsWith(".py"));
+  const activeComponents = components.some((c) => c.assessed) ? components.filter((c) => c.assessed) : components;
   const nodeLang = (c: Component) => c.language === "ts" || c.language === "js";
+  const hasRootNodeWorkspace = Boolean(readPackageJson(tree)?.workspaces) || exists(join(tree, "pnpm-workspace.yaml"));
+  const isNode =
+    exists(join(tree, "package.json")) &&
+    (activeComponents.length === 0 ||
+      activeComponents.some((c) => nodeLang(c) && (c.path === "." || !c.packageManager || hasRootNodeWorkspace)));
+  // Python's pin matters when an assessed Python component is built and tested, not because a .py file
+  // sits in testdata/, an example, a helper script, or an unassessed excluded component.
+  const isPy = activeComponents.length ? activeComponents.some((c) => c.language === "py") : files.some((f) => f.endsWith(".py") && !isNonProductPath(f) && !isTestFile(f));
   if (isNode) nodePins(tree, ".", pm, "", found, missing);
-  for (const c of components.filter((x) => x.packageManager && x.path !== ".")) {
-    if (nodeLang(c)) nodePins(tree, c.path, c.packageManager ?? null, ` for ${c.id}`, found, missing);
+  for (const c of activeComponents.filter((x) => x.path !== "." && nodeLang(x))) {
+    if (c.packageManager || !isNode) nodePins(tree, c.path, c.packageManager ?? null, ` for ${c.id}`, found, missing);
   }
-  const nodeAnywhere = isNode || components.some((c) => c.packageManager && nodeLang(c));
-  if (isPy && !nodeAnywhere) {
-    if (exists(join(tree, ".python-version"))) found.push(".python-version");
-    else missing.push("the Python version (.python-version)");
+  if (isPy) {
+    if (exists(join(tree, ".python-version")) || activeComponents.some((c) => c.language === "py" && c.path !== "." && exists(join(tree, c.path, ".python-version")))) {
+      found.push(".python-version");
+    } else if (activeComponents.some((c) => c.language === "py") || !exists(join(tree, "package.json"))) {
+      missing.push("the Python version (.python-version)");
+    }
   }
   // A language file pins its own toolchain, such as the go line in go.mod.
-  for (const c of components) {
+  for (const c of activeComponents) {
     const lang = languageFile(c.language);
     if (!lang?.replay) continue;
     const p = lang.replay.pins(tree, c.path);
     found.push(...p.found);
-    missing.push(...p.missing.map((m) => (components.length > 1 ? `${m} for ${c.id}` : m)));
+    missing.push(...p.missing.map((m) => (activeComponents.length > 1 ? `${m} for ${c.id}` : m)));
   }
   const pins = dockerfilePins(tree, dockerfile);
   const image = `.cursor/${dockerfile}`;
@@ -768,17 +926,26 @@ function instructionRank(f: string): number {
   return 0;
 }
 
+const INSTRUCTION_SKIP_DIR = /^(?:codelabs?|examples?|samples?|demos?)$/i;
+
 export function instructionFiles(files: string[]): string[] {
   return files
-    .filter((f) => INSTRUCTION_PATTERNS.some((p) => p.test(f)) && !ownSkillPath(f))
+    .filter((f) => {
+      if (!INSTRUCTION_PATTERNS.some((p) => p.test(f)) || ownSkillPath(f)) return false;
+      if (/^\.(cursor|claude|agents)\/skills\//.test(f)) return true;
+      const dirs = f.split("/").slice(0, -1);
+      if (dirs.some((s) => (SKIP_SEGMENT.test(s) && !s.startsWith(".")) || INSTRUCTION_SKIP_DIR.test(s))) return false;
+      return true;
+    })
     .map((f, i) => ({ f, i }))
     .sort((a, b) => instructionRank(a.f) - instructionRank(b.f) || a.i - b.i)
     .map((x) => x.f);
 }
 
-// Bun's lockfiles, supported after the rubrics' lists were written. A frozen install has to reproduce
-// them too; the rubric's list still decides which commits count toward shares.
-const LATER_LOCKFILES = ecosystemOf("bun")!.lockfiles;
+// Genuine ecosystem lockfiles (Go, Rust, Ruby, PHP, JVM, .NET, Bun, etc.) beyond the rubric's
+// JS/Python list, excluding manifest/CPM files (`go.mod`, `Directory.Packages.props`), so frozen
+// installs and `.cursor/environment.json` overrides recognize real lockfiles without passing manifest-only repos.
+const LATER_LOCKFILES = [...new Set(LANGUAGES.flatMap((l) => l.detect.lockfiles ?? []).filter((f) => f !== "Directory.Packages.props"))];
 
 const RUNNER_DEPS = /^(vitest|jest|mocha|jasmine|ava|tap|uvu|karma|@playwright\/test|cypress|pytest|nose2?|tox|nox|rspec|minitest|phpunit\/phpunit|pestphp\/pest)$/;
 
@@ -786,10 +953,13 @@ const RUNNER_DEPS = /^(vitest|jest|mocha|jasmine|ava|tap|uvu|karma|@playwright\/
 // among its dependencies, a script named for tests, or a CI step that runs in its folder. "No tests"
 // stands only when none of these is there.
 function testSignals(tree: string, c: Component, ci: string[]): string[] {
-  const out = Object.keys(c.scripts ?? {}).filter((n) => /^(test|spec)/i.test(n)).map((n) => `a "${n}" script`);
-  const pkg = readPackageJson(join(tree, c.path));
+  const out = Object.entries(c.scripts ?? {})
+    .filter(([n, body]) => /^(test|spec)/i.test(n) && !/no test specified/i.test(body ?? ""))
+    .map(([n]) => `a "${n}" script`);
+  const isJs = c.language === "js" || c.language === "ts";
+  const pkg = isJs ? readPackageJson(join(tree, c.path)) : null;
   const deps = Object.keys({ ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) }).filter((d) => RUNNER_DEPS.test(d));
-  const py = exists(join(tree, c.path, "pyproject.toml")) ? readText(join(tree, c.path, "pyproject.toml")) : "";
+  const py = c.language === "py" && exists(join(tree, c.path, "pyproject.toml")) ? readText(join(tree, c.path, "pyproject.toml")) : "";
   for (const m of py.matchAll(/["']?\b(pytest|nose2|tox|nox)\b/g)) deps.push(m[1]);
   out.push(...[...new Set(deps)].map((d) => `${d} among its dependencies`));
   if (c.path !== ".") {
@@ -833,7 +1003,7 @@ export function buildProfile(repo: string, tree: string, rubric: Rubric, commit 
   supported.slice(0, rubric.components.maxAssessed).forEach((c) => (c.assessed = true));
   supported.slice(rubric.components.maxAssessed).forEach((c) => (c.notAssessedReason = `outside the ${rubric.components.maxAssessed} most active components`));
   if (rubric.attribution) {
-    const ci = files.filter(isCiFile);
+    const ci = files.filter((f) => isCiFile(f, tree));
     for (const c of components.filter((x) => x.assessed)) {
       c.testFiles = ownTestFiles(files, { components, satellites }, c);
       c.testSignals = testSignals(tree, c, ci);
@@ -855,7 +1025,7 @@ export function buildProfile(repo: string, tree: string, rubric: Rubric, commit 
     packageManager: pm,
     manifests: files.filter((f) => /(^|\/)(package\.json|pyproject\.toml|setup\.py|requirements[^/]*\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(\.kts)?|Gemfile|composer\.json|Package\.swift|pubspec\.yaml|[^/]+\.(csproj|fsproj|vbproj|sln))$/.test(f) && !f.split("/").slice(0, -1).some((s) => SKIP_SEGMENT.test(s))),
     lockfiles: files.filter((f) => [...rubric.components.lockfiles, ...LATER_LOCKFILES].includes(basename(f)) && (dirname(f) === "." || components.some((c) => c.packageManager && c.path === dirname(f)))),
-    ciFiles: files.filter(isCiFile),
+    ciFiles: files.filter((f) => isCiFile(f, tree)),
     instructionFiles: instructionFiles(files),
     toolchain: toolchain(tree, files.filter((f) => !f.split("/").slice(0, -1).some((s) => OUTPUT_SEGMENT.test(s))), pm, components, environmentJson?.build?.dockerfile),
     environmentJson,
@@ -906,6 +1076,20 @@ const NODE_SERVICE_DEPS = new Set([
   "socket.io",
 ]);
 
+const WS_SERVER_EXPLICIT = /\b(?:WebSocketServer|ws\.Server|WebSocket\.Server)\b/;
+const WS_SERVER_IMPORT = /\bimport\s*\{[^}]*\bServer\b[^}]*\}\s*from\s*["']ws["']|\b(?:const|let|var)\s*\{[^}]*\bServer\b[^}]*\}\s*=\s*require\(\s*["']ws["']\s*\)|\brequire\(\s*["']ws["']\s*\)\.Server\b/;
+
+function fileUsesWsServer(text: string): boolean {
+  if (WS_SERVER_EXPLICIT.test(text)) return true;
+  if (/\bnew\s+(?:\w+\.)?Server\s*\(/.test(text) && WS_SERVER_IMPORT.test(text)) return true;
+  const alias =
+    text.match(/\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s+["']ws["']/)?.[1] ??
+    text.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\(\s*["']ws["']\s*\)/)?.[1];
+  if (!alias) return false;
+  const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\bnew\\s+${escaped}\\.Server\\s*\\(`).test(text);
+}
+
 const NODE_APP_DEPS = new Set([
   "next",
   "nuxt",
@@ -922,7 +1106,11 @@ const NODE_APP_DEPS = new Set([
 const NODE_DEV_APP_DEPS = new Set(["vite", "react-dom", "vue", "svelte", "next", "nuxt", "astro", "@sveltejs/kit", "storybook", "@storybook/react"]);
 const NODE_CLI_DEPS = new Set(["commander", "yargs", "oclif", "@oclif/core", "cac", "citty", "meow", "clipanion", "ink", "inquirer", "@clack/prompts"]);
 
-const PY_SERVICE_DEPS = /\b(fastapi|flask|starlette|tornado|aiohttp|sanic|litestar|falcon|celery|dramatiq|grpcio|uvicorn|gunicorn|hypercorn)\b/i;
+const PY_SERVICE_DEPS = /\b(fastapi|flask|starlette|tornado|aiohttp|sanic|litestar|falcon|grpcio)\b/i;
+// What runs a Python service or worker, rather than the framework it is written in.
+const PY_SERVER_RUNNERS = /\b(uvicorn|gunicorn|hypercorn|daphne|waitress|granian|celery|dramatiq)\b/i;
+// Trove classifier a package published as a library declares.
+const PY_LIBRARY_CLASSIFIER = /Topic :: Software Development :: Libraries/;
 const PY_APP_DEPS = /\b(django|streamlit|gradio|dash|panel)\b/i;
 const GO_SERVICE_DEPS = /\b(github\.com\/gin-gonic\/gin|github\.com\/labstack\/echo|github\.com\/gofiber\/fiber|github\.com\/go-chi\/chi|github\.com\/gorilla\/mux|google\.golang\.org\/grpc)\b/;
 const GO_CLI_DEPS = /\b(github\.com\/spf13\/cobra|github\.com\/urfave\/cli)\b/;
@@ -934,14 +1122,14 @@ const PHP_SERVICE_DEPS = /\b(laravel\/framework|symfony\/framework-bundle|slim\/
 const RUBY_SERVICE_DEPS = /\b(rails|sinatra|hanami|grape|sidekiq|puma)\b/;
 
 const BACKING_STORE_PATTERNS: { store: string; re: RegExp }[] = [
-  { store: "postgres", re: /\b(pg|postgres|postgresql|psycopg2?|asyncpg|@prisma\/client|pgx|lib\/pq|npgsql|org\.postgresql|spring-boot-starter-data-jpa|typeorm|sequelize|drizzle-orm|knex|sqlalchemy|sqlx|diesel)\b/i },
+  { store: "postgres", re: /(?<![\w-])@prisma\/client\b|\b(pg|postgres|postgresql|psycopg2?|asyncpg|pgx|lib\/pq|npgsql|org\.postgresql|spring-boot-starter-data-jpa|typeorm|sequelize|drizzle-orm|knex|sqlalchemy|sqlx|diesel)\b/i },
   { store: "mysql", re: /\b(mysql2?|mariadb|pymysql|go-sql-driver\/mysql|mysql-connector)\b/i },
   { store: "mongodb", re: /\b(mongodb|mongoose|pymongo|motor|mongo-driver|spring-boot-starter-data-mongodb)\b/i },
-  { store: "redis", re: /\b(ioredis|redis|@upstash\/redis|go-redis|lettuce-core|jedis|stackexchange\.redis)\b/i },
+  { store: "redis", re: /(?<![\w-])@upstash\/redis\b|\b(ioredis|redis\/rueidis|redis|go-redis|lettuce-core|jedis|stackexchange\.redis)\b/i },
   { store: "kafka", re: /\b(kafkajs|confluent-kafka|redpanda|segmentio\/kafka-go|rdkafka|spring-kafka|aiokafka)\b/i },
-  { store: "minio", re: /\b(minio|@aws-sdk\/client-s3|boto3|aws-sdk-go.*\/s3)\b/i },
+  { store: "minio", re: /(?<![\w-])@aws-sdk\/client-s3\b|\b(minio|boto3|aws-sdk-go.*\/s3)\b/i },
   { store: "rabbitmq", re: /\b(amqplib|pika|rabbitmq|amqp091-go|spring-boot-starter-amqp)\b/i },
-  { store: "elasticsearch", re: /\b(@elastic\/elasticsearch|elasticsearch|opensearch)\b/i },
+  { store: "elasticsearch", re: /(?<![\w-])@elastic\/elasticsearch\b|\b(elasticsearch|opensearch)\b/i },
   { store: "mailpit", re: /\b(mailpit|nodemailer|smtp)\b/i },
 ];
 
@@ -950,66 +1138,106 @@ const EXTERNAL_VENDOR_SDKS: { vendor: string; re: RegExp }[] = [
   { vendor: "stripe", re: /\b(stripe|stripe-go|stripe-java|Stripe\.net)\b/i },
   { vendor: "plaid", re: /\b(plaid|plaid-python|plaid-go)\b/i },
   { vendor: "twilio", re: /\b(twilio|twilio-go)\b/i },
-  { vendor: "sendgrid", re: /\b(@sendgrid\/mail|sendgrid)\b/i },
-  { vendor: "auth0", re: /\b(auth0|@auth0\/|express-oauth2-jwt-bearer)\b/i },
-  { vendor: "okta", re: /\b(@okta\/|okta-sdk)\b/i },
-  { vendor: "openai", re: /\b(openai|@openai\/)\b/i },
-  { vendor: "anthropic", re: /\b(@anthropic-ai\/sdk|anthropic)\b/i },
-  { vendor: "slack", re: /\b(@slack\/web-api|slack_sdk|slack-go)\b/i },
-  { vendor: "github", re: /\b(@octokit\/|pygithub|go-github)\b/i },
-  { vendor: "braintree", re: /\bbraintree\b/i },
-  { vendor: "adyen", re: /\b@adyen\/api-library|adyen\b/i },
+  { vendor: "sendgrid", re: /(?<![\w-])@sendgrid\/mail\b|\bsendgrid\b/i },
+  { vendor: "auth0", re: /(?<![\w-])@auth0\/|\b(auth0|express-oauth2-jwt-bearer)\b/i },
+  { vendor: "okta", re: /(?<![\w-])@okta\/|\bokta-sdk\b/i },
+  { vendor: "openai", re: /(?<![\w-])@openai\/|\bopenai\b/i },
+  { vendor: "anthropic", re: /(?<![\w-])@anthropic-ai\/sdk\b|\banthropic\b/i },
+  { vendor: "slack", re: /(?<![\w-])@slack\/web-api\b|\b(slack_sdk|slack-go\/slack|slack-go)\b/i },
+  { vendor: "github", re: /(?<![\w-])@octokit\/|\b(pygithub|go-github)\b/i },
+  { vendor: "braintree", re: /(?<![\w@/-])(?:braintree|braintree-web|braintree-web-drop-in|braintree_ruby|braintree-java)(?![\w/-])/i },
+  { vendor: "adyen", re: /(?<![\w-])@adyen\/api-library\b|\badyen\b/i },
+  { vendor: "supabase", re: /(?<![\w-])@supabase\/supabase-js\b/i },
 ];
 
-function extractPyprojectRuntimeDeps(text: string): string {
+function stripTomlComment(line: string): string {
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === "\\") i++;
+      else if (ch === '"') quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "#") {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+// True when `]` closes a TOML array outside quoted strings (so PEP 508 extras like
+// `"uvicorn[standard]>=0.30"` never terminate `[project] dependencies` early).
+function hasUnquotedCloseBracket(line: string): boolean {
+  return line.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "").includes("]");
+}
+
+export function extractPyprojectRuntimeDeps(text: string): string {
   const out: string[] = [];
   const lines = text.split("\n");
   let section = "";
   let inArray = false;
   for (const raw of lines) {
-    const clean = raw.replace(/#.*$/, "");
+    const clean = stripTomlComment(raw);
     const trimmed = clean.trim();
     if (!trimmed) continue;
-    const header = trimmed.match(/^\[([^\]]+)\]$/);
-    if (header) {
-      section = header[1].trim();
-      inArray = false;
-      continue;
+    if (!inArray) {
+      const header = trimmed.match(/^\[([^\]]+)\]$/);
+      if (header) {
+        section = header[1].trim();
+        inArray = false;
+        continue;
+      }
     }
     if (section === "project") {
       if (inArray) {
         out.push(trimmed);
-        if (trimmed.includes("]")) inArray = false;
+        if (hasUnquotedCloseBracket(trimmed)) inArray = false;
         continue;
       }
       const depMatch = trimmed.match(/^dependencies\s*=\s*(\[.*)$/);
       if (depMatch) {
         out.push(depMatch[1]);
-        if (!depMatch[1].includes("]")) inArray = true;
+        if (!hasUnquotedCloseBracket(depMatch[1])) inArray = true;
       }
     } else if (section === "tool.poetry.dependencies") {
       if (!/^python\s*=/.test(trimmed)) out.push(trimmed);
     } else if (section === "tool.flit.metadata") {
       if (inArray) {
         out.push(trimmed);
-        if (trimmed.includes("]")) inArray = false;
+        if (hasUnquotedCloseBracket(trimmed)) inArray = false;
         continue;
       }
       const reqMatch = trimmed.match(/^requires\s*=\s*(\[.*)$/);
       if (reqMatch) {
         out.push(reqMatch[1]);
-        if (!reqMatch[1].includes("]")) inArray = true;
+        if (!hasUnquotedCloseBracket(reqMatch[1])) inArray = true;
       }
     }
   }
   return out.join("\n");
 }
 
+function hasStaticPyprojectRuntimeDeps(text: string): boolean {
+  const chunk = extractPyprojectRuntimeDeps(text);
+  if (!chunk.trim()) return false;
+  // Empty `[project] dependencies = []` or `[tool.flit.metadata] requires = []` (e.g. `uv init`
+  // default) carries no quoted dependency entries and must not suppress sibling requirements*.txt
+  // or the source-import check. Poetry dependencies use `pkg = ...` lines (single `=`, not `==`).
+  return /["'][^"']+["']/.test(chunk) || /^[A-Za-z0-9._-]+\s*=(?!=)/m.test(chunk);
+}
+
+// The modules go.mod requires directly. An `// indirect` requirement is a dependency of a dependency,
+// which says nothing about what the module itself does: a CLI that pulls in a registry client gets
+// its HTTP router too.
 function extractGoModRequires(text: string): string {
   const out: string[] = [];
   const lines = text.split("\n");
   let inBlock = false;
   for (const raw of lines) {
+    if (/\/\/\s*indirect\b/.test(raw)) continue;
     const clean = raw.replace(/\/\/.*$/, "").trim();
     if (!clean) continue;
     if (inBlock) {
@@ -1108,48 +1336,156 @@ function extractRuntimeManifestChunk(rel: string, text: string): string {
   return text;
 }
 
-function manifestBlobFor(tree: string, comp: Component, files: string[]): { runtimeText: string; allText: string; pkg: (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null } {
+function parseTomlStringArray(section: string, key: string): string[] {
+  const m = section.match(new RegExp(`^\\s*${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`, "m"));
+  if (!m) return [];
+  return [...m[1].matchAll(/["']([^"']+)["']/g)].map((x) => x[1].replace(/^\.\//, "").replace(/\/$/, ""));
+}
+
+function cargoGlobMatch(pattern: string, target: string): boolean {
+  const re = new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]+")}$`);
+  return re.test(target);
+}
+
+function cargoWorkspaceSpec(cargoText: string): { hasWorkspace: boolean; members: string[]; exclude: string[] } {
+  const m = cargoText.match(/^\[workspace\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m);
+  if (!m) return { hasWorkspace: false, members: [], exclude: [] };
+  return {
+    hasWorkspace: true,
+    members: parseTomlStringArray(m[1], "members"),
+    exclude: parseTomlStringArray(m[1], "exclude"),
+  };
+}
+
+function manifestsForLanguage(language: Language): string[] {
+  switch (language) {
+    case "py":
+      return ["pyproject.toml", "requirements.txt"];
+    case "go":
+      return ["go.mod"];
+    case "rust":
+      return ["Cargo.toml"];
+    case "java":
+    case "kotlin":
+      return ["pom.xml", "build.gradle", "build.gradle.kts"];
+    case "php":
+      return ["composer.json"];
+    case "ruby":
+      return ["Gemfile"];
+    case "csharp":
+    case "js":
+    case "ts":
+      return [];
+    case "other":
+      return ["pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts", "composer.json", "Gemfile"];
+    default: {
+      const _never: never = language;
+      return _never;
+    }
+  }
+}
+
+function manifestBlobFor(tree: string, comp: Component, files: string[], foldedMemberDirs: string[] = []): { runtimeText: string; allText: string; pkg: (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null; pyProjectHasStaticDeps: boolean } {
   const dir = comp.path === "." ? tree : join(tree, comp.path);
-  const pkg = readPackageJson(dir) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null;
+  const isJsComp = comp.language === "js" || comp.language === "ts" || comp.manifest?.endsWith("package.json");
+  const pkg = isJsComp ? (readPackageJson(dir) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null) : null;
   if (pkg) {
-    const runtimeDeps = Object.keys((pkg.dependencies as Record<string, string> | undefined) ?? {}).join("\n");
-    const devDeps = Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {}).join("\n");
-    const peerDeps = Object.keys((pkg.peerDependencies as Record<string, string> | undefined) ?? {}).join("\n");
-    return { runtimeText: runtimeDeps, allText: `${runtimeDeps}\n${devDeps}\n${peerDeps}`, pkg };
+    const runtimeSet = new Set(Object.keys((pkg.dependencies as Record<string, string> | undefined) ?? {}));
+    const devSet = new Set(Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {}));
+    const peerSet = new Set(Object.keys((pkg.peerDependencies as Record<string, string> | undefined) ?? {}));
+    for (const mdir of foldedMemberDirs) {
+      const mpkg = readPackageJson(join(tree, mdir)) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null;
+      if (!mpkg) continue;
+      for (const d of Object.keys((mpkg.dependencies as Record<string, string> | undefined) ?? {})) runtimeSet.add(d);
+      for (const d of Object.keys((mpkg.devDependencies as Record<string, string> | undefined) ?? {})) devSet.add(d);
+      for (const d of Object.keys((mpkg.peerDependencies as Record<string, string> | undefined) ?? {})) peerSet.add(d);
+    }
+    const runtimeDeps = [...runtimeSet].join("\n");
+    const devDeps = [...devSet].join("\n");
+    const peerDeps = [...peerSet].join("\n");
+    return { runtimeText: runtimeDeps, allText: `${runtimeDeps}\n${devDeps}\n${peerDeps}`, pkg, pyProjectHasStaticDeps: false };
   }
   const candidates: string[] = [];
   if (comp.manifest && exists(join(tree, comp.manifest))) candidates.push(comp.manifest);
-  for (const name of ["pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts", "composer.json", "Gemfile"]) {
+  for (const name of manifestsForLanguage(comp.language)) {
     const rel = comp.path === "." ? name : `${comp.path}/${name}`;
     if (!candidates.includes(rel) && exists(join(tree, rel))) candidates.push(rel);
   }
   // Include .csproj files under the component for .NET solutions.
-  for (const f of files) {
-    if ((comp.path === "." || f.startsWith(`${comp.path}/`)) && /\.(?:cs|fs|vb)proj$/.test(f) && !candidates.includes(f)) {
-      candidates.push(f);
+  if (comp.language === "csharp" || comp.language === "other") {
+    for (const f of files) {
+      if ((comp.path === "." || f.startsWith(`${comp.path}/`)) && /\.(?:cs|fs|vb)proj$/.test(f) && !candidates.includes(f)) {
+        candidates.push(f);
+      }
     }
   }
   const selected = candidates.slice(0, 12);
   const allChunks: string[] = [];
   const runtimeChunks: string[] = [];
+  let pyProjectHasStaticDeps = false;
+  if (comp.language === "py") {
+    const pyproj = selected.find((rel) => /(?:^|\/)pyproject\.toml$/i.test(rel));
+    if (pyproj) {
+      const text = readText(join(tree, pyproj));
+      pyProjectHasStaticDeps = hasStaticPyprojectRuntimeDeps(text);
+    }
+  }
   for (const rel of selected) {
     const text = readText(join(tree, rel));
     allChunks.push(text);
+    // When pyproject.toml declares static non-empty runtime dependencies, a sibling requirements.txt
+    // is commonly a dev/test environment file (e.g. installing uvicorn for test fixtures) rather
+    // than the package's own runtime dependencies. When pyproject.toml uses dynamic dependencies,
+    // an empty `dependencies = []` array (e.g. `uv init`), or omits runtime dependencies, keep
+    // requirements.txt so services declaring deps there aren't lost.
+    if (pyProjectHasStaticDeps && /(?:^|\/)requirements[^/]*\.txt$/i.test(rel)) continue;
     const runtimeChunk = extractRuntimeManifestChunk(rel, text);
     if (runtimeChunk) runtimeChunks.push(runtimeChunk);
   }
-  return { runtimeText: runtimeChunks.join("\n"), allText: allChunks.join("\n"), pkg: null };
+  return { runtimeText: runtimeChunks.join("\n"), allText: allChunks.join("\n"), pkg: null, pyProjectHasStaticDeps };
 }
 
-export function detectBackingStores(tree: string, comp: Component, files: string[], policy: LoadedPolicy | null = null): string[] {
+// Whether a store or vendor client is named as a package rather than as the host or org/owner
+// segment of a VCS module path: `github.com/minio/sha256-simd` is a hashing library published by
+// the `minio` org, and `go.mongodb.org/other` names a host, while `@redis/client`, `rabbitmq/amqp`,
+// `github.com/minio/minio-go/v7`, `github.com/aws/aws-sdk-go/service/s3/s3manager`,
+// `github.com/jackc/pgx/pgxpool`, and `github.com/segmentio/kafka-go/sasl` are real clients.
+const VCS_HOST_SEG = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
+
+function namesPackage(re: RegExp, text: string): boolean {
+  const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+  for (const m of text.matchAll(g)) {
+    const start = m.index!;
+    const end = start + m[0].length;
+    let tokStart = start;
+    while (tokStart > 0 && !/[\s"'`<>()[\]{},;:=]/.test(text[tokStart - 1])) tokStart--;
+    let tokEnd = end;
+    while (tokEnd < text.length && !/[\s"'`<>()[\]{},;:=]/.test(text[tokEnd])) tokEnd++;
+    const token = text.slice(tokStart, tokEnd);
+    const segs = token.split("/");
+    if (segs.length >= 2 && VCS_HOST_SEG.test(segs[0]) && !m[0].includes("/")) {
+      const hostEnd = tokStart + segs[0].length;
+      if (start < hostEnd) continue;
+      if (segs.length >= 3) {
+        const ownerStart = hostEnd + 1;
+        const ownerEnd = ownerStart + segs[1].length;
+        if (start >= ownerStart && end <= ownerEnd && !/^v\d+$/.test(segs[2])) continue;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+export function detectBackingStores(tree: string, comp: Component, files: string[], policy: LoadedPolicy | null = null, foldedMemberDirs: string[] = []): string[] {
   const found = new Set<string>();
   const resolved = componentPolicy(policy, comp.id);
   for (const s of resolved.backingStores) found.add(s);
-  const { runtimeText } = manifestBlobFor(tree, comp, files);
+  const { runtimeText } = manifestBlobFor(tree, comp, files, foldedMemberDirs);
   for (const p of BACKING_STORE_PATTERNS) {
-    if (p.re.test(runtimeText)) found.add(p.store);
+    if (namesPackage(p.re, runtimeText)) found.add(p.store);
   }
-  const artifacts = structuralArtifacts(files, comp.path);
+  const artifacts = structuralArtifacts(files, comp.path, [], [], tree);
   for (const cf of artifacts.composeFiles) {
     const text = readText(join(tree, cf));
     for (const p of BACKING_STORE_PATTERNS) {
@@ -1159,13 +1495,13 @@ export function detectBackingStores(tree: string, comp: Component, files: string
   return [...found].sort();
 }
 
-export function detectExternalApis(tree: string, comp: Component, files: string[], policy: LoadedPolicy | null = null): string[] {
+export function detectExternalApis(tree: string, comp: Component, files: string[], policy: LoadedPolicy | null = null, foldedMemberDirs: string[] = []): string[] {
   const found = new Set<string>();
   const resolved = componentPolicy(policy, comp.id);
   if (resolved.externalApis === "none") return [];
-  const { runtimeText } = manifestBlobFor(tree, comp, files);
+  const { runtimeText } = manifestBlobFor(tree, comp, files, foldedMemberDirs);
   for (const v of EXTERNAL_VENDOR_SDKS) {
-    if (v.re.test(runtimeText)) found.add(v.vendor);
+    if (namesPackage(v.re, runtimeText)) found.add(v.vendor);
   }
   return [...found].sort();
 }
@@ -1177,6 +1513,50 @@ function makeSettleHint(compId: string, reason: string): SettleBy {
   };
 }
 
+// Strips Go line comments, block comments, raw string literals, quoted strings, and rune literals
+// so doc examples like `// http.ListenAndServe(":3333", r)` are never mistaken for live server code.
+export function stripGoCommentsAndStrings(src: string): string {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < src.length && src[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      i += 2;
+      out += " ";
+      continue;
+    }
+    if (ch === "`") {
+      i++;
+      while (i < src.length && src[i] !== "`") i++;
+      i++;
+      out += " ";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      i++;
+      while (i < src.length && src[i] !== q) {
+        if (src[i] === "\\") i++;
+        i++;
+      }
+      i++;
+      out += " ";
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 export function classifyComponentArchetype(
   tree: string,
   comp: Component,
@@ -1184,10 +1564,11 @@ export function classifyComponentArchetype(
   contract: ContractCommand[] = [],
   policy: LoadedPolicy | null = null,
   otherComponentDirs: string[] = [],
+  foldedMemberDirs: string[] = [],
 ): ArchetypeClassification {
   const resolved = componentPolicy(policy, comp.id);
-  const backingStores = detectBackingStores(tree, comp, files, policy);
-  const externalApis = detectExternalApis(tree, comp, files, policy);
+  const backingStores = detectBackingStores(tree, comp, files, policy, foldedMemberDirs);
+  const externalApis = detectExternalApis(tree, comp, files, policy, foldedMemberDirs);
 
   if (resolved.archetype) {
     const archetype = resolved.archetype;
@@ -1205,9 +1586,9 @@ export function classifyComponentArchetype(
     };
   }
 
-  const artifacts = structuralArtifacts(files, comp.path, otherComponentDirs);
+  const artifacts = structuralArtifacts(files, comp.path, otherComponentDirs, [], tree);
   const ownedFiles = componentFiles(files, comp.path, otherComponentDirs);
-  const { runtimeText, allText, pkg } = manifestBlobFor(tree, comp, ownedFiles);
+  const { runtimeText, allText, pkg, pyProjectHasStaticDeps } = manifestBlobFor(tree, comp, ownedFiles, foldedMemberDirs);
 
   const serviceSignals: string[] = [];
   const appSignals: string[] = [];
@@ -1220,35 +1601,123 @@ export function classifyComponentArchetype(
   if (resolved.backingStores.length > 0) serviceSignals.push(`policy backingStores (${resolved.backingStores.join(", ")})`);
   if (artifacts.migrations.length > 0) serviceSignals.push(`database migrations (${artifacts.migrations[0]})`);
   if (artifacts.composeFiles.length > 0) serviceSignals.push(`compose file (${artifacts.composeFiles[0]})`);
-  if (artifacts.apiSpecs.length > 0) serviceSignals.push(`API spec (${artifacts.apiSpecs[0]})`);
-  if (artifacts.dockerfiles.some((df) => /^\s*(?:EXPOSE|CMD|ENTRYPOINT)\b/m.test(readText(join(tree, df))))) {
-    serviceSignals.push(`runnable Dockerfile (${artifacts.dockerfiles[0]})`);
+  // Config/plugin JSON Schemas (*.schema.json) are used by editors, CLIs, and libraries, not only
+  // network services; protobuf specs indicate a service only when a .proto declares a `service` block.
+  const serviceApiSpec = artifacts.apiSpecs.find((f) => {
+    if (/\.schema\.json$/i.test(f)) return false;
+    if (/\.proto$/i.test(f)) return /\bservice\s+[A-Za-z_]\w*\s*\{/.test(readText(join(tree, f)));
+    return true;
+  });
+  if (serviceApiSpec) serviceSignals.push(`API spec (${serviceApiSpec})`);
+  // A Dockerfile that exposes a port or checks its own health runs something to serve; an ENTRYPOINT
+  // or CMD alone doesn't say so, since a CLI's image has one too (`CMD ["--help"]`).
+  const servingDockerfile = artifacts.dockerfiles
+    .map((df) => ({ df, m: readText(join(tree, df)).match(/^\s*(EXPOSE|HEALTHCHECK)\b/m) }))
+    .find((x) => x.m !== null);
+  if (servingDockerfile) {
+    const what = servingDockerfile.m![1] === "EXPOSE" ? "exposes a port" : "declares a healthcheck";
+    serviceSignals.push(`Dockerfile that ${what} (${servingDockerfile.df})`);
   }
   if (contract.some((c) => c.component === comp.id && c.kind === "start")) {
     serviceSignals.push("contract start command");
   }
 
   if (pkg) {
-    const runtimeDeps = Object.keys((pkg.dependencies as Record<string, string> | undefined) ?? {});
-    const devDeps = Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {});
+    const memberPkgs = foldedMemberDirs
+      .map((mdir) => readPackageJson(join(tree, mdir)) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null)
+      .filter((m): m is ReturnType<typeof readPackageJson> & Record<string, unknown> => m !== null);
+    const runtimeDeps = [...new Set([
+      ...Object.keys((pkg.dependencies as Record<string, string> | undefined) ?? {}),
+      ...memberPkgs.flatMap((m) => Object.keys((m.dependencies as Record<string, string> | undefined) ?? {})),
+    ])];
+    const devDeps = [...new Set([
+      ...Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {}),
+      ...memberPkgs.flatMap((m) => Object.keys((m.devDependencies as Record<string, string> | undefined) ?? {})),
+    ])];
     const peerDeps = Object.keys((pkg.peerDependencies as Record<string, string> | undefined) ?? {});
     const scripts = (pkg.scripts as Record<string, string> | undefined) ?? {};
+    const memberHasStart = memberPkgs.some((m) => {
+      const ms = (m.scripts as Record<string, string> | undefined) ?? {};
+      return Boolean(ms.start);
+    });
+    const memberHasBin = memberPkgs.some((m) => Boolean(m.bin && (typeof m.bin === "string" || Object.keys(m.bin as Record<string, string>).length > 0)));
 
-    const svcDep = runtimeDeps.find((d) => NODE_SERVICE_DEPS.has(d));
-    if (svcDep) serviceSignals.push(`runtime server dependency (${svcDep})`);
+    const hasBin = Boolean(pkg.bin && (typeof pkg.bin === "string" || Object.keys(pkg.bin as Record<string, string>).length > 0)) || memberHasBin;
+    const hasExportsOrTypes = Boolean(pkg.exports || pkg.types || pkg.typings || peerDeps.length > 0);
+    // `ws` is used by both WebSocket clients (SDKs, CLIs) and WebSocket servers. Count it as a
+    // runtime server dependency only when server usage or a non-library/non-CLI `start` script exists.
+    let hasWsServer = false;
+    if (runtimeDeps.includes("ws")) {
+      if (!hasBin && !hasExportsOrTypes && Boolean(scripts.start || memberHasStart)) {
+        hasWsServer = true;
+      } else {
+        let wsBytes = 0;
+        const MAX_WS_SCAN_BYTES = 16 * 1024 * 1024;
+        for (const f of ownedFiles) {
+          if (!/\.[cm]?[jt]sx?$/i.test(f) || isTestFile(f) || isNonProductPath(comp.path === "." ? f : f.slice(comp.path.length + 1))) continue;
+          if (wsBytes >= MAX_WS_SCAN_BYTES) break;
+          const text = readText(join(tree, f));
+          wsBytes += text.length;
+          if (fileUsesWsServer(text)) {
+            hasWsServer = true;
+            break;
+          }
+        }
+      }
+    }
+    const svcDep = runtimeDeps.find((d) => NODE_SERVICE_DEPS.has(d)) ?? (hasWsServer ? "ws" : undefined);
+    // A published npm framework/SDK library with `exports` + `peerDependencies` and no `start`
+    // script or deployment artifacts (e.g. a CMS/GraphQL toolkit depending on `@apollo/server`)
+    // is a library rather than a standalone runnable service.
+    const isPublishedFrameworkLib =
+      Boolean(pkg.exports && peerDeps.length > 0) &&
+      !scripts.start &&
+      !memberHasStart &&
+      artifacts.composeFiles.length === 0 &&
+      !servingDockerfile &&
+      !contract.some((c) => c.component === comp.id && c.kind === "start");
+    if (svcDep && !isPublishedFrameworkLib) serviceSignals.push(`runtime server dependency (${svcDep})`);
+    const isElectronApp = Boolean(
+      runtimeDeps.includes("electron") ||
+        /\belectron\b/.test(scripts.start ?? "") ||
+        (devDeps.includes("electron") && (pkg.private === true || !hasExportsOrTypes)),
+    );
     const appDep = runtimeDeps.find((d) => NODE_APP_DEPS.has(d));
-    if (appDep) appSignals.push(`runtime app dependency (${appDep})`);
-    if (runtimeDeps.includes("react-dom") && !pkg.exports && !pkg.main && !peerDeps.length) {
+    if (isElectronApp) appSignals.push("Electron desktop app");
+    else if (appDep) appSignals.push(`runtime app dependency (${appDep})`);
+    const hasWebBundler = [...runtimeDeps, ...devDeps].some((d) => /^(?:webpack|webpack-dev-server|vite|parcel|react-scripts)$/.test(d));
+    const isWebSpaApp = Boolean(
+      runtimeDeps.includes("react-dom") &&
+        !pkg.exports &&
+        !pkg.main &&
+        !pkg.module &&
+        (!peerDeps.length || pkg.private === true || hasWebBundler),
+    );
+    if (isWebSpaApp) {
       appSignals.push("runtime react-dom dependency");
     }
     if (artifacts.appConfigs.length > 0) appSignals.push(`app config (${artifacts.appConfigs[0]})`);
 
-    const hasBin = Boolean(pkg.bin && (typeof pkg.bin === "string" || Object.keys(pkg.bin as Record<string, string>).length > 0));
     if (hasBin) cliSignals.push("package.json bin entry");
     const cliDep = runtimeDeps.find((d) => NODE_CLI_DEPS.has(d));
-    if (cliDep && (hasBin || !svcDep)) cliSignals.push(`CLI dependency (${cliDep})`);
+    // Do not let a helper CLI dep like `yargs` turn a React/Webpack web app or server without a
+    // `bin` entry into a CLI.
+    if (cliDep && (hasBin || (!svcDep && appSignals.length === 0 && !isWebSpaApp))) cliSignals.push(`CLI dependency (${cliDep})`);
 
-    const hasLibraryPackaging = Boolean(pkg.exports || pkg.main || pkg.module || pkg.types || pkg.typings || peerDeps.length > 0);
+    // A runnable server with `start` + server dep/backing store whose only packaging field is a
+    // compiled entry `"main"` (e.g. `"main": "dist/index.cjs"`) is a runnable service, not a library.
+    const isRunnableMainServer = Boolean(
+      (scripts.start || memberHasStart) &&
+        (Boolean(svcDep) || backingStores.length > 0) &&
+        !pkg.exports &&
+        !pkg.module &&
+        !pkg.types &&
+        !pkg.typings &&
+        peerDeps.length === 0,
+    );
+    // Electron apps declare `"main"` as the Electron entry point rather than an npm library export.
+    const isPrivateApp = pkg.private === true && (isElectronApp || Boolean(appDep) || Boolean(svcDep) || isWebSpaApp);
+    const hasLibraryPackaging = !isElectronApp && !isPrivateApp && !isRunnableMainServer && !isWebSpaApp && Boolean(pkg.exports || pkg.main || pkg.module || pkg.types || pkg.typings || peerDeps.length > 0);
     if (hasLibraryPackaging && !hasBin) {
       const fields: string[] = (["exports", "main", "module", "types", "typings"] as const).filter((k) => Boolean(pkg[k]));
       if (peerDeps.length > 0) fields.push("peerDependencies");
@@ -1256,40 +1725,179 @@ export function classifyComponentArchetype(
     }
     const devScript = ["start", "serve", "dev", "preview"].find((s) => Boolean(scripts[s]));
     const devFramework = devDeps.find((d) => NODE_DEV_APP_DEPS.has(d));
-    if (scripts.start && !hasLibraryPackaging && !hasBin) {
-      serviceSignals.push("package.json start script");
-    } else if (devScript && devFramework && !hasLibraryPackaging && !svcDep && !appDep && !hasBin) {
+    const isFrontendDevStart = Boolean(
+      isWebSpaApp ||
+        (devFramework &&
+          /^(?:vite|react-dom|vue|svelte|storybook|@storybook\/react)$/.test(devFramework) &&
+          !svcDep &&
+          backingStores.length === 0 &&
+          artifacts.composeFiles.length === 0 &&
+          !servingDockerfile &&
+          /\b(?:vite|webpack|react-scripts|parcel|storybook|workspace\s+\S+\s+start)\b/.test(scripts.start ?? "")),
+    );
+    if ((scripts.start || memberHasStart) && (!hasLibraryPackaging || isRunnableMainServer) && !hasBin && !isElectronApp && !isFrontendDevStart) {
+      serviceSignals.push(scripts.start ? "package.json start script" : "workspace member start script");
+    } else if (isFrontendDevStart && !isWebSpaApp && appSignals.length === 0) {
+      appSignals.push(`frontend dev server (${devFramework})`);
+    } else if (devScript && devFramework && !hasLibraryPackaging && !svcDep && !appDep && !isElectronApp && !hasBin && !isFrontendDevStart) {
       ambiguousDevSignals.push(`\`${devScript}\` script with devDependency ${devFramework} and no library packaging or runtime server dependency`);
     }
   } else if (comp.language === "py") {
-    const svcHit = runtimeText.match(PY_SERVICE_DEPS)?.[1];
-    if (svcHit) serviceSignals.push(`Python server dependency (${svcHit})`);
-    const appHit = runtimeText.match(PY_APP_DEPS)?.[1];
-    if (appHit) appSignals.push(`Python app framework (${appHit})`);
-    if (artifacts.appConfigs.some((f) => /(^|\/)manage\.py$/.test(f))) appSignals.push("Django manage.py");
-    if (/^\[project\.scripts\]|^\[tool\.poetry\.scripts\]|console_scripts/m.test(allText)) {
-      cliSignals.push("Python console_scripts entry point");
+    const runner = runtimeText.match(PY_SERVER_RUNNERS)?.[1];
+    const framework = runtimeText.match(PY_SERVICE_DEPS)?.[1];
+    // A package published as a library (`Topic :: Software Development :: Libraries`) that builds on
+    // a web framework, as a framework or an extension does, is a library: it names the framework, but
+    // nothing in it runs a server (even when it ships a helper console_scripts CLI).
+    const publishedLibrary = /^\[build-system\]/m.test(allText) && PY_LIBRARY_CLASSIFIER.test(allText);
+    let svcHit = runner ?? (framework && !(publishedLibrary && serviceSignals.length === 0) ? framework : undefined);
+    // If a server dep came from requirements.txt because pyproject.toml has no static runtime
+    // dependencies (no pyproject.toml, dynamic dependencies, empty `dependencies = []`, or empty
+    // `[project]`), verify non-test Python source files actually import or serve a server
+    // framework/runner before demoting or classifying as a service; only demote when the full
+    // non-test Python tree was scanned.
+    if (svcHit && !pyProjectHasStaticDeps) {
+      const pySources = ownedFiles.filter((f) => f.endsWith(".py") && !isTestFile(f) && !isNonProductPath(comp.path === "." ? f : f.slice(comp.path.length + 1)));
+      if (pySources.length > 0) {
+        let importsServer = false;
+        let bytesRead = 0;
+        let scannedAll = true;
+        const MAX_PY_SCAN_BYTES = 4 * 1024 * 1024;
+        for (const f of pySources) {
+          if (bytesRead >= MAX_PY_SCAN_BYTES) {
+            scannedAll = false;
+            break;
+          }
+          const text = readText(join(tree, f));
+          bytesRead += text.length;
+          if (PY_SERVER_RUNNERS.test(text) || PY_SERVICE_DEPS.test(text)) {
+            importsServer = true;
+            break;
+          }
+        }
+        if (!importsServer && scannedAll) svcHit = undefined;
+      }
     }
-    if (/^\[build-system\]/m.test(allText) && !svcHit && !appHit && !cliSignals.length) {
-      librarySignals.push("Python package [build-system]");
+    if (svcHit) serviceSignals.push(`Python server dependency (${svcHit})`);
+    // Do not classify a Python framework/library repo as an `app` merely because its root workspace
+    // pyproject.toml lists its own published package (e.g. `streamlit` with `[tool.uv.sources]`).
+    const ownPyNames = new Set(
+      [
+        comp.id.toLowerCase(),
+        ...[...allText.matchAll(/^name\s*=\s*["']([^"']+)["']/gm)].map((m) => m[1].toLowerCase()),
+        ...[...allText.matchAll(/^\s*([A-Za-z0-9._-]+)\s*=\s*\{[^}]*\bpath\s*=/gm)].map((m) => m[1].toLowerCase()),
+      ].filter(Boolean),
+    );
+    const appHit = runtimeText.match(PY_APP_DEPS)?.[1];
+    if (appHit && !ownPyNames.has(appHit.toLowerCase())) appSignals.push(`Python app framework (${appHit})`);
+    if (artifacts.appConfigs.some((f) => /(^|\/)manage\.py$/.test(f))) appSignals.push("Django manage.py");
+    const hasConsoleScripts = /^\[project\.scripts\]|^\[tool\.poetry\.scripts\]|console_scripts/m.test(allText);
+    const isFrameworkLib = publishedLibrary && (/Framework ::/.test(allText) || !/Environment :: Console/.test(allText));
+    if (publishedLibrary && !svcHit && !appHit && serviceSignals.length === 0 && (framework || isFrameworkLib || !hasConsoleScripts)) {
+      librarySignals.push(
+        framework
+          ? `Python package [build-system] published as a library (classifiers), built on ${framework} with no server runner, start command or deployment artifact`
+          : "Python package [build-system] published as a library (classifiers)",
+      );
+    } else {
+      if (hasConsoleScripts) cliSignals.push("Python console_scripts entry point");
+      if (/^\[build-system\]/m.test(allText) && !svcHit && !appHit && !hasConsoleScripts) {
+        librarySignals.push("Python package [build-system]");
+      }
     }
   } else if (comp.language === "go") {
     const svcHit = runtimeText.match(GO_SERVICE_DEPS)?.[1];
-    if (svcHit) serviceSignals.push(`Go server dependency (${svcHit})`);
-    const hasHttpListen = ownedFiles
-      .filter((f) => f.endsWith(".go") && !f.endsWith("_test.go"))
-      .slice(0, 20)
-      .some((f) => /\bhttp\.ListenAndServe(?:TLS)?\b|\bgrpc\.NewServer\b/.test(readText(join(tree, f))));
-    if (hasHttpListen) serviceSignals.push("Go HTTP/gRPC server listener");
-    const hasMain = artifacts.entryPoints.some((f) => f.endsWith("main.go")) || ownedFiles.some((f) => f.endsWith(".go") && !f.endsWith("_test.go") && /^package\s+main\b/m.test(readText(join(tree, f))));
     const cliHit = runtimeText.match(GO_CLI_DEPS)?.[1];
+    const isProductGo = (f: string) => {
+      if (!f.endsWith(".go") || f.endsWith("_test.go") || /(^|\/)(?:vendor|testdata|_examples|examples)\//.test(f)) return false;
+      const rel = comp.path === "." ? f : f.slice(comp.path.length + 1);
+      return !isNonProductPath(rel);
+    };
+    const goSourceFiles = ownedFiles.filter((f) => isProductGo(f) && !f.endsWith(".pb.go"));
+    // In Go, `internal/` packages cannot be imported or installed as public binaries by external
+    // callers; `package main` files under `internal/`, `tools/`, `hack/`, or `scripts/` are
+    // repo-internal helper generators, not public CLI entry points.
+    const isCliEntryGo = (f: string) => {
+      if (!isProductGo(f)) return false;
+      const rel = comp.path === "." ? f : f.slice(comp.path.length + 1);
+      return !/(?:^|\/)(?:internal|tools|hack|scripts?)\//.test(rel);
+    };
+    const hasMain =
+      artifacts.entryPoints.some((f) => f.endsWith("main.go") && isCliEntryGo(f)) ||
+      goSourceFiles.some((f) => isCliEntryGo(f) && /^package\s+main\b/m.test(readText(join(tree, f))));
+    // Check server listeners across all non-test, non-generated, non-satellite Go files (stripping
+    // comments and string literals so doc comments like `// http.ListenAndServe(":3333", r)` never
+    // trigger false service classifications).
+    let hasServerListen = false;
+    let scannedAllGo = true;
+    let bytesScanned = 0;
+    const MAX_GO_LISTEN_BYTES = 16 * 1024 * 1024;
+    for (const f of goSourceFiles) {
+      if (bytesScanned >= MAX_GO_LISTEN_BYTES) {
+        scannedAllGo = false;
+        break;
+      }
+      const raw = readText(join(tree, f));
+      bytesScanned += raw.length;
+      if (!/(?:\.ListenAndServe(?:TLS)?\s*\(|\bhttp\.Serve(?:TLS)?\s*\(|\bgrpc\.NewServer\s*\()/.test(raw)) continue;
+      const code = stripGoCommentsAndStrings(raw);
+      if (/\.ListenAndServe(?:TLS)?\s*\(|\bhttp\.Serve(?:TLS)?\s*\(|\bgrpc\.NewServer\s*\(/.test(code)) {
+        hasServerListen = true;
+        break;
+      }
+    }
+    const hasExternalServiceAnchor =
+      Boolean(resolved.servicesFile) ||
+      Boolean(resolved.readinessProbe) ||
+      resolved.backingStores.length > 0 ||
+      artifacts.migrations.length > 0 ||
+      artifacts.composeFiles.length > 0 ||
+      Boolean(servingDockerfile) ||
+      contract.some((c) => c.component === comp.id && c.kind === "start");
+    // Pure Go libraries and .proto-only schema modules have no non-satellite `package main` and no
+    // server listener; client-only CLIs (cobra/urfave/cli) using grpc as a client also have no
+    // server listener. Never classify either as a runnable network service.
+    const isPureGoLibrary = !hasMain && !hasServerListen && !hasExternalServiceAnchor;
+    const isGrpcClientOnlyOnCli =
+      Boolean(cliHit) &&
+      scannedAllGo &&
+      !hasServerListen &&
+      (!svcHit || svcHit === "google.golang.org/grpc") &&
+      !hasExternalServiceAnchor;
+    if (isPureGoLibrary || isGrpcClientOnlyOnCli) {
+      for (let i = serviceSignals.length - 1; i >= 0; i--) {
+        if (serviceSignals[i].startsWith("API spec (") && serviceSignals[i].includes(".proto)")) serviceSignals.splice(i, 1);
+      }
+    } else {
+      if (svcHit && (hasMain || hasServerListen || hasExternalServiceAnchor)) serviceSignals.push(`Go server dependency (${svcHit})`);
+      if (hasServerListen && (hasMain || hasExternalServiceAnchor)) serviceSignals.push("Go HTTP/gRPC server listener");
+    }
     if (cliHit) cliSignals.push(`Go CLI dependency (${cliHit})`);
     if (hasMain && serviceSignals.length === 0) cliSignals.push("Go main package entry point");
     if (!hasMain && serviceSignals.length === 0) librarySignals.push("Go library module (no package main)");
   } else if (comp.language === "rust") {
     const svcHit = runtimeText.match(RUST_SERVICE_DEPS)?.[1];
     if (svcHit) serviceSignals.push(`Rust server crate (${svcHit})`);
-    const hasMainRs = artifacts.entryPoints.some((f) => f.endsWith("src/main.rs")) || /^\[\[bin\]\]/m.test(allText);
+    const compDir = comp.path === "." ? tree : join(tree, comp.path);
+    const rootCargo = exists(join(compDir, "Cargo.toml")) ? readText(join(compDir, "Cargo.toml")) : "";
+    const ws = cargoWorkspaceSpec(rootCargo);
+    // Ignore nested src/main.rs files under tests/, excluded/non-member Cargo workspace paths, or
+    // nested non-workspace crates explicitly marked publish = false.
+    const rustMainEntries = artifacts.entryPoints.filter((f) => {
+      if (!f.endsWith("src/main.rs")) return false;
+      const rel = comp.path === "." ? f : f.slice(comp.path.length + 1);
+      if (rel === "src/main.rs") return true;
+      const crateDir = rel.replace(/\/src\/main\.rs$/, "");
+      if (/^tests?(?:\/|$)/.test(crateDir)) return false;
+      if (ws.hasWorkspace) {
+        if (ws.exclude.some((p) => cargoGlobMatch(p, crateDir))) return false;
+        if (ws.members.length > 0 && !ws.members.some((p) => cargoGlobMatch(p, crateDir))) return false;
+        return true;
+      }
+      const nestedCargoPath = join(compDir, crateDir, "Cargo.toml");
+      if (exists(nestedCargoPath) && /^\s*publish\s*=\s*false\b/m.test(readText(nestedCargoPath))) return false;
+      return true;
+    });
+    const hasMainRs = rustMainEntries.length > 0 || /^\[\[bin\]\]/m.test(allText);
     const hasLibRs = artifacts.entryPoints.some((f) => f.endsWith("src/lib.rs")) || /^\[lib\]/m.test(allText);
     const cliHit = runtimeText.match(RUST_CLI_DEPS)?.[1];
     if (cliHit) cliSignals.push(`Rust CLI crate (${cliHit})`);
@@ -1437,10 +2045,17 @@ export function classifyProfileArchetypes(
   contract: ContractCommand[] = [],
   policy: LoadedPolicy | null = null,
 ): Record<string, ArchetypeClassification> {
-  const dirs = profile.components.map((c) => c.path);
+  // Exclude other components, satellites (e.g. packages/docs), and excluded units when scanning a
+  // parent component's structural artifacts so a docs site never leaks into a library root.
+  const excludedDirs = [
+    ...profile.components.map((c) => c.path),
+    ...profile.satellites.filter((s) => s.path !== ".").map((s) => s.path),
+    ...(profile.units ?? []).filter((u) => u.placement === "excluded" && u.path !== ".").map((u) => u.path),
+  ];
   const out: Record<string, ArchetypeClassification> = {};
   for (const c of profile.components) {
-    out[c.id] = classifyComponentArchetype(tree, c, files, contract, policy, dirs);
+    const foldedMemberDirs = (profile.members ?? []).filter((m) => m.of === c.path).map((m) => m.path);
+    out[c.id] = classifyComponentArchetype(tree, c, files, contract, policy, excludedDirs, foldedMemberDirs);
   }
   return out;
 }

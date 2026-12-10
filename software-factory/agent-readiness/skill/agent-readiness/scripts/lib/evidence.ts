@@ -30,10 +30,11 @@ export function registryValuesOf(audit: Pick<Audit, "environment">): string[] {
 // command, run the same way. A replay result and a later diagnostic run on the host stay separate,
 // since a replay outranks a host run (score.ts). A row with no command and no condition, such as a
 // recorded observation, is a result of its own and has no key.
-export function evidenceKey(e: Pick<Evidence, "checkId" | "condition" | "component" | "contractId" | "command" | "cwd" | "where">): string | null {
+export function evidenceKey(e: Pick<Evidence, "checkId" | "condition" | "component" | "contractId" | "command" | "cwd" | "where" | "canary">): string | null {
   if (!e.contractId && !e.command && !e.condition) return null;
   const lane = e.where === "container" || e.where === "fresh_copy" || e.where === "disposable_vm" ? "replay" : e.where;
-  return [e.checkId, e.condition ?? "", e.component ?? "*", e.contractId ?? e.command ?? "", e.contractId ? "" : (e.cwd ?? ""), lane].join("\u0000");
+  const canaryKind = e.canary ? `canary:${e.canary.kind ?? "typecheck"}` : "";
+  return [e.checkId, e.condition ?? "", e.component ?? "*", e.contractId ?? e.command ?? "", e.contractId ? "" : (e.cwd ?? ""), lane, canaryKind].join("\u0000");
 }
 
 // A new result for a key supersedes the one before it, so scoring, counts and the report read only
@@ -56,7 +57,46 @@ export function addEvidence(audit: Audit, e: Omit<Evidence, "id" | "at" | "super
     ...(e.attribution ? { attribution: { ...e.attribution, detail: clean(e.attribution.detail) } } : {}),
   };
   const key = evidenceKey(ev);
-  if (key) for (const old of audit.evidence) if (!old.supersededBy && evidenceKey(old) === key) old.supersededBy = ev.id;
+  const activeContractIds = new Set((audit.contract ?? []).map((c) => c.id));
+  const evLane = ev.where === "container" || ev.where === "fresh_copy" || ev.where === "disposable_vm" ? "replay" : ev.where;
+  const evCanary = ev.canary ? `canary:${ev.canary.kind ?? "typecheck"}` : "";
+  const replacedCommands = new Set(ev.contractId ? (audit.contract?.find((c) => c.id === ev.contractId)?.replaces ?? []) : []);
+  if (key) {
+    for (const old of audit.evidence) {
+      if (old.supersededBy) continue;
+      if (evidenceKey(old) === key) {
+        old.supersededBy = ev.id;
+        continue;
+      }
+      // When `contract add` replaces an old command, the new command gets a fresh `contractId`
+      // while the replaced command is no longer in `audit.contract`. Supersede the retired
+      // command's prior evidence for the same check, condition, component, and lane so stale
+      // failures don't linger in the report or score after re-replay.
+      if (
+        ev.contractId &&
+        old.contractId &&
+        old.contractId !== ev.contractId &&
+        !activeContractIds.has(old.contractId) &&
+        old.checkId === ev.checkId &&
+        (old.condition ?? "") === (ev.condition ?? "") &&
+        (old.component ?? "*") === (ev.component ?? "*") &&
+        (old.where === "container" || old.where === "fresh_copy" || old.where === "disposable_vm" ? "replay" : old.where) === evLane &&
+        (old.canary ? `canary:${old.canary.kind ?? "typecheck"}` : "") === evCanary
+      ) {
+        old.supersededBy = ev.id;
+        continue;
+      }
+      if (
+        replacedCommands.size > 0 &&
+        old.condition === "clean.offline" &&
+        (old.component ?? "*") === (ev.component ?? "*") &&
+        old.command &&
+        replacedCommands.has(old.command)
+      ) {
+        old.supersededBy = ev.id;
+      }
+    }
+  }
   audit.evidence.push(ev);
   return ev;
 }

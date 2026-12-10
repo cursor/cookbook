@@ -321,7 +321,7 @@ describe("S9: a maintainer corrects a wrong discovered command in a committed co
 });
 
 describe("S10: proof on a cloud VM says what it proves, and a missing signal shows", () => {
-  const CLOUD_VM: VmDetection = { kind: "cursor_cloud_agent", label: "a Cursor Cloud Agent VM", signals: ["/exec-daemon", "CLOUD_AGENT_INJECTED_SECRET_NAMES"] };
+  const CLOUD_VM: VmDetection = { kind: "cursor_cloud_agent", label: "a Cursor Cloud Agent VM", signals: ["a cloud agent pod cgroup"] };
   const DECLARED_VM: VmDetection = { kind: "declared", label: "a machine the user declared disposable", signals: ['declared by the user ("throwaway VM")'] };
 
   test("auto-detected cloud VM runs cleanly without host_mode finding, while a user-declared VM keeps host_mode", { timeout: 5 * 60 * 1000 }, async () => {
@@ -346,7 +346,7 @@ describe("S10: proof on a cloud VM says what it proves, and a missing signal sho
   });
 
   test("a Linux machine the audit can't classify logs the question; a detected machine, another OS or detection off logs none", () => {
-    const probe = (env: NodeJS.ProcessEnv, platform = "linux", daemon = false) => ({ env, platform, isFile: (f: string) => daemon && f.startsWith("/exec-daemon/"), isSocket: () => false, read: () => "" });
+    const probe = (env: NodeJS.ProcessEnv, platform = "linux", detected = false) => ({ env: detected ? { ...env, CURSOR_CLOUD_AGENT: "1" } : env, platform, isFile: () => false, isSocket: () => false, read: () => "" });
     assert.match(unclearMachineNote(probe({})) ?? "", /can't tell whether this machine is disposable\. Ask the user once/);
     assert.equal(unclearMachineNote(probe({}, "linux", true)), null, "a sign is enough, so there is nothing to ask");
     assert.equal(unclearMachineNote(probe({}, "darwin")), null);

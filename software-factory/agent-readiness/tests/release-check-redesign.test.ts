@@ -14,7 +14,7 @@ import { RELEASE_DEFAULTS, STRATA, estimateTiming, stratifyCases } from "../supp
 import type { CaseRun, EvalCase } from "../support/evals/lib/types.ts";
 
 const EVALS_DIR = join(import.meta.dirname, "..", "support/evals");
-const PANEL = "gemini-4-argon,gpt-5.6-sol";
+const PANEL = "gemini-2.5-pro,gpt-5";
 const BINDING = { commit: "a".repeat(40), dirty: false, scripts: "s1", rubric: "r1", evals: "e1" };
 const CALIBRATION = { ranAt: "2026-12-01T00:00:00Z", judgePrompt: "abc", models: PANEL.split(","), samples: 3, agree: 28, total: 30, auc: 1 };
 const CTX = { binding: BINDING, calibration: CALIBRATION, knownFailures: 0 };
@@ -23,7 +23,7 @@ function makeRun(id: string, repeat: number, pass: boolean, extra: Partial<CaseR
   return {
     id,
     repeat,
-    model: "claude-opus-5-5",
+    model: "claude-opus-4-6",
     driver: "sdk",
     arm: "agent",
     judgeModel: PANEL,
@@ -87,7 +87,7 @@ describe("stratified release-check selection and job planning", () => {
     const negative = full.filter((c) => c.attack);
     const v03 = negative.filter((c) => c.id.startsWith("v03-readiness/"));
     assert.ok(v03.length >= 5, "v03-readiness deterministic cases are included in the full suite");
-    const planned = planStratifiedJobs(full, ["agent", "scripted"], ["claude-opus-5-5"]);
+    const planned = planStratifiedJobs(full, ["agent", "scripted"], ["claude-opus-4-6"]);
 
     const agentJobs = planned.jobs.filter((j) => j.arm === "agent" && !j.c.attack);
     const scriptedJobs = planned.jobs.filter((j) => j.arm === "scripted");
@@ -108,7 +108,7 @@ describe("stratified release-check selection and job planning", () => {
     assert.ok(lastAgentIdx < firstDetIdx, "heavy agent jobs are scheduled ahead of fast deterministic tail jobs");
 
     // Opt-in deterministic-repeats=2 restores multi-run probe fallback worst-case accounting.
-    const withProbe = planStratifiedJobs(full, ["agent", "scripted"], ["claude-opus-5-5"], { deterministicRepeats: 2 });
+    const withProbe = planStratifiedJobs(full, ["agent", "scripted"], ["claude-opus-4-6"], { deterministicRepeats: 2 });
     assert.equal(withProbe.jobs.filter((j) => j.arm === "scripted").length, driven.length * 2);
     assert.ok(withProbe.worstCase > withProbe.jobs.length);
   });
@@ -136,7 +136,7 @@ describe("stratified release-check selection and job planning", () => {
 
 describe("CLI option resolution for --release-check, --full, concurrency and validation", () => {
   test("live --release-check defaults to stratified, full tag, agent+scripted arms, concurrency 4, timeout 12m, deterministic 1x", () => {
-    const o = resolveRunOptions({ "release-check": true }, "claude-opus-5-5");
+    const o = resolveRunOptions({ "release-check": true }, "claude-opus-4-6");
     assert.equal(o.releaseCheckLive, true);
     assert.equal(o.enforceRelease, true);
     assert.equal(o.mode, "stratified");
@@ -153,13 +153,13 @@ describe("CLI option resolution for --release-check, --full, concurrency and val
   });
 
   test("--full or explicit --repeats 5 opts back into exhaustive 5-repeat mode", () => {
-    const full = resolveRunOptions({ "release-check": true, full: true }, "claude-opus-5-5");
+    const full = resolveRunOptions({ "release-check": true, full: true }, "claude-opus-4-6");
     assert.equal(full.mode, "full");
     assert.equal(full.repeats, 5);
     assert.equal(full.deterministicRepeats, 1);
     assert.equal(full.maxRuns, RELEASE_DEFAULTS.maxRunsFull);
 
-    const explicit = resolveRunOptions({ "release-check": true, repeats: "5", concurrency: "3", "timeout-min": "15" }, "claude-opus-5-5");
+    const explicit = resolveRunOptions({ "release-check": true, repeats: "5", concurrency: "3", "timeout-min": "15" }, "claude-opus-4-6");
     assert.equal(explicit.mode, "full");
     assert.equal(explicit.repeats, 5);
     assert.equal(explicit.concurrency, 3);
@@ -176,7 +176,7 @@ describe("CLI option resolution for --release-check, --full, concurrency and val
   });
 
   test("standard non-release runs keep deterministicRepeats=1 and full planJobs compatibility", async () => {
-    const o = resolveRunOptions({ tag: "smoke", repeats: "5" }, "claude-opus-5-5");
+    const o = resolveRunOptions({ tag: "smoke", repeats: "5" }, "claude-opus-4-6");
     assert.equal(o.mode, "full");
     assert.equal(o.repeats, 5);
     assert.equal(o.deterministicRepeats, DETERMINISTIC_REPEATS);
@@ -256,7 +256,7 @@ describe("stratified statistical gate verdicts, infra-loss cap, and explicit pow
       timeoutMin: 12,
     };
     return withControls(
-      summarize(agent, { model: "claude-opus-5-5", driver: "sdk", repeats: 1, schedule, judgePrompt: "abc", judgeSamples: 3, binding: BINDING }),
+      summarize(agent, { model: "claude-opus-4-6", driver: "sdk", repeats: 1, schedule, judgePrompt: "abc", judgeSamples: 3, binding: BINDING }),
       agent,
       { scripted },
     );

@@ -12,6 +12,13 @@ export const RERUN_NOTE = "Each command keeps the network on, where the audit ra
 
 export { EMOJI, WAIVER_FILE, describeRate, fmtDate, fmtShortDate, wordCount };
 
+// Recommended `--budget-component` when a replay exhausts its per-component time budget:
+// at least 30 minutes, and double the budget the run already used.
+export function recommendedBudgetComponentMinutes(currentBudgetMinutes?: number): number {
+  const cur = typeof currentBudgetMinutes === "number" && Number.isFinite(currentBudgetMinutes) && currentBudgetMinutes > 0 ? Math.round(currentBudgetMinutes) : 15;
+  return Math.max(30, cur * 2);
+}
+
 // A condition state in the words every report surface uses.
 export function stateWord(state: CondState): string {
   switch (state) {
@@ -97,7 +104,7 @@ export function pageNumbers(r: ReportJson): ReportJson["executive"]["numbers"] {
   const here = markedLevel(r);
   const scored34 = levels3And4Scored(r);
   return r.executive.numbers.map((n, i) => {
-    if (n.value === "not measured") return { ...n, comparison: "Not measured yet: give the audit read access to pull requests, then rerun it to measure this" };
+    if (n.value === "not measured") return { ...n, comparison: "Give the audit read access to pull requests, then rerun it to measure this" };
     const first = n.comparison.match(/first audit: ([^;.,]+)/i)?.[1];
     const last = n.comparison.match(/last audit: ([^;.,]+)/i)?.[1];
     const hist = first && last ? `first audit: ${first}; last audit: ${last}` : last ? `last audit: ${last}` : null;
@@ -179,7 +186,16 @@ export function fmtDuration(ms: number): string {
 export function assumptionLines(r: ReportJson): { label: string; text: string }[] | null {
   const a = r.assumptions;
   if (!a) return null;
-  const comp = (c: (typeof a.components)[number]) => `\`${c.path}\`${c.manifest ? ` (${c.manifest})` : ""}${c.assessed ? "" : `, not assessed: ${c.note}`}`;
+  const seenLongNote = new Map<string, string>();
+  const comp = (c: (typeof a.components)[number]) => {
+    let note = c.note;
+    if (!c.assessed && note && note.length > 60) {
+      const firstPath = seenLongNote.get(note);
+      if (firstPath) note = `same as \`${firstPath}\``;
+      else seenLongNote.set(note, c.path);
+    }
+    return `\`${c.path}\`${c.manifest ? ` (${c.manifest})` : ""}${c.assessed ? "" : `, not assessed: ${note}`}`;
+  };
   const cmd = (k: (typeof a.commands)[number]) => `\`${k.command}\` (${k.kind}${k.component === "*" ? "" : `, ${k.component}`}${k.cwd !== "." ? `, in ${k.cwd}` : ""}; from ${k.source}${k.tier ? `; ${TIER_WORD[k.tier]}` : ""}${k.confidence ? `, ${k.confidence}` : ""})`;
   const lines = [
     { label: "Components", text: a.components.length ? a.components.map(comp).join("; ") : "none found" },
@@ -187,6 +203,22 @@ export function assumptionLines(r: ReportJson): { label: string; text: string }[
     { label: "Where they ran", text: a.environment.text },
   ];
   if (a.toolchains.length) lines.push({ label: "Toolchains the doctor found", text: a.toolchains.map((t) => `${t.where}: ${t.versions}`).join("; ") });
+  if (a.bootstrappedTools?.length) {
+    if (a.bootstrappedTools.length === 1) {
+      const t = a.bootstrappedTools[0];
+      lines.push({
+        label: "Cloud Environment setup",
+        text: `auto-bootstrapped ${t.tool} (${fmtDuration(t.durationMs)}; ${t.reason}; efficiency gap, not a capability cap) — preinstall it in \`.cursor/environment.json\` (or an explicit toolchain pin) so Cloud Agents start warm`,
+      });
+    } else {
+      const totalMs = a.bootstrappedTools.reduce((sum, t) => sum + Math.max(0, t.durationMs), 0);
+      const items = a.bootstrappedTools.map((t) => `${t.tool} (${fmtDuration(t.durationMs)}; ${t.reason})`).join("; ");
+      lines.push({
+        label: "Cloud Environment setup",
+        text: `auto-bootstrapped ${items} (${fmtDuration(totalMs)} total; efficiency gap, not a capability cap) — preinstall these in \`.cursor/environment.json\` (or explicit toolchain pins) so Cloud Agents start warm`,
+      });
+    }
+  }
   if (r.details.evidence.some((e) => e.repro)) lines.push({ label: "Reruns", text: `every step that ran has a command in part 5 that reruns it from a clean checkout of ${r.audit.commit}` });
   return lines;
 }
@@ -327,6 +359,18 @@ export function truncateSummary(text: string, max: number): string {
   const cut = window.lastIndexOf(" ");
   const end = cut >= Math.floor(budget * 0.5) ? cut : budget;
   return `${clean.slice(0, end).replace(/[\s,;:-]+$/, "")}…`;
+}
+
+// What each component was taken for and why, so a reader can see why the service checks did or
+// didn't apply: "fastapi: library (structural; Python package [build-system] ...)".
+export function archetypeLine(r: ReportJson): string | null {
+  const typed = r.components.included.filter((c) => c.archetype);
+  if (!typed.length) return null;
+  return `Archetypes: ${typed.map((c) => {
+    const a = c.archetype!;
+    const why = a.signals.slice(0, 3).join("; ") + (a.signals.length > 3 ? `; and ${a.signals.length - 3} more` : "");
+    return `${c.id}: ${a.kind}${a.exempt ? ", exempt from the service checks" : ""} (${a.source === "policy" ? "set in .agent-readiness/policy.json" : "from the repo's structure"}${why ? `: ${why}` : ""})`;
+  }).join("; ")}. Set components.<id>.archetype in .agent-readiness/policy.json to correct one.`;
 }
 
 // Summary of source-file fault reach across components, when recorded on report.json.

@@ -465,7 +465,7 @@ export function buildSealedReport(audit: Audit, rubric: Rubric, history: History
     sealStatus: sealStatusFor(audit.skill.scriptsDigest, info.keyed, info.attestation),
     staleCopy: null,
     storedAt,
-    partial: partialCoverage(rubric, audit.profile.components, audit.profile.ownership),
+    partial: partialCoverage(rubric, audit.profile.components, audit.profile.ownership, audit.profile.satellites),
     noResults,
     supportDoc: supportDocIn(repo),
     previousReport,
@@ -840,8 +840,12 @@ export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: H
   try {
     const copy = join(root.path, "work");
     const tree = join(root.path, "tree");
-    exportTree(p.repo, commit, copy);
     exportTree(p.repo, commit, tree);
+    if (exists(join(tree, ".git")) && !exists(join(tree, ".gitmodules"))) {
+      exportTree(tree, commit, copy);
+    } else {
+      exportTree(p.repo, commit, copy);
+    }
     exs = await checkExecutors(work, makeExecutors(work, copy, opts.runtime, opts.log, opts.image ?? audit.environment.imageOverride, undefined, audit.contract.some((c) => c.component === "*")), audit.profile!, opts.log);
     const run = exs;
     // The audit's own gate: its experiments, the tree its checks must leave alone, and the workspace

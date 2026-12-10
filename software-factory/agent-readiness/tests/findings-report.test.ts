@@ -53,7 +53,7 @@ describe("the instruction checker skips what isn't a step for this repo", () => 
       assert.equal(by.get(key)?.category, "skipped", key);
     }
     assert.equal(by.get("README.md:20 npm test")!.category, "replay", "npm runs scripts in a pnpm repo, so its test script is a step to replay");
-    assert.deepEqual([by.get("README.md:20 npm run missing")!.result, by.get("README.md:20 npm run missing")!.reason], ["not_run", by.get("README.md:20 npm run missing")!.reason]);
+    assert.deepEqual([by.get("README.md:20 npm run missing")!.result, by.get("README.md:20 npm run missing")!.reason], ["fail", 'no "missing" script in package.json']);
   });
 
   test("chains, cd, prose mentions, never-do sentences and steps for another checkout", () => {

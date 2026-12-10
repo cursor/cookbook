@@ -8,7 +8,7 @@ import type { CompStates } from "./score.ts";
 import { commandsFor, gatingInstruction, heldForReview } from "./score.ts";
 import { removalAdvice } from "./secrets.ts";
 import type { Audit, CondId, CondState, Component, Effort, Evidence, Fix, Level, OutcomeStats, OutcomesSnapshot, RiskLevel, Roadmap, RoadmapItem, RoadmapRisk, RoadmapStatus, SafetyFinding, Watch } from "./types.ts";
-import { fill, nowIso } from "./util.ts";
+import { fill, nowIso, pinAdvice } from "./util.ts";
 import { verdictOf } from "./verdict.ts";
 import { serviceLabel } from "./diagnose.ts";
 
@@ -38,6 +38,7 @@ interface Candidate {
   vars: Record<string, string | number>;
   evidence: string[];
   title?: string;
+  why?: string;
 }
 
 const EFFORT_ORDER: Record<Effort, number> = { small: 0, medium: 1, large: 2 };
@@ -120,7 +121,7 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
   // A failing repo-wide lint, type-check or build is one fix for the repo, not one per component,
   // for the components it stands in for: those with no command of that kind of their own.
   const repoWide = audit.contract.filter((k) => k.component === "*" && ["build", "lint", "typecheck"].includes(k.kind) && faulted(resultOf(k.id)));
-  const heldByRepoWide = assessed.filter((c) => ctx.states.get(c.id)?.commands.state === "not_met" && repoWide.some((k) => commandsFor(audit.contract, c.id, k.kind).includes(k)));
+  const heldByRepoWide = assessed.filter((c) => ctx.states.get(c.id)?.commands.state === "not_met" && repoWide.some((k) => commandsFor(audit.contract, c.id, k.kind, c.language).includes(k)));
   if (repoWide.length && heldByRepoWide.length) {
     const ev = resultOf(repoWide[0].id);
     out.push({ id: "commands:repo", template: "commands", kind: "fix", component: "*", fixes: heldByRepoWide.map((c) => ({ condition: "commands" as CondId, component: c.id })), vars: { component: "the repo", kinds: [...new Set(repoWide.map((k) => k.kind))].join(" and "), diagnosis: ev?.diagnosis?.detail ?? "the command fails" }, evidence: ev ? [ev.id] : [] });
@@ -133,13 +134,13 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
       out.push({ id: `clean.build:${c.id}`, template: "clean.build", kind: "fix", component: c.id, fixes: [{ condition: "clean.build", component: c.id }], vars: { component: c.id, diagnosis: ev?.diagnosis?.detail ?? "the build failed" }, evidence: ev ? [ev.id] : [] });
     }
     const failedKinds = ["build", "lint", "typecheck", "test"]
-      .flatMap((kind) => commandsFor(audit.contract, c.id, kind))
+      .flatMap((kind) => commandsFor(audit.contract, c.id, kind, c.language))
       .filter((k) => faulted(resultOf(k.id)))
       .map((k) => k.kind);
     if (s["clean.test"].state === "not_met" && s["clean.install"].state !== "not_met") {
       const ev = latestEvidence(audit, (e) => e.kind === "test" && mine(e.component) && faulted(e) && replayed(e));
       const d = ev?.diagnosis;
-      const missing = commandsFor(audit.contract, c.id, "test").length === 0;
+      const missing = commandsFor(audit.contract, c.id, "test", c.language).length === 0;
       const template = missing ? "clean.test:missing" : d?.cause === "service" ? "clean.test:service" : d?.cause === "credential" ? "clean.test:credential" : "clean.test";
       const fixes: Fix[] = [{ condition: "clean.test", component: c.id }];
       if (failedKinds.filter((k) => k !== "test").length === 0) fixes.push({ condition: "commands", component: c.id });
@@ -150,7 +151,7 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
       out.push({ id: `clean.test:${c.id}`, template, kind: "fix", component: c.id, fixes, vars: { component: c.id, service, diagnosis }, evidence: ev ? [ev.id] : s["clean.test"].evidence });
     }
     // Repo-wide lint, type-check and build failures are the commands:repo item above.
-    const ownFailed = ["build", "lint", "typecheck", "test"].flatMap((kind) => commandsFor(audit.contract, c.id, kind)).filter((k) => (k.component === c.id || k.kind === "test") && faulted(resultOf(k.id))).map((k) => k.kind);
+    const ownFailed = ["build", "lint", "typecheck", "test"].flatMap((kind) => commandsFor(audit.contract, c.id, kind, c.language)).filter((k) => (k.component === c.id || k.kind === "test") && faulted(resultOf(k.id))).map((k) => k.kind);
     const otherKinds = ownFailed.filter((k) => k !== "test" || s["clean.test"].state !== "not_met");
     if (s.commands.state === "not_met" && otherKinds.length > 0) {
       const ev = latestEvidence(audit, (e) => mine(e.component) && faulted(e) && e.contractId !== undefined && e.kind !== undefined && otherKinds.includes(e.kind));
@@ -189,7 +190,23 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
       out.push({ id: `faults:${c.id}`, template: "faults", kind: "fix", component: c.id, fixes: [{ condition: "faults", component: c.id }], vars: { component: c.id, planted: mine.length, caught: mine.filter((m) => m.result === "caught").length, files: files.join(", ") || fallbackLocation }, evidence: s.faults.evidence });
     }
     if (goalNeedsFaults && s.faults.state === "unknown" && s["clean.test"].state === "not_met") {
-      out.push({ id: `faults:${c.id}`, template: "faults", kind: "fix", component: c.id, fixes: [{ condition: "faults", component: c.id }], vars: { component: c.id, planted: 0, caught: 0, files: fallbackLocation }, evidence: [], title: `Check ${c.id}'s tests with planted faults` });
+      out.push({
+        id: `faults:${c.id}`,
+        template: "faults",
+        kind: "fix",
+        component: c.id,
+        fixes: [{ condition: "faults", component: c.id }],
+        vars: { component: c.id, planted: 0, caught: 0, files: fallbackLocation },
+        evidence: [],
+        title: `Check ${c.id}'s tests with planted faults`,
+        why: `Planted-fault verification for ${c.id} has not run yet because its tests must pass cleanly first.`,
+      });
+    } else if (goalNeedsFaults && s.faults.state === "unknown" && rubric.level1.every((cond) => s[cond]?.state === "met")) {
+      // The tests passed, yet the fault check decided nothing (no place to plant one in files the
+      // tests import, too few clear results, a flaky second run): Level 2 waits on it, so the
+      // roadmap says why rather than leaving a cap with no step.
+      const mine = audit.mutants.filter((m) => m.component === c.id && (m.result === "caught" || m.result === "survived"));
+      out.push({ id: `faults:${c.id}`, template: "faults", kind: "fix", component: c.id, fixes: [{ condition: "faults", component: c.id }], vars: { component: c.id, planted: mine.length, caught: mine.filter((m) => m.result === "caught").length, files: fallbackLocation }, evidence: s.faults.evidence, title: `Let planted faults decide ${c.id}'s tests`, why: `The planted-fault check that Level 2 needs decided nothing for ${c.id}: ${s.faults.reason.replace(/\.$/, "")}.` });
     }
   }
   if (anyRepo?.instructions.state === "not_met") {
@@ -219,8 +236,9 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
   }
   if (anyRepo?.toolchain.state === "not_met" && audit.profile) {
     const missing = audit.profile.toolchain.missing;
-    const advice = missing.map((m) => (m.includes("Node") ? "add `.nvmrc` with the Node major version" : m.includes("Python") ? "add `.python-version`" : `add \`packageManager\` to package.json for ${m}`)).join("; ");
-    out.push({ id: "toolchain:repo", template: "toolchain", kind: "fix", component: "*", fixes: [{ condition: "toolchain", component: "*" }], vars: { missing: missing.join(" and "), advice }, evidence: [] });
+    const advice = [...new Set(missing.map(pinAdvice))].join("; ");
+    const missingText = missing.length > 6 ? `${missing.slice(0, 5).join(", ")} and ${missing.length - 5} more` : missing.join(" and ");
+    out.push({ id: "toolchain:repo", template: "toolchain", kind: "fix", component: "*", fixes: [{ condition: "toolchain", component: "*" }], vars: { missing: missingText, advice }, evidence: [] });
   }
   const unlocked = assessed.filter((c) => ctx.states.get(c.id)?.lockfile.state === "not_met");
   if (unlocked.length && audit.profile) {
@@ -336,25 +354,59 @@ function planningMaps(rubric: Rubric, maps: Map<string, StateMap>): { maps: Map<
   return { maps: out, unproven };
 }
 
+function fixSingularUnits(s: string): string {
+  return s
+    .replace(/\b1 instruction files\b/g, "1 instruction file")
+    .replace(/\b1 values\b/g, "1 value")
+    .replace(/\b1 files\b/g, "1 file");
+}
+
 function fromTemplate(t: RubricTemplate, vars: Record<string, string | number>) {
   return {
     title: fill(t.title, vars),
     why: fill(t.why, vars),
     doneWhen: fill(t.doneWhen, vars),
-    size: fill(t.size, vars),
+    size: fixSingularUnits(fill(t.size, vars)),
     decision: t.decision ? fill(t.decision, vars) : null,
     steps: t.steps.map((s) => ({ title: fill(s.title, vars), detail: fill(s.detail, vars) })),
   };
 }
 
+function languageTestRunnerExample(lang: string | undefined): string | null {
+  if (lang === "js" || lang === "ts") return "For example `node --test`, Vitest, or Jest, added as the `test` script.";
+  if (lang === "py") return "For example `pytest` or `unittest`, wired into the repo's test command.";
+  if (lang === "go") return "For example `go test ./...`.";
+  if (lang === "rust") return "For example `cargo test`.";
+  if (lang === "ruby") return "For example RSpec or Minitest.";
+  if (lang === "php") return "For example PHPUnit or Pest.";
+  if (lang === "java" || lang === "kotlin") return "For example JUnit via Gradle or Maven.";
+  if (lang === "csharp") return "For example xUnit or NUnit via `dotnet test`.";
+  return null;
+}
+
 // The rubric's templates say a step failed "in a clean container"; when the evidence behind it ran
-// in a fresh copy on the host, the text says where it really ran.
+// in a fresh copy on the host, the text says where it really ran. Also tailor language-generic
+// test-runner examples to the component's actual language so JS/TS repos aren't told to use pytest.
 function placeWording(filled: ReturnType<typeof fromTemplate>, c: Candidate, audit: Audit): ReturnType<typeof fromTemplate> {
+  let result = filled;
+  if (c.template === "clean.test:missing") {
+    const lang = audit.profile?.components.find((x) => x.id === c.component)?.language;
+    const example = languageTestRunnerExample(lang);
+    if (example) {
+      result = {
+        ...result,
+        steps: result.steps.map((s) => ({
+          ...s,
+          detail: s.detail.replace(/For example `node --test`, Vitest or pytest, added as the `test` script\./g, example),
+        })),
+      };
+    }
+  }
   const evs = audit.evidence.filter((e) => c.evidence.includes(e.id));
-  if (!evs.length || evs.some((e) => e.where === "container") || !evs.some((e) => e.where === "fresh_copy" || e.where === "host" || e.where === "disposable_vm")) return filled;
+  if (!evs.length || evs.some((e) => e.where === "container") || !evs.some((e) => e.where === "fresh_copy" || e.where === "host" || e.where === "disposable_vm")) return result;
   const place = evs.some((e) => e.where === "disposable_vm") ? "on a disposable VM" : "on this machine";
   const fix = (s: string) => s.replace(/\bin a clean container\b/g, `in a fresh copy ${place}`).replace(/\bIn a clean container\b/g, `In a fresh copy ${place}`);
-  return { ...filled, title: fix(filled.title), why: fix(filled.why), doneWhen: fix(filled.doneWhen), steps: filled.steps.map((s) => ({ title: fix(s.title), detail: fix(s.detail) })) };
+  return { ...result, title: fix(result.title), why: fix(result.why), doneWhen: fix(result.doneWhen), steps: result.steps.map((s) => ({ title: fix(s.title), detail: fix(s.detail) })) };
 }
 
 export interface RoadmapResult {
@@ -408,6 +460,25 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
     currentIds.add(c.id);
     const t = rubric.templates[c.template];
     const filled = placeWording(fromTemplate(t, c.vars), c, audit);
+    if (c.template === "faults") {
+      // Align roadmap target percentage with rubric.mutation.estimate.strongRate (e.g. 65% under 2027-01)
+      // without editing the frozen rubric JSON.
+      const strongRate = rubric.mutation.estimate?.strongRate;
+      if (typeof strongRate === "number" && strongRate > 0) {
+        const strongPct = Math.round(strongRate * 100);
+        filled.doneWhen = filled.doneWhen.replace(/at least \d+% of planted faults caught/i, `at least ${strongPct}% of planted faults caught`);
+      }
+      // When no individual missed files were listed (e.g. inconclusive faults using fallbackLocation),
+      // avoid pointing to "the files named here".
+      const filesVar = String(c.vars.files ?? "");
+      const hasNamedFiles = filesVar.includes("/") || /\.[a-z0-9]{1,5}\b/i.test(filesVar);
+      if (!hasNamedFiles) {
+        filled.steps = filled.steps.map((s) => ({
+          ...s,
+          detail: s.detail.replace(/For the files named here,/g, `For the covered source files in ${filesVar || "this component"},`),
+        }));
+      }
+    }
     const existing = byId.get(c.id);
     const base = {
       kind: c.kind,
@@ -418,7 +489,7 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
       size: filled.size,
       ownerRole: t.ownerRole,
       decision: filled.decision,
-      why: filled.why,
+      why: c.why ?? filled.why,
       doneWhen: filled.doneWhen,
       steps: filled.steps,
       evidence: c.evidence,
@@ -505,9 +576,10 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
     const isL34Only = item.fixes.length > 0 && item.fixes.every((f) => !l12Conds.has(f.condition) && (l3Conds.has(f.condition) || l4Conds.has(f.condition)));
     if (isL34Only) {
       const targetLevel: 3 | 4 = item.fixes.some((f) => l3Conds.has(f.condition)) ? 3 : 4;
-      const targetsComps = item.fixes.some((f) => f.component === "*") ? [...maps.keys()] : [...new Set(item.fixes.map((f) => f.component))];
+      const targetsComps = item.fixes.some((f) => f.component === "*") ? ([...maps.keys()].filter((id) => ctx.active.has(id)).length > 0 ? [...maps.keys()].filter((id) => ctx.active.has(id)) : [...maps.keys()]) : [...new Set(item.fixes.map((f) => f.component))];
       const prerequisites = new Set<string>();
       const coRequired = new Set<string>();
+      let otherUnmetGate = false;
       for (const compId of targetsComps) {
         const curLevel = effectiveLevels.get(compId) ?? 0;
         if (curLevel < targetLevel - 1) {
@@ -517,19 +589,28 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
             }
           }
         } else if (curLevel === targetLevel - 1) {
+          const stateMap = maps.get(compId) ?? {};
           for (const cond of neededConds(rubric, curLevel)) {
             if (item.fixes.some((f) => f.condition === cond && (f.component === compId || f.component === "*"))) continue;
+            let matchedOpen = false;
             for (const other of open) {
-              if (other.id !== item.id && other.fixes.some((x) => x.condition === cond && (x.component === compId || x.component === "*"))) coRequired.add(other.id);
+              if (other.id !== item.id && other.fixes.some((x) => x.condition === cond && (x.component === compId || x.component === "*"))) {
+                coRequired.add(other.id);
+                matchedOpen = true;
+              }
             }
+            if (!matchedOpen && stateMap[cond] !== "met") otherUnmetGate = true;
           }
+          if (targetLevel === 3 && !roadmap.owner && !ctx.policyOwner) otherUnmetGate = true;
+          if (targetLevel >= 3 && !ctx.outcomes) otherUnmetGate = true;
         }
       }
       const readyActive = targetsComps.filter((id) => ctx.active.has(id) && (effectiveLevels.get(id) ?? 0) === targetLevel - 1);
       item.impact = readyActive.length > 0 ? Math.min(1, Math.round(readyActive.reduce((s, id) => s + (shares.get(id) ?? 0), 0) * 1000) / 1000) : 0;
       item.dependsOn = readyActive.length > 0 || coRequired.size > 0 ? [] : [...prerequisites];
       const readyLabel = readyActive.map((id) => `${id} to Level ${targetLevel}`).join(", ");
-      if (readyLabel && coRequired.size === 0) item.unlocks = readyLabel;
+      if (readyLabel && coRequired.size === 0 && !otherUnmetGate) item.unlocks = readyLabel;
+      else if (readyLabel && coRequired.size === 0 && otherUnmetGate) item.unlocks = `contributes toward ${readyLabel} (other Level ${targetLevel} gates remain unmet or unmeasured)`;
       else if (readyLabel && coRequired.size > 0) item.unlocks = `${readyLabel} together with ${[...coRequired].map((d) => byId.get(d)?.title ?? d).join(" and ")}`;
       else if (item.dependsOn.length) item.unlocks = `nothing on its own; first needs ${item.dependsOn.map((d) => byId.get(d)?.title ?? d).join(" and ")}`;
       else item.unlocks = `Level ${targetLevel} once Level ${targetLevel - 1} is reached`;
@@ -570,7 +651,10 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
       const jointRose = [...jointAfter.entries()].filter(([id, l]) => l > (levels.get(id) ?? 0) && ctx.active.has(id) && (itemTargetsAll || itemComps.has(id)));
       item.impact = Math.min(1, Math.round(jointRose.reduce((s, [id]) => s + (shares.get(id) ?? 0), 0) * 1000) / 1000);
       const jointText = unlocksText(levels, jointAfter, unproven, provingPlace(rubric));
-      item.unlocks = `${jointText || "the next level"} together with ${[...coRequired].map((d) => byId.get(d)?.title ?? d).join(" and ")}`;
+      const others = [...coRequired].map((d) => byId.get(d)?.title ?? d).join(" and ");
+      // Even done together they raise nothing when a check that decides the next level is still
+      // unknown or blocked; saying "together" with no level behind it reads as a promise.
+      item.unlocks = jointRose.length ? `${jointText || "the next level"} together with ${others}` : `no level change yet: even with ${others}, a check that decides the next level is still unknown or blocked`;
     } else item.unlocks = "no level change yet";
   }
   for (const item of roadmap.items.filter((i) => i.kind !== "fix")) {
@@ -579,14 +663,29 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
     else if (item.template === "delegate") item.unlocks = `measured agent work in ${item.id.split(":").pop()}`;
     else if (item.template === "drive") item.unlocks = `a way for agents to show a change working in the running ${item.id.split(":").pop()}; it changes no level`;
   }
-  // A drive step follows the step that gives agents work in the same component.
+  // Number newly added roadmap items in the same Level 1 -> 2 -> 3 -> 4 -> every-level order that
+  // Section 4 displays (keeping `owner` first until recorded), so step numbers read monotonically.
+  const levelBucket = (i: RoadmapItem): number => {
+    if (i.template === "owner") return 0;
+    if (i.template === "drive") return 5;
+    if (i.template === "targets") return rubric.level3.teamTargetsDecide === false ? 4 : 3;
+    if (i.kind === "rollout") return 3;
+    const conds = i.fixes.map((f) => f.condition);
+    if (conds.some((c) => rubric.level1.includes(c))) return 1;
+    if (conds.some((c) => rubric.level2.includes(c))) return 2;
+    if (conds.some((c) => rubric.level3Conditions?.includes(c))) return 3;
+    if (conds.some((c) => rubric.level4Conditions?.includes(c))) return 4;
+    return 5;
+  };
   const rank = (i: RoadmapItem) => (i.kind === "fix" ? 0 : i.template === "owner" ? -1 : i.template === "drive" ? 2 : 1);
   // Solo-unblocking actions rank ahead of co-blocking ones, which still sort by their shared impact.
   const soloImpact = (i: RoadmapItem) => (i.unlocks.includes(" together with ") ? 0 : i.impact);
   for (const item of newOnes.sort((a, b) => {
+    const ba = levelBucket(a);
+    const bb = levelBucket(b);
     const la = rank(a);
     const lb = rank(b);
-    return la - lb || soloImpact(b) - soloImpact(a) || b.impact - a.impact || EFFORT_ORDER[a.effort] - EFFORT_ORDER[b.effort] || a.id.localeCompare(b.id);
+    return ba - bb || la - lb || soloImpact(b) - soloImpact(a) || b.impact - a.impact || EFFORT_ORDER[a.effort] - EFFORT_ORDER[b.effort] || a.id.localeCompare(b.id);
   })) {
     item.order = ++order;
   }
@@ -714,6 +813,9 @@ export function riskOf(item: RoadmapItem, ctx?: Pick<RoadmapContext, "components
     return { level: active ? "high" : "medium", rationale: `The type-check passes even with a planted type error${shareNote}, giving agents a false green signal.` };
   }
   if (t === "faults") {
+    if (/has not run yet/i.test(item.why ?? "")) {
+      return { level: active ? "medium" : "low", rationale: `Behavioral fault verification has not run yet${shareNote} because the test suite must pass cleanly first.` };
+    }
     return active && share >= 0.25
       ? { level: "high", rationale: `Weak fault detection${shareNote} lets regressions pass green CI without catching them.` }
       : { level: "medium", rationale: `Planted faults survive${shareNote}, leaving logic branches unverified by the test suite.` };

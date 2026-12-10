@@ -3,6 +3,7 @@ import { levelResult, stateWord } from "./format.ts";
 import { baselineWindowDaysOf, level3Run, previousAtLevel3 } from "./levels.ts";
 import type { ModelInput } from "./model.ts";
 import { windowLabel } from "./outcomes.ts";
+import { repoCommandAppliesToLanguage } from "./score.ts";
 import { INSTRUCTION_RULES, SAFETY_RULES } from "./static.ts";
 import type { Audit, CondId, CondState, Evidence, Explanation, InstructionItem, ReportJson, ReportWaivers, SafetyFinding } from "./types.ts";
 import { verdictWord } from "./verdict.ts";
@@ -29,7 +30,8 @@ function list(items: string[], max = 4): string {
   const shown = items.slice(0, max);
   const more = items.length > max ? `, and ${items.length - max} more` : "";
   if (shown.length <= 1) return shown.join("") + more;
-  return `${shown.slice(0, -1).join(", ")}${more ? "" : " and"} ${shown[shown.length - 1]}${more}`;
+  if (more) return `${shown.join(", ")}${more}`;
+  return `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
 }
 
 function placeOf(audit: Audit, e: Evidence): string {
@@ -46,7 +48,9 @@ function placeOf(audit: Audit, e: Evidence): string {
 
 function places(audit: Audit, evs: Evidence[]): string {
   const all = [...new Set(evs.map((e) => placeOf(audit, e)))];
-  return all.length ? list(all) : "not run";
+  const ran = all.filter((p) => p !== "not run");
+  if (ran.length === 0) return "not run";
+  return all.length > ran.length ? `${list(ran)} (some steps not run)` : list(ran);
 }
 
 // Components in their own folders often run the same command line, such as `corepack pnpm run
@@ -106,15 +110,27 @@ function componentLevel(input: ModelInput, report: ReportJson): Explanation[] {
   const out: Explanation[] = [];
   const rules = `${report.details.levelRules.level1}. ${report.details.levelRules.level2}. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets.`;
   for (const c of report.components.included) {
-    const contract = audit.contract.filter((k) => k.component === c.id || k.component === "*");
+    const comp = input.components.find((x) => x.id === c.id);
+    const contract = audit.contract.filter((k) => k.component === c.id || (k.component === "*" && repoCommandAppliesToLanguage(k.command, comp?.language)));
     const evs = contract.map((k) => [...audit.evidence].reverse().find((e) => e.contractId === k.id)).filter((e): e is Evidence => Boolean(e));
     const ran = contract.length ? list(contract.map((k) => { const e = evs.find((x) => x.contractId === k.id); return `${commandAt(k.command, k.cwd)} (${e ? verdictWord(e, rubric) : "not run"})`; }), 6) : "no command: the scan found none to run";
     const result = levelResult(c);
     const held = c.capReasons.map((k) => `${k.label}: ${stateWord(k.state)} (${k.reason})`);
-    const happened = c.level === null ? "no level: the audit has no real check results to give one from" : held.length ? `Held ${c.unproven ? "unproven" : `at Level ${c.level}`} by ${list(held, 6)}` : c.level >= 4 ? "every condition up to Level 4 is met" : `every Level ${c.level} condition is met`;
+    const happened =
+      c.level === null
+        ? c.status === "undetermined"
+          ? `undetermined${held.length ? `: held by ${list(held, 6)}` : ""}`
+          : "no level: the audit has no real check results to give one from"
+        : held.length
+          ? `Held ${c.unproven ? "unproven" : `at Level ${c.level}`} by ${list(held, 6)}`
+          : c.level >= 4
+            ? "every condition up to Level 4 is met"
+            : `every Level ${c.level} condition is met`;
     out.push({ kind: "level", subject: c.id, result, ran, where: evs.length ? places(audit, evs) : environmentLine(input), happened, rule: c.unproven ? `${rules} Unproven is its own result: no Level 1 check failed, and the ones left were blocked on this machine.` : rules });
   }
-  for (const c of report.components.excluded) {
+  const excluded = report.components.excluded;
+  const shownExcluded = excluded.length > 20 ? excluded.slice(0, 10) : excluded;
+  for (const c of shownExcluded) {
     const satellite = c.reason.startsWith("not a component");
     out.push({
       kind: "not_assessed",
@@ -124,6 +140,19 @@ function componentLevel(input: ModelInput, report: ReportJson): Explanation[] {
       where: "not run",
       happened: c.reason,
       rule: satellite ? "Folders that usually hold tests, samples or tooling are listed, not assessed, while the repo has other components." : `Only components on a supported toolchain are assessed, up to the ${rubric.components.maxAssessed} most active by share of recent changes; the support list says which toolchains are supported.`,
+    });
+  }
+  if (excluded.length > 20) {
+    const rest = excluded.slice(10);
+    const reasons = [...new Set(rest.map((c) => c.reason))];
+    out.push({
+      kind: "not_assessed",
+      subject: `${rest.length} additional components`,
+      result: "not assessed",
+      ran: "nothing: the audit runs commands only for assessed components",
+      where: "not run",
+      happened: `${rest.length} more components not assessed (${reasons.slice(0, 3).join("; ")})`,
+      rule: `Only components on a supported toolchain are assessed, up to the ${rubric.components.maxAssessed} most active by share of recent changes; the support list says which toolchains are supported.`,
     });
   }
   return out;
@@ -188,15 +217,21 @@ function repoConditionExplanation(input: ModelInput, c: CondId): { ran: string; 
     return { ran: `safety.blast_radius (${audit.blastRadius.outcome})`, where: STATIC_PLACE };
   }
   if (c === "ci_at_head" && audit.ciAtHead) {
+    const ciForge = audit.outcomes?.source === "origin" ? "Origin" : "GitHub";
     return {
       ran: `CI-at-HEAD parity (${audit.ciAtHead.parity})`,
-      where: audit.ciAtHead.repoSlug ? `GitHub CI status for ${audit.ciAtHead.repoSlug}` : "GitHub CI status",
+      where: audit.ciAtHead.repoSlug ? `${ciForge} CI status for ${audit.ciAtHead.repoSlug}` : `${ciForge} CI status`,
     };
   }
   if (c === "revert_rate" && audit.outcomes) {
     return {
       ran: `${audit.outcomes.agent.revertKnown ?? 0} merged agent PRs checked for reverts`,
-      where: audit.outcomes.source === "gh" ? "read from GitHub pull requests through gh" : "read from a recorded PR file",
+      where:
+        audit.outcomes.source === "gh"
+          ? "read from GitHub pull requests through gh"
+          : audit.outcomes.source === "origin"
+            ? "read from Origin pull requests through origin CLI"
+            : "read from a recorded PR file",
     };
   }
   if (c === "isolation") {
@@ -241,7 +276,13 @@ function conditions(input: ModelInput): Explanation[] {
     if (compRes && compRes.level >= 3 && rubric.level3.rule === "scored-0.3") {
       const a = o ? (o.byComponent[comp.id] ?? o.agent) : null;
       const w = o ? windowLabel(o) : null;
-      const sourceWhere = o ? (o.source === "gh" ? "read from GitHub pull requests through gh" : "read from a recorded PR file") : "audit evidence";
+      const sourceWhere = o
+        ? o.source === "gh"
+          ? "read from GitHub pull requests through gh"
+          : o.source === "origin"
+            ? "read from Origin pull requests through origin CLI"
+            : "read from a recorded PR file"
+        : "audit evidence";
       const ownerNote = input.roadmap.owner ? `, owner recorded (${input.roadmap.owner})` : "";
       const l3Summary = a
         ? `merged ${a.opened ? Math.round((a.merged / a.opened) * 100) : 0}% (${a.merged} of ${a.opened}), first-time CI pass ${a.firstTimeCiKnown ? Math.round((a.firstTimeCiPass / a.firstTimeCiKnown) * 100) : 0}% (${a.firstTimeCiPass} of ${a.firstTimeCiKnown}), 14-day revert rate within ceiling${ownerNote}, with held-out Q6, API contracts, blast-radius controls, CI-at-HEAD parity, and a ci-attested seal met`
@@ -295,7 +336,12 @@ function conditions(input: ModelInput): Explanation[] {
       const targetCrPct = Math.round(targets.maxChangesRequested * 100);
       const floor = Math.max(rubric.level3.absoluteMinAgentPRs, targets.minAgentPrs);
       const ownerNote = input.roadmap.owner ? `, owner recorded (${input.roadmap.owner})` : "";
-      const sourceWhere = o.source === "gh" ? "read from GitHub pull requests through gh" : "read from a recorded PR file";
+      const sourceWhere =
+        o.source === "gh"
+          ? "read from GitHub pull requests through gh"
+          : o.source === "origin"
+            ? "read from Origin pull requests through origin CLI"
+            : "read from a recorded PR file";
       out.push({
         kind: "condition",
         subject: `${comp.id}: agent PRs meet the team's targets`,
@@ -366,8 +412,8 @@ function repoLevel(input: ModelInput, report: ReportJson): Explanation {
   const active = [...input.active];
   const result = levelResult({ level: m.outcome === "not_assessed" ? null : m.level, couldBe: m.couldBe, unproven: m.unproven, status: m.status });
   const held = m.capReasons.map((k) => `${k.component === "*" ? "repo" : k.component}: ${k.label}, ${stateWord(k.state)} (${k.reason})`);
-  const share = report.executive.unassessed?.share ?? 0;
-  const coverage = share > 0.5 ? ` It covers only ${Math.round((1 - share) * 1000) / 10}% of recent changes: ${report.executive.unassessed!.text}.` : "";
+  const share = input.partial.unassessedShare;
+  const coverage = share > 0.5 ? ` It covers only ${Math.round((1 - share) * 1000) / 10}% of recent changes${report.executive.unassessed ? `: ${report.executive.unassessed.text}` : ""}.` : "";
   const happened = report.maturity.outcome === "not_assessed" ? report.executive.headline : `${m.setBy.length ? `Set by ${list(m.setBy)}` : "No component sets it"}${held.length ? `, held by ${list(held, 6)}` : ""}.${coverage}`;
   return {
     kind: "level",

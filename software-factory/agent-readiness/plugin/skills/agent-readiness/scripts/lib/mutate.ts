@@ -3,12 +3,14 @@ import { join, normalize } from "node:path";
 import { inComponent } from "./languages/coverage.ts";
 import { FILE_STRATA, fileStratum, pickSentinelSite, quotedLines, sitesForLine, stratifySites } from "./languages/fault-sites.ts";
 import type { FileStratum } from "./languages/fault-sites.ts";
+import { isCurrentPlatformGoFile } from "./languages/go.ts";
 import { languageOf } from "./languages/index.ts";
+import type { TargetPlatform } from "./languages/language.ts";
 import { DEFAULT_TYPE_CANARY_DIRS, LINT_CANARIES, TYPE_CANARIES, lintCanaryLineFor, selectDistinctDirSites, typeCanaryLineFor, withCanary } from "./languages/probes.ts";
 import type { CanarySite } from "./languages/probes.ts";
-import { isTestFile } from "./languages/test-paths.ts";
+import { isNonProductPath, isTestFile } from "./languages/test-paths.ts";
 import type { Component, FaultEstimate, Language, Mutant } from "./types.ts";
-import { lastChanged, listFiles, readText, sha256 } from "./util.ts";
+import { exists, lastChanged, listFiles, readText, sha256 } from "./util.ts";
 
 export { isTestFile };
 export { FILE_STRATA, SENTINEL_OPERATOR_PRIORITY, cosmetic, fileStratum, pickSentinelSite, quotedLines, sitesForLine, stratifySites } from "./languages/fault-sites.ts";
@@ -44,9 +46,11 @@ function hooksFor(lang: Language) {
   return languageOf(lang)?.mutation ?? null;
 }
 
-export function testFiles(tree: string, comp: Component): string[] {
+const compRel = (comp: Component, f: string) => (comp.path === "." ? f : f.startsWith(`${comp.path}/`) ? f.slice(comp.path.length + 1) : f);
+
+export function testFiles(tree: string, comp: Component, excludeDirs?: readonly string[]): string[] {
   const hooks = hooksFor(comp.language);
-  return hooks ? inComponent(listFiles(tree), comp.path).filter((f) => hooks.isTest(f)) : [];
+  return hooks ? inComponent(listFiles(tree), comp.path, excludeDirs).filter((f) => hooks.isTest(compRel(comp, f))) : [];
 }
 
 function sourceExtFor(lang: Language): RegExp | null {
@@ -80,58 +84,150 @@ function sourceExtFor(lang: Language): RegExp | null {
 }
 
 // Every plantable, non-test source file in the component, regardless of whether tests import it.
-export function sourceFiles(tree: string, comp: Component): string[] {
+export function sourceFiles(tree: string, comp: Component, target?: TargetPlatform, excludeDirs?: readonly string[]): string[] {
   const hooks = hooksFor(comp.language);
   const ext = sourceExtFor(comp.language);
   if (!hooks || !ext) return [];
-  return inComponent(listFiles(tree), comp.path)
-    .filter((f) => ext.test(f) && hooks.isSource(f) && !hooks.isTest(f))
+  return inComponent(listFiles(tree), comp.path, excludeDirs)
+    .filter((f) => {
+      const rel = compRel(comp, f);
+      return ext.test(f) && hooks.isSource(rel) && !hooks.isTest(rel) && !nonProduct(comp, f) && (comp.language !== "go" || isCurrentPlatformGoFile(tree, f, target?.platform, target?.arch));
+    })
     .sort();
 }
 
+const nonProduct = (comp: Component, f: string) => isNonProductPath(comp.path === "." ? f : f.slice(comp.path.length + 1));
+
 // The source files the component's tests cover, by its language file: for JavaScript and Python,
 // the files they import, directly, through path aliases, or through barrel files that re-export them.
-export function targetFiles(tree: string, comp: Component): string[] {
+export function targetFiles(tree: string, comp: Component, target?: TargetPlatform, excludeDirs?: readonly string[]): string[] {
   const hooks = hooksFor(comp.language);
   if (!hooks) return [];
-  return [...new Set(hooks.covered(tree, comp, testFiles(tree, comp), inComponent(listFiles(tree), comp.path)))].filter((f) => hooks.isSource(f) && !hooks.isTest(f)).sort();
+  const scoped = inComponent(listFiles(tree), comp.path, excludeDirs);
+  const covered = hooks.covered(tree, comp, testFiles(tree, comp, excludeDirs), scoped, target);
+  return [...new Set(inComponent(covered, comp.path, excludeDirs))]
+    .filter((f) => {
+      const rel = compRel(comp, f);
+      return hooks.isSource(rel) && !hooks.isTest(rel) && !nonProduct(comp, f);
+    })
+    .sort();
 }
 
 // For each file, the test files that reach it, so a fault's run can be narrowed to them; null for
 // a file the run can't be narrowed for. The whole index is null for a language that doesn't say.
-export function testsReaching(tree: string, comp: Component): ((file: string) => string[] | null) | null {
+export function testsReaching(tree: string, comp: Component, excludeDirs?: readonly string[]): ((file: string) => string[] | null) | null {
   const hooks = hooksFor(comp.language);
-  return hooks?.reaching ? hooks.reaching(tree, comp, testFiles(tree, comp)) : null;
+  return hooks?.reaching ? hooks.reaching(tree, comp, testFiles(tree, comp, excludeDirs)) : null;
 }
 
 // pytest and `node --test` options that take the next word as their value.
 const RUNNER_VALUE_FLAGS = new Set(["-k", "-m", "-c", "-p", "-n", "-o", "-W", "-r", "--rootdir", "--config-file", "--deselect", "--ignore", "--ignore-glob", "--junitxml", "--cov", "--cov-report", "--import-mode", "--maxfail", "--tb", "--dist", "--test-reporter", "--test-reporter-destination", "--test-name-pattern", "--test-concurrency", "--import", "--require", "-r"]);
 
-// The test command narrowed to the given test files, or null when it can't be done safely: only a
-// direct pytest or `node --test` run that names no paths of its own, and test files inside the
-// folder it runs in.
-export function scopedCommand(command: string, cwd: string, tests: string[]): string | null {
-  const words = command.trim().split(/\s+/);
-  if (words.some((w) => /[|&;<>()$`"'\\*?]/.test(w))) return null;
-  let at = -1;
-  for (let i = 0; i < words.length && at < 0; i++) {
-    if (/(^|\/)pytest$/.test(words[i])) at = i;
-    else if (/(^|\/)python3?$/.test(words[i]) && words[i + 1] === "-m" && words[i + 2] === "pytest") at = i + 2;
-  }
-  if (at < 0 && /(^|\/)node$/.test(words[0] ?? "") && words.includes("--test")) at = 0;
-  if (at < 0) return null;
-  for (let i = at + 1; i < words.length; i++) {
-    const w = words[i];
-    if (w === "--test" || w.startsWith("-")) {
-      if (RUNNER_VALUE_FLAGS.has(w)) i++;
-      continue;
-    }
+// Leading environment-setup prefix emitted by withVenvPath (e.g. `export PATH="$PWD/.venv/bin:$PATH" VIRTUAL_ENV="$PWD/.venv"; `).
+const VENV_EXPORT_PREFIX = /^(export\s+(?:(?:PATH|VIRTUAL_ENV|PYTHONPATH)=[^\s;]+\s*)+;\s*)/;
+
+const DIRECT_VITEST_SCRIPT = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*(?:(?:npx|pnpm\s+exec|yarn|bunx)\s+)?(?:(?:\.\/)?node_modules\/\.bin\/)?vitest(?:\s+run)?(?:\s+-[-\w=.:]+)*$/;
+
+function readPackageScripts(root: string | undefined, cwd: string): Record<string, string> | null {
+  if (!root) return null;
+  const pkgPath = join(root, cwd, "package.json");
+  if (!exists(pkgPath)) return null;
+  try {
+    const pkg = JSON.parse(readText(pkgPath)) as { scripts?: Record<string, string> };
+    return pkg.scripts && typeof pkg.scripts === "object" ? pkg.scripts : null;
+  } catch {
     return null;
   }
+}
+
+function readPackageScript(root: string | undefined, cwd: string, scriptName: string): string | null {
+  return readPackageScripts(root, cwd)?.[scriptName]?.trim() || null;
+}
+
+function isVitestPackageScript(root: string | undefined, cwd: string, scriptName: string): boolean {
+  const body = readPackageScript(root, cwd, scriptName);
+  return Boolean(body && DIRECT_VITEST_SCRIPT.test(body));
+}
+
+const SAFE_NODE_TEST_GLOB = /^[\w./@+*?-]+$/;
+
+// The test command narrowed to the given test files, or null when it can't be done safely: a direct
+// pytest, `node --test`, direct vitest run, or package script backed directly by vitest that names
+// no paths of its own, with test files inside the folder it runs in.
+export function scopedCommand(command: string, cwd: string, tests: string[], root?: string): string | null {
+  const trimmed = command.trim();
+  const prefixMatch = trimmed.match(VENV_EXPORT_PREFIX);
+  const prefix = prefixMatch ? prefixMatch[1] : "";
+  const body = prefix ? trimmed.slice(prefix.length).trim() : trimmed;
+  const words = body.split(/\s+/);
+  if (words.some((w) => /[|&;<>()$`"'\\]/.test(w))) return null;
   const base = normalize(cwd).replace(/\/$/, "");
   const rel = tests.map((t) => (base === "." ? t : t.startsWith(base + "/") ? t.slice(base.length + 1) : null));
   if (rel.some((r) => r === null || !/^[\w./@+-]+$/.test(r))) return null;
-  return `${command.trim()} ${rel.join(" ")}`;
+
+  // Package-manager script backed directly by vitest (`yarn run test`, `corepack pnpm test`, `npm test`, `bun run test`, etc.).
+  // `bun test` without `run` invokes Bun's built-in test runner rather than package.json's "test" script.
+  const pmMatch = body.match(/^(?:corepack\s+)?(npm|pnpm|yarn|bun)\s+(run\s+)?([\w:.-]+)$/);
+  if (pmMatch) {
+    if (words.some((w) => /[*?]/.test(w))) return null;
+    const [, pm, hasRun, script] = pmMatch;
+    if (pm === "bun" && !hasRun) return null;
+    if (isVitestPackageScript(root, cwd, script)) {
+      return pm === "npm" ? `${prefix}${body} -- ${rel.join(" ")}` : `${prefix}${body} ${rel.join(" ")}`;
+    }
+    const scripts = readPackageScripts(root, cwd);
+    const scriptBody = scripts?.[script]?.trim() || null;
+    // Unwrapping `npm run <script>` to bare `node --test` skips npm lifecycle hooks (`pre`/`post`)
+    // and npm's injected env, so refuse when `pre<script>` or `post<script>` is defined (e.g. `pretest: tsc`).
+    if (scriptBody && !scripts?.[`pre${script}`] && !scripts?.[`post${script}`] && /^(?:[\w./-]*\/)?node\s+[^\n]*--test\b/.test(scriptBody)) {
+      const narrowedNode = scopedCommand(scriptBody, cwd, tests);
+      if (narrowedNode) return `${prefix}${narrowedNode}`;
+    }
+    return null;
+  }
+
+  let at = -1;
+  let isNodeTest = false;
+  for (let i = 0; i < words.length && at < 0; i++) {
+    if (/(^|\/)pytest$/.test(words[i])) at = i;
+    else if (/(^|\/)python3?$/.test(words[i]) && words[i + 1] === "-m" && words[i + 2] === "pytest") at = i + 2;
+    else if (/(^|\/)vitest$/.test(words[i])) at = words[i + 1] === "run" ? i + 1 : i;
+  }
+  if (at < 0 && /(^|\/)node$/.test(words[0] ?? "") && words.includes("--test")) {
+    at = 0;
+    isNodeTest = true;
+  }
+  if (at < 0) return null;
+  if (!isNodeTest) {
+    if (words.some((w) => /[*?]/.test(w))) return null;
+    for (let i = at + 1; i < words.length; i++) {
+      const w = words[i];
+      if (w === "--test" || w.startsWith("-")) {
+        if (RUNNER_VALUE_FLAGS.has(w)) i++;
+        continue;
+      }
+      return null;
+    }
+    return `${prefix}${body} ${rel.join(" ")}`;
+  }
+  const kept: string[] = [words[0]];
+  for (let i = 1; i < words.length; i++) {
+    const w = words[i];
+    if (w === "--test" || w.startsWith("-")) {
+      if (/[*?]/.test(w)) return null;
+      kept.push(w);
+      if (!w.includes("=") && RUNNER_VALUE_FLAGS.has(w) && i + 1 < words.length) {
+        const val = words[++i];
+        if (/[*?]/.test(val)) return null;
+        kept.push(val);
+      }
+      continue;
+    }
+    // Strip safe relative test-path/glob arguments (e.g. `test/*.test.ts`) when narrowing `node --test`.
+    if (SAFE_NODE_TEST_GLOB.test(w) && !w.split("/").includes("..")) continue;
+    return null;
+  }
+  return `${prefix}${kept.join(" ")} ${rel.join(" ")}`;
 }
 
 // What the planted faults are chosen from: the files the tests import, and the tests. The same code
@@ -280,6 +376,11 @@ export interface PickOptions {
   freshSalt?: string;
   // Fraction of new faults reserved for the fresh-salt slice (default 0.25).
   freshFraction?: number;
+  // Target execution platform/arch (e.g. "linux" inside Docker containers even on macOS hosts).
+  platform?: string;
+  arch?: string;
+  // Discovered child component directories to exclude when planting faults in an enclosing component.
+  excludeDirs?: readonly string[];
 }
 
 function dedupeByLine(sites: Site[], count: number): Site[] {
@@ -325,7 +426,8 @@ function interleaveSlices(fixed: Site[], fresh: Site[]): Site[] {
 // stratified sampling represents each boundary stratum proportionally. When `freshSalt` is given,
 // 25% of new faults come from a distinct fresh-salt ranking interleaved across batches.
 export function chooseSites(repo: string, tree: string, comp: Component, seed: string, count: number, commit = "HEAD", opts: PickOptions = {}): Site[] {
-  const files = targetFiles(tree, comp);
+  const target: TargetPlatform | undefined = opts.platform || opts.arch ? { platform: opts.platform, arch: opts.arch } : undefined;
+  const files = targetFiles(tree, comp, target, opts.excludeDirs);
   const sites = allSites(tree, files, comp.language);
   if (sites.length === 0 || count <= 0) return [];
   const recency = lastChanged(repo, files, { commit });
@@ -336,7 +438,7 @@ export function chooseSites(repo: string, tree: string, comp: Component, seed: s
     const rank = (s: Site) => sha256(`${seed}:${comp.id}:${faultId(s)}`);
     shuffled = sites.map((s) => ({ s, k: rank(s) })).sort((a, b) => a.k.localeCompare(b.k) || a.s.line - b.s.line).map((x) => x.s);
   } else {
-    const code = codeDigest(tree, [...files, ...testFiles(tree, comp)]);
+    const code = codeDigest(tree, [...files, ...testFiles(tree, comp, opts.excludeDirs)]);
     const rand = seededRandom(seed ? `${code}:${seed}` : code, comp.id);
     shuffled = sites.map((s) => ({ s, k: rand() })).sort((a, b) => a.k - b.k).map((x) => x.s);
   }
@@ -421,8 +523,16 @@ export function chooseSitesWithFreshSlice(
 // Up to `maxSites` (default 3) files across distinct directories that the tests import and that can
 // receive a type-check canary, ordered by most recently changed first.
 export function typeCanarySites(repo: string, tree: string, comp: Component, commit = "HEAD", maxSites = DEFAULT_TYPE_CANARY_DIRS): CanarySite[] {
-  const files = targetFiles(tree, comp).filter((f) => typeCanaryLineFor(f) !== null);
-  if (files.length === 0) return [];
+  const allFiles = targetFiles(tree, comp).filter((f) => typeCanaryLineFor(f) !== null);
+  if (allFiles.length === 0) return [];
+  // When product source files exist outside top-level `scripts/` (e.g. `typer/` alongside
+  // `scripts/docs.py`), keep maintenance scripts out of the multi-directory type-check canary so
+  // package-scoped checks like `mypy typer` are not falsely failed on helper scripts.
+  const nonScript = allFiles.filter((f) => {
+    const rel = comp.path === "." ? f : f.slice(comp.path.length + 1);
+    return !/^scripts?\//i.test(rel);
+  });
+  const files = nonScript.length > 0 ? nonScript : allFiles;
   const recency = lastChanged(repo, files, { commit });
   const ordered = [...files].sort((a, b) => (recency.get(b) ?? "").localeCompare(recency.get(a) ?? "") || a.localeCompare(b));
   return selectDistinctDirSites(ordered, typeCanaryLineFor, maxSites);

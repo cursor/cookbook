@@ -17,7 +17,7 @@ const RULES: { name: string; re: RegExp; allowed: Record<string, { count: number
     allowed: {
       "lib/verdict.ts": { count: 1, why: "the verdict itself" },
       "lib/attribute.ts": { count: 1, why: "only a failed step is attributed" },
-      "lib/replay.ts": { count: 13, why: "the runner deciding which experiments a failed step gets, and the row's own summary, before any verdict; an offline confirmation run that failed again and wasn't blocked, the only one that gets the experiment's attribution" },
+      "lib/replay.ts": { count: 8, why: "the runner deciding which experiments a failed step gets, and the row's own summary, before any verdict; an offline confirmation run that failed again and wasn't blocked, the only one that gets the experiment's attribution" },
       "lib/score.ts": { count: 8, why: "instruction items, whose result is their verdict; a repo-wide row's failing files; the evidence a ground cites; the offline experiment's first run with the network cut and a failed rerun with it on, which make it flaky (the confirmation run is read through verdictOf)" },
       "readiness.ts": { count: 4, why: "instruction items, whose result is their verdict" },
       "lib/model.ts": { count: 4, why: "instruction items; the evidence log's summary text; a superseded failure for the confidence cap" },
@@ -45,7 +45,7 @@ const RULES: { name: string; re: RegExp; allowed: Record<string, { count: number
     name: 'a condition written as not met ("state: "not_met"")',
     re: /state: "not_met"/g,
     allowed: {
-      "lib/score.ts": { count: 10, why: "the conditions (plus the shared failCond helper for Wave 3A/3B conditions), each typed to carry its grounds" },
+      "lib/score.ts": { count: 10, why: "the conditions (plus the shared failCond helper for security/service conditions), each typed to carry its grounds" },
       "lib/levels.ts": { count: 2, why: "outcome targets missed, measured from agent PR counts, which the schema exempts from grounds" },
     },
   },

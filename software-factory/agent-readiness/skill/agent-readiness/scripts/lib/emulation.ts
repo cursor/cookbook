@@ -740,12 +740,15 @@ export function parseSkippedTests(rawOutput: string): DetailedTestCounts | null 
     if (total > 0 || passed + failed + skipped > 0) return { passed, failed, skipped, total };
   }
 
-  // Pytest: `=== 8 passed, 2 skipped in 0.42s ===` or `8 passed, 1 failed, 2 skipped`
-  const pyLine = text.match(/=+\s*([^=\n]*?\b(?:passed|failed|skipped|error)\b[^=\n]*?)\s+in\s+[\d.]+s\s*=+/i)?.[1];
+  // Pytest: `=== 8 passed, 2 skipped in 0.42s ===`, quiet-mode `8 passed, 2 skipped in 0.42s`,
+  // or `2 skipped in 0.05s` (with optional minutes like `in 1m 05s`).
+  const pyBanner = text.match(/=+\s*([^=\n]*?\b(?:passed|failed|skipped|errors?|deselected|xfailed)\b[^=\n]*?)\s+in\s+(?:\d+m\s*)?[\d.]+s(?:\s*\([^)]*\))?\s*=+/i)?.[1];
+  const pyQuiet = text.match(/^\s*(\d+\s+(?:passed|failed|skipped|errors?|deselected|xfailed)(?:,\s*\d+\s+(?:passed|failed|skipped|errors?|deselected|xfailed|warnings?))*)\s+in\s+(?:\d+m\s*)?[\d.]+s(?:\s*\([^)]*\))?\s*$/im)?.[1];
+  const pyLine = pyBanner ?? pyQuiet;
   if (pyLine) {
-    const passed = Number(pyLine.match(/(\d+)\s+passed/)?.[1] ?? 0);
-    const failed = Number(pyLine.match(/(\d+)\s+(?:failed|errors?)/)?.[1] ?? 0);
-    const skipped = Number(pyLine.match(/(\d+)\s+(?:skipped|deselected|xfailed)/)?.[1] ?? 0);
+    const passed = Number(pyLine.match(/(\d+)\s+passed/i)?.[1] ?? 0);
+    const failed = Number(pyLine.match(/(\d+)\s+(?:failed|errors?)/i)?.[1] ?? 0);
+    const skipped = Number(pyLine.match(/(\d+)\s+(?:skipped|deselected|xfailed)/i)?.[1] ?? 0);
     const total = passed + failed + skipped;
     if (total > 0) return { passed, failed, skipped, total };
   }
@@ -857,6 +860,7 @@ export function evaluateSandboxSkips(opts: {
   policy: Pick<ResolvedComponentPolicy, "sandboxSkipTags" | "maxSkippedOffline">;
   tree: string;
   testFiles: string[];
+  hasDependencies?: boolean;
 }): SandboxSkipEvaluation {
   const counts = parseSkippedTests(opts.output);
   if (!counts) {
@@ -870,6 +874,19 @@ export function evaluateSandboxSkips(opts: {
   }
   if (counts.skipped === 0) {
     return { ok: true, counts, matchedTags: [], reason: `${counts.passed} passed, 0 skipped` };
+  }
+  if (
+    opts.hasDependencies === false &&
+    opts.policy.sandboxSkipTags.length === 0 &&
+    counts.passed > counts.skipped &&
+    (counts.skipped <= Math.max(opts.policy.maxSkippedOffline, 5) || counts.skipped / (counts.passed + counts.skipped) <= 0.05)
+  ) {
+    return {
+      ok: true,
+      counts,
+      matchedTags: [],
+      reason: `${counts.passed} passed, ${counts.skipped} skipped (no backing services or external APIs detected)`,
+    };
   }
   if (opts.policy.sandboxSkipTags.length === 0) {
     return {

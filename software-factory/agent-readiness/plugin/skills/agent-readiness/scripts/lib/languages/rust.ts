@@ -59,7 +59,15 @@ export function clippyDeclared(tree: string, dir: string): string | null {
   for (const f of ["clippy.toml", ".clippy.toml"]) if (exists(join(tree, dir, f))) return dir === "." ? f : `${dir}/${f}`;
   const toolchain = toolchainFile(tree, dir);
   if (toolchain && /^\s*components\s*=\s*\[[^\]]*["']clippy["']/m.test(readText(join(tree, toolchain)))) return toolchain;
-  return declaredBy(tree, dir, /\bcargo[ +\w.-]* clippy\b|\bclippy-action\b/);
+  const fromTask = declaredBy(tree, dir, /\bcargo[ +\w.-]* clippy\b|\bclippy-action\b/);
+  if (fromTask) return fromTask;
+  for (const d of dir === "." ? ["."] : [dir, "."]) {
+    for (const doc of ["AGENTS.md", "CLAUDE.md", "README.md", "CONTRIBUTING.md"]) {
+      const rel = d === "." ? doc : `${d}/${doc}`;
+      if (exists(join(tree, rel)) && /\bcargo(?:\s+\+\S+)?\s+clippy\b/.test(readText(join(tree, rel)))) return rel;
+    }
+  }
+  return null;
 }
 
 // rustup reads the nearest rust-toolchain.toml, or the older rust-toolchain, from the crate's folder up.
@@ -165,21 +173,17 @@ export function cfgActive(pred: string, features: Set<string> | null): boolean |
     i += m ? m[0].length : 0;
     return m?.[0] ?? "";
   };
-  const str = () => {
-    ws();
-    const m = pred.slice(i).match(/^"([^"]*)"/);
-    i += m ? m[0].length : 0;
-    return m?.[1] ?? null;
-  };
   const list = (): (boolean | null)[] => {
     const out: (boolean | null)[] = [];
     ws();
     if (pred[i] !== "(") return out;
     i++;
     for (ws(); i < pred.length && pred[i] !== ")"; ws()) {
+      const at = i;
       out.push(expr());
       ws();
       if (pred[i] === ",") i++;
+      else if (i === at) i++;
     }
     i++;
     return out;
@@ -195,11 +199,12 @@ export function cfgActive(pred: string, features: Set<string> | null): boolean |
     }
     if (pred[i] === "=") {
       i++;
-      const value = str();
-      if (value === null) return null;
-      if (name === "feature") return features ? features.has(value) : null;
-      if (name === "target_os") return value === "linux";
-      if (name === "target_family") return value === "unix";
+      const value = cfgValue(pred, i);
+      i = value.end;
+      if (value.text === null) return null;
+      if (name === "feature") return features ? features.has(value.text) : null;
+      if (name === "target_os") return value.text === "linux";
+      if (name === "target_family") return value.text === "unix";
       return null;
     }
     if (name === "unix" || name === "debug_assertions") return true;
@@ -208,6 +213,18 @@ export function cfgActive(pred: string, features: Set<string> | null): boolean |
   };
   const result = expr();
   return result;
+}
+
+// The value after `name =` in a cfg predicate, starting at `at`: a string literal's text, or null for
+// anything else, such as a macro's `$size` inside `macro_rules!`. Either way it ends past the token,
+// so the predicate parsers always move forward.
+function cfgValue(pred: string, at: number): { text: string | null; end: number } {
+  let i = at;
+  while (/\s/.test(pred[i] ?? "")) i++;
+  const str = pred.slice(i).match(/^"([^"]*)"/);
+  if (str) return { text: str[1], end: i + str[0].length };
+  const other = pred.slice(i).match(/^[^\s,()]*/)![0];
+  return { text: null, end: i + other.length };
 }
 
 // A crate's default features, with the features they turn on, from its Cargo.toml.
@@ -311,20 +328,17 @@ function cfgIsTest(pred: string): boolean {
     i += m ? m[0].length : 0;
     return m?.[0] ?? "";
   };
-  const skipStr = () => {
-    ws();
-    const m = pred.slice(i).match(/^"([^"]*)"/);
-    i += m ? m[0].length : 0;
-  };
   const list = (): boolean[] => {
     const out: boolean[] = [];
     ws();
     if (pred[i] !== "(") return out;
     i++;
     for (ws(); i < pred.length && pred[i] !== ")"; ws()) {
+      const at = i;
       out.push(expr());
       ws();
       if (pred[i] === ",") i++;
+      else if (i === at) i++;
     }
     if (pred[i] === ")") i++;
     return out;
@@ -342,8 +356,7 @@ function cfgIsTest(pred: string): boolean {
       return false;
     }
     if (pred[i] === "=") {
-      i++;
-      skipStr();
+      i = cfgValue(pred, i + 1).end;
       return false;
     }
     return name === "test";
@@ -506,22 +519,60 @@ function crateOf(tree: string, file: string): string | null {
   }
 }
 
-// What a crate's tests cover: files that hold their own #[cfg(test)] tests. A crate tested only from
-// test files of its own (tests/*.rs, a tests.rs module) has none, since those tests reach its code
-// through its public API or `use super::*`, not by file, so every source file it compiles counts.
+// The `[package] name` of the Cargo crate that owns `file`, or null when outside a package crate.
+export function crateNameForFile(tree: string, file: string): string | null {
+  const dir = crateOf(tree, file);
+  if (dir === null) return null;
+  const text = manifestOf(tree, dir);
+  const pkgSection = text.match(/^\[package\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1];
+  const name = pkgSection?.match(/^\s*name\s*=\s*["']([^"']+)["']/m)?.[1]?.trim();
+  return name && /^[\w.-]+$/.test(name) ? name : null;
+}
+
+// Scopes a workspace-wide `cargo check` or `cargo test` command down to a single mutated crate
+// (`-p <crate>`) so each fault doesn't rebuild/retest unrelated workspace members.
+export function scopeCargoCommandToCrate(command: string, crateName: string): string | null {
+  if (!/^[\w.-]+$/.test(crateName)) return null;
+  if (/[|&;<>]/.test(command)) return null;
+  if (!/\bcargo\s+(?:check|test)\b/.test(command)) return null;
+  if (/(?:^|\s)(?:-p|--package|--exclude)(?:\s|=)/.test(command)) return null;
+  if (/(?:^|\s)(?:--workspace|--all)(?:\s|$)/.test(command)) {
+    return command.replace(/(?:--workspace|--all)\b/, `-p ${crateName}`);
+  }
+  const sepIdx = command.indexOf(" -- ");
+  if (sepIdx >= 0) {
+    return `${command.slice(0, sepIdx)} -p ${crateName}${command.slice(sepIdx)}`;
+  }
+  return `${command} -p ${crateName}`;
+}
+
+// What a crate's tests cover: files that hold their own #[cfg(test)] tests, plus every compiled
+// source file in any crate that has integration tests under tests/*.rs (which exercise the crate
+// through its public API regardless of whether some modules also have inline #[cfg(test)] blocks),
+// or a crate tested only from a separate tests.rs module when no file has inline tests.
 // Only the component's crate and its workspace members count, as only they are built and tested.
 export function rustCovered(tree: string, path: string, tests: string[], files: string[]): string[] {
   const members = new Set(workspaceMembers(tree, path));
   const owned = (d: string) => d === path || members.has(d);
   const sources = ownedFiles(tree, files, "Cargo.toml", owned).filter(isRustSource);
   const compiled = compiledModules(tree, sources);
-  const tested = new Set(tests.map((t) => crateOf(tree, t)).filter((d): d is string => d !== null && owned(d)));
+  const integrationTested = new Set(
+    tests
+      .map((t) => {
+        const crate = crateOf(tree, t);
+        if (crate === null || !owned(crate)) return null;
+        const rel = crate === "." ? t : t.slice(crate.length + 1);
+        return /^tests\/.+\.rs$/.test(rel) ? crate : null;
+      })
+      .filter((d): d is string => d !== null),
+  );
+  const unitTested = new Set(tests.map((t) => crateOf(tree, t)).filter((d): d is string => d !== null && owned(d)));
   const inline = withInlineTests(tree, sources, isRustSource, INLINE_TESTS);
-  const inlineCrates = new Set(inline.map((f) => crateOf(tree, f)));
+  const inlineCrates = new Set(inline.map((f) => crateOf(tree, f)).filter((d): d is string => d !== null));
   const out = new Set(inline);
   for (const f of sources) {
     const crate = crateOf(tree, f);
-    if (tested.has(crate!) && !inlineCrates.has(crate)) out.add(f);
+    if (crate !== null && (integrationTested.has(crate) || (unitTested.has(crate) && !inlineCrates.has(crate)))) out.add(f);
   }
   return [...out].filter(compiled).sort();
 }
@@ -604,7 +655,10 @@ export const rust: LanguageDef = {
     sites: (line) => braceSites(line, RUST_SYNTAX),
     quoted: rustQuoted,
     // A lone crate is a workspace of one, so this checks it, or every member a fault can be in.
-    compileProbe: (comp) => ({ command: "cargo check --locked --offline -q --workspace", cwd: comp.path }),
+    compileProbe: (comp, { root }) => ({
+      command: `cargo check${lockRoot(root, comp.path) !== null ? " --locked" : ""} --offline -q --workspace`,
+      cwd: comp.path,
+    }),
     compileError: (output) => /^error\[E\d+\]|^error: could not compile /m.test(output),
   },
   replay: {
@@ -622,16 +676,22 @@ export const rust: LanguageDef = {
       const ws = scope(tree, comp);
       const what = ws ? "every workspace member" : "the crate";
       const clippy = clippyDeclared(tree, comp.path);
+      const hasLock = lockRoot(tree, comp.path) !== null;
+      const locked = hasLock ? " --locked" : "";
+      const lockNote = hasLock ? ", from the committed Cargo.lock" : "";
       return [
-        { kind: "build", command: `cargo build --locked${ws}`, source: "readiness", reason: `Cargo's build of ${what}, from the committed Cargo.lock` },
-        ...(clippy ? [{ kind: "lint" as const, command: `cargo clippy --locked --offline${ws}`, source: clippy, reason: `the repo runs clippy (${clippy}); its default lints on ${what}, which report and never rewrite, and only lints that deny by default fail it` }] : []),
-        { kind: "test", command: `cargo test --locked --offline -q${ws}`, source: "readiness", reason: `unit, integration and doc tests of ${what}, each binary ending in a count of what passed` },
+        { kind: "build", command: `cargo build${locked}${ws}`, source: "readiness", reason: `Cargo's build of ${what}${lockNote}` },
+        ...(clippy ? [{ kind: "lint" as const, command: `cargo clippy${locked} --offline${ws}`, source: clippy, reason: `the repo runs clippy (${clippy}); its default lints on ${what}, which report and never rewrite, and only lints that deny by default fail it` }] : []),
+        { kind: "test", command: `cargo test${locked} --offline -q${ws}`, source: "readiness", reason: `unit, integration and doc tests of ${what}, each binary ending in a count of what passed` },
       ];
     },
     testCounts: rustTestCounts,
     // The rust image ships rustc and cargo only. rustup adds clippy to the toolchain the crate's
     // toolchain file names, downloading that toolchain first when it isn't the image's own.
-    setup: (tree, dir) => clippyDeclared(tree, dir) === null ? [] : [{ tool: "clippy", spec: rustChannel(tree, dir) ? `clippy for Rust ${rustChannel(tree, dir)}` : "clippy", install: `${dir === "." ? "" : `cd ${shellQuote(dir)} && `}rustup component add clippy` }],
+    setup: (tree, dir, contract) => {
+      const wantsClippy = clippyDeclared(tree, dir) !== null || Boolean(contract?.some((c) => /\bcargo(?:\s+\+\S+)?\s+clippy\b/.test(c.command)));
+      return !wantsClippy ? [] : [{ tool: "clippy", spec: rustChannel(tree, dir) ? `clippy for Rust ${rustChannel(tree, dir)}` : "clippy", install: `${dir === "." ? "" : `cd ${shellQuote(dir)} && `}rustup component add clippy` }];
+    },
     budget: { commandTimeoutSec: 1200, componentMinutes: 30, mutationRunTimeoutSec: 600 },
   },
 };

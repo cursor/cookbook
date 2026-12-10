@@ -1,5 +1,7 @@
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { readText } from "../util.ts";
 import { manifestRules } from "../languages/index.ts";
+import { isTestFile } from "../languages/test-paths.ts";
 
 // Every folder that holds a manifest, by every language's manifest rule, including folders the
 // scan doesn't treat as projects (marked with the folder name that skips them). Placement then has
@@ -89,16 +91,47 @@ export function inventory(files: string[], lockfiles: string[], submodules: read
 export interface StructuralArtifacts {
   migrations: string[];
   composeFiles: string[];
+  testComposeFiles: string[];
   dockerfiles: string[];
   apiSpecs: string[];
   appConfigs: string[];
   entryPoints: string[];
 }
 
-const MIGRATION_PATH = /(^|\/)(?:migrations?|db\/migrate|prisma\/migrations|alembic\/versions|flyway|liquibase|drizzle)\//i;
+// Unambiguous database migration paths (framework directories or SQL/CQL files).
+const STRICT_MIGRATION_PATH = /(^|\/)(?:db\/migrate|prisma\/migrations|alembic\/versions|flyway|liquibase|drizzle)\/|(^|\/)schemas?\/.+\.(?:sql|cql)$|(^|\/)migrations?\/.+\.(?:sql|cql)$/i;
+// Generic `migration/` or `migrations/` folders can also hold YAML/config migrators (e.g.
+// `internal/config/migration/multi_account.go`), so code files there require either a timestamped
+// migration filename or actual SQL/ORM/DB migration markers.
+const GENERIC_MIGRATION_DIR = /(^|\/)migrations?\//i;
+const NON_DB_MIGRATION_PARENT = /(^|\/)(?:config|settings|preferences|cli)\//i;
+const TIMESTAMPED_MIGRATION_FILE = /(^|\/)(?:\d{3,}|V\d+)[._-][^/]+$/i;
+const DB_MIGRATION_CODE = /\b(?:CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE|ADD\s+COLUMN|schema_migrations|alembic|ActiveRecord::Migration|QueryInterface|django\.db\.migrations|knex|typeorm|sequelize|prisma|golang-migrate|pressly\/goose|sqlx|database\/sql)\b/i;
+const MIGRATION_TEST_FILE = /_test\.\w+$|(?:^|\/)[^/]+Test\.(?:[cm]?[jt]sx?|go|py|rs|java|kt|kts|scala|groovy|cs|fs|vb|rb|php|swift|dart|ex|exs)$|\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+export function isDatabaseMigrationFile(f: string, tree?: string): boolean {
+  if (isTestFile(f) || MIGRATION_TEST_FILE.test(f)) return false;
+  if (STRICT_MIGRATION_PATH.test(f)) return true;
+  if (!GENERIC_MIGRATION_DIR.test(f)) return false;
+  if (NON_DB_MIGRATION_PARENT.test(f)) return false;
+  if (TIMESTAMPED_MIGRATION_FILE.test(f)) return true;
+  if (tree) {
+    try {
+      return DB_MIGRATION_CODE.test(readText(join(tree, f)));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 const COMPOSE_FILE = /(^|\/)(?:\.agent-readiness\/compose\.test\.ya?ml|(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml)$/i;
 const DOCKERFILE = /(^|\/)Dockerfile(?:\.[\w.-]+)?$/;
 const API_SPEC_FILE = /(^|\/)(?:openapi|swagger)(?:[._-][\w.-]+)?\.(?:ya?ml|json)$|\.proto$|\.(?:graphql|gql)$|\.schema\.json$/i;
+// Non-product folders nested under a component (examples, codelabs, docs, installers) whose
+// manifests/configs/compose files should not classify the parent component as a service or app.
+const NON_PRODUCT_ARTIFACT_SEG = /^_?(?:examples?|samples?|demos?|codelabs?|docs?(?:[-._]v?\d+)?|documentation|website|installers?|testdata|tests?\d*)$/i;
+const NON_API_SPEC_SEG = /^_?(?:examples?|samples?|demos?|codelabs?|installers?|testdata|tests?\d*)$/i;
 const APP_CONFIG_FILE = /(^|\/)(?:next|nuxt|astro|svelte|remix)\.config\.[cm]?[jt]s$|(^|\/)(?:angular\.json|manage\.py|artisan|bin\/console|config\/application\.rb)$/;
 const ENTRY_POINT_FILE = /(^|\/)(?:cmd\/[^/]+\/main\.go|src\/(?:main|lib)\.rs|main\.go|bin\/[^/]+)$/;
 
@@ -116,15 +149,55 @@ export function componentFiles(files: string[], dir: string, otherComponentDirs:
   });
 }
 
+function isProductArtifact(dir: string, f: string): boolean {
+  const rel = dir === "." ? f : f.slice(dir.length + 1);
+  const segs = rel.split("/").slice(0, -1);
+  return !segs.some((s) => NON_PRODUCT_ARTIFACT_SEG.test(s));
+}
+
+function isComposeArtifact(dir: string, f: string): boolean {
+  const rel = dir === "." ? f : f.slice(dir.length + 1);
+  const segs = rel.split("/").slice(0, -1);
+  return !segs.some((s) => NON_PRODUCT_ARTIFACT_SEG.test(s) && !/^tests?$/i.test(s));
+}
+
+function isApiSpecArtifact(dir: string, f: string): boolean {
+  const rel = dir === "." ? f : f.slice(dir.length + 1);
+  const segs = rel.split("/").slice(0, -1);
+  return !segs.some((s) => NON_API_SPEC_SEG.test(s));
+}
+
+const DEV_SHELL_COMPOSE_CMD = /\b(?:sleep\s+infinity|tail\s+-f\s+\/dev\/null)\b/i;
+const COMPOSE_BACKING_IMAGE = /\b(?:postgres|postgis|mysql|mariadb|mongo|redis|valkey|kafka|redpanda|minio|rabbitmq|elasticsearch|opensearch|mailpit|mailhog|localstack|wiremock|prism)\b/i;
+
+function isProductComposeFile(dir: string, f: string, tree?: string): boolean {
+  if (!COMPOSE_FILE.test(f)) return false;
+  const rel = dir === "." ? f : f.slice(dir.length + 1);
+  // Developer helper compose files under `scripts/` (e.g. `scripts/docker/compose.yaml` for manual
+  // shell completion testing) are not product service anchors.
+  if (/(^|\/)scripts?\//i.test(rel)) return false;
+  if (tree) {
+    try {
+      const text = readText(join(tree, f));
+      if (DEV_SHELL_COMPOSE_CMD.test(text) && !/^\s*ports\s*:/m.test(text) && !COMPOSE_BACKING_IMAGE.test(text)) return false;
+    } catch {
+      // Unreadable file falls back to path-only check.
+    }
+  }
+  return true;
+}
+
 // Durable structural files under a component (or repo root for single-component repos) used for
 // archetype classification, emulation discovery, and contract/migration checks.
-export function structuralArtifacts(files: string[], dir: string, otherComponentDirs: string[] = [], submodules: readonly string[] = []): StructuralArtifacts {
-  const owned = componentFiles(files, dir, otherComponentDirs, submodules);
+export function structuralArtifacts(files: string[], dir: string, otherComponentDirs: string[] = [], submodules: readonly string[] = [], tree?: string): StructuralArtifacts {
+  const allOwned = componentFiles(files, dir, otherComponentDirs, submodules);
+  const owned = allOwned.filter((f) => isProductArtifact(dir, f));
   return {
-    migrations: owned.filter((f) => MIGRATION_PATH.test(f)),
-    composeFiles: owned.filter((f) => COMPOSE_FILE.test(f)),
+    migrations: owned.filter((f) => isDatabaseMigrationFile(f, tree)),
+    composeFiles: owned.filter((f) => isProductComposeFile(dir, f, tree)),
+    testComposeFiles: allOwned.filter((f) => !isProductArtifact(dir, f) && isComposeArtifact(dir, f) && isProductComposeFile(dir, f, tree)),
     dockerfiles: owned.filter((f) => DOCKERFILE.test(f)),
-    apiSpecs: owned.filter((f) => API_SPEC_FILE.test(f)),
+    apiSpecs: allOwned.filter((f) => API_SPEC_FILE.test(f) && isApiSpecArtifact(dir, f)),
     appConfigs: owned.filter((f) => APP_CONFIG_FILE.test(f)),
     entryPoints: owned.filter((f) => ENTRY_POINT_FILE.test(f)),
   };

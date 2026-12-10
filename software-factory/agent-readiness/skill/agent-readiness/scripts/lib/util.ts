@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -399,6 +399,48 @@ export function fail(message: string, code = 1): never {
   throw err;
 }
 
+// The line printed for an error. fail() and a failed git or gh call raise a message for the reader;
+// a RangeError, TypeError and the like is a bug in the scripts, so it names the error and the first
+// frame inside them, which a bare "Invalid array length" never tells a reader or a bug report.
+export function errorLine(e: Error & { exitCode?: number }): string {
+  if (e.exitCode !== undefined || e.name === "Error" || !e.name) return e.message;
+  const frame = (e.stack ?? "").split("\n").map((l) => l.match(/\/(scripts\/(?:lib\/)?[^\s:()]+\.ts):(\d+)/)).find(Boolean);
+  const where = frame ? ` at ${frame[1]}:${frame[2]}` : "";
+  return `internal error (${e.name}: ${e.message}${where}). This is a bug in the readiness scripts; please report it with this line.`;
+}
+
+// How to add one missing toolchain pin, from its description: each names its own file, as in
+// "the Rust toolchain (rust-toolchain.toml)" or "the pnpm version (packageManager in package.json)",
+// so a Rust or Go repo is never told to edit a package.json it doesn't have.
+export function pinAdvice(missing: string): string {
+  if (/\bNode\b/.test(missing)) return "add `.nvmrc` with the Node major version, or `engines.node` in `package.json`";
+  const where = missing.match(/\(([^)]+)\)/)?.[1];
+  if (!where) return `pin ${missing}`;
+  const subject = missing.replace(/\s*\([^)]*\)/, "");
+  const field = where.match(/^(.+?) in (\S+)$/);
+  if (field) {
+    const keys = field[1].split(/\s+or\s+/).map((k) => `\`${k.trim()}\``).join(" or ");
+    return `set ${keys} in \`${field[2]}\` for ${subject}`;
+  }
+  return /^\S+$/.test(where) ? `add \`${where}\` for ${subject}` : `add ${where} for ${subject}`;
+}
+
+// Where the missing pins go, for a finding's location: the files they name.
+export function pinLocation(missing: string[]): string {
+  const files = missing
+    .map((m) => {
+      if (/\bNode\b/.test(m)) return ".nvmrc";
+      const where = m.match(/\(([^)]+)\)/)?.[1] ?? "";
+      if (!where) return "";
+      const inFile = where.match(/\bin (\S+)$/);
+      if (inFile) return inFile[1];
+      if (/^\S+$/.test(where)) return where;
+      return where.match(/\b(?:mvnw|gradlew|\.[a-z0-9_./-]+|[a-z0-9_-]+\.[a-z0-9_.-]+)\b/i)?.[0] ?? "";
+    })
+    .filter(Boolean);
+  return [...new Set(files)].join(" / ") || "toolchain pin";
+}
+
 export function uniq<T>(items: T[]): T[] {
   return [...new Set(items)];
 }
@@ -419,6 +461,20 @@ export function inTreePath(tree: string, file: string): string | null {
   try {
     const rel = relative(realpathSync(tree), realpathSync(join(tree, file)));
     return rel.startsWith("..") || isAbsolute(rel) ? null : rel.split(sep).join("/");
+  } catch {
+    return null;
+  }
+}
+
+// Reads a regular, non-symlink file strictly contained inside `tree`, returning null if missing,
+// a symlink, not a regular file, or resolving outside the repository root.
+export function readInTreeRegularFile(tree: string, rel: string): string | null {
+  try {
+    const full = containedPath(tree, [rel], rel);
+    if (!inTreePath(tree, rel)) return null;
+    const st = lstatSync(full);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    return readFileSync(full, "utf8");
   } catch {
     return null;
   }

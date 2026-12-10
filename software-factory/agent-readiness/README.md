@@ -64,7 +64,7 @@ An audit never claims Level 3 or 4 without `ci-attested` evidence (keyed HMAC vi
 - **Node.js 22.14 or later** (type stripping; no packages for the skill itself).
 - **Docker** to prove Level 1 in a clean container. Podman isn't offered until a fixture run tests it. Without a container runtime the result is unproven on laptops. `--allow-host` runs the repo's commands in a scrubbed throwaway copy on the host instead; that copy can still read local files, so it is not a sandbox and needs the user's approval.
 - **Or a disposable machine.** On an auto-detected disposable cloud VM or CI runner, scrubbed clean-replay checks prove Level 1 (and Level 2 when network isolation is available) automatically without requiring `--allow-host`. The audit classifies machines in one of three ways:
-  - **Detected** from one clear sign, which the report names: a Cursor Cloud Agent VM (the agent daemon in `/exec-daemon`, the run's `CLOUD_AGENT_*` secret list, the pod's init as process 1, or the pod's identity socket), a container (`/.dockerenv`, `/run/.containerenv`, or a container runtime's cgroup for process 1), or a GitHub-hosted Actions runner. These trusted disposable environments run automatically with scrubbed env and network isolation (`unshare -rn`) where supported.
+  - **Detected** from one clear sign, which the report names: a Cursor Cloud Agent VM (`CURSOR_AGENT=1` with a cloud agent pod cgroup — `pod-*` in `/proc/1/cgroup` or a `cursor-agent` segment in `/proc/self/cgroup`, falling back to `unclear` if the runtime changes — or the explicit `CURSOR_CLOUD_AGENT=1` opt-in), a container (`/.dockerenv`, `/run/.containerenv`, or a container runtime's cgroup for process 1), or a GitHub-hosted Actions runner. These trusted disposable environments run automatically with scrubbed env and network isolation (`unshare -rn`) where supported.
   - **Asked** on any other Linux machine, such as a VM that only reports a hypervisor, WSL 2, a self-hosted runner or a plain Linux box. The agent asks the user once: "Is this machine disposable, safe for the audit to run repo code on?" A yes, recorded with `readiness disposable --answer yes --note "<their words>"`, is sealed with the audit, and the report says the machine was declared disposable by the user. The agent never answers it itself, and the command enforces that: it records a yes only when the person types yes at this machine's terminal (read from the terminal, not stdin), so with no terminal, as in an agent's shell tool, the user runs the command in their own. A no needs no confirmation, since it only takes proof away. Someone who fakes a terminal can still type for them, as with any one-machine check.
   - **Neither:** without an answer, after a no, or on macOS, host mode requires `--allow-host` and Level 1 stays unproven on that machine.
 
@@ -84,7 +84,7 @@ node -e 'const [a, b] = process.versions.node.split(".").map(Number); if (a < 22
 Copy the skill into the repository you want to audit, from that repository's root:
 
 ```bash
-git clone --depth 1 --branch agent-readiness-v0.3.0 https://github.com/cursor/cookbook /tmp/cookbook
+git clone --depth 1 --branch agent-readiness-v0.3.1 https://github.com/cursor/cookbook /tmp/cookbook
 git -C /tmp/cookbook rev-parse HEAD    # the commit the release tag points to: note it, it's your pin
 mkdir -p .cursor/skills
 cp -R /tmp/cookbook/software-factory/agent-readiness/skill/agent-readiness .cursor/skills/

@@ -37,6 +37,27 @@ export function cosmetic(line: string): boolean {
 // the code, so the mutant is equivalent in practice and can only survive.
 const TIMING = /(setTimeout|setInterval|\bsleep|delay|timeout|debounce|throttle|interval|backoff|\bttl\b|maxAge|max_age|\bexpires?\b)/i;
 
+// Conditions with no behaviour a test can observe by flipping: a type checker's import guard
+// (`if TYPE_CHECKING:`), which runs only under the checker, platform/version compatibility guards
+// (`sys.version_info`, `sys.platform`, `os.name`, `platform.system()`), and a script's entry guard
+// (`if __name__ == "__main__":`, `if (!module.parent)`, `require.main === module`), which flipped
+// starts the program, or its server, on import and hangs the run instead of failing a test.
+const UNOBSERVABLE_GUARD = /\bTYPE_CHECKING\b|\b__name__\s*==\s*["']__main__["']|\bmodule\.parent\b|\brequire\.main\s*===?\s*module\b|\bimport\.meta\.main\b|\bsys\.version_info\b|\bsys\.platform\b|\bos\.name\b|\bplatform\.system\s*\(/;
+
+// Whether a line's brackets close on it: a statement continued on the next line (`raise Error(`)
+// can't be replaced by one that ends here.
+function closesOnLine(line: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < line.length; i++) {
+    if (insideString(line, i)) continue;
+    const ch = line[i];
+    if (ch === "#") break;
+    if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) depth--;
+  }
+  return depth === 0 && !/\\\s*$/.test(line);
+}
+
 export function sitesForLine(line: string, lang: Language): Omit<Site, "file" | "line">[] {
   const trimmed = line.trim();
   if (!trimmed || isCommentOrImport(trimmed, lang)) return [];
@@ -46,10 +67,10 @@ export function sitesForLine(line: string, lang: Language): Omit<Site, "file" | 
   if (b) out.push({ operator: "boundary_flip", before: line, after: line.slice(0, b.index) + ` ${BOUNDARY[b[1]]} ` + line.slice(b.index + b[0].length) });
   if (lang === "py") {
     const m = line.match(/^(\s*)(if|elif|while) (.+):\s*$/);
-    if (m) out.push({ operator: "negate_condition", before: line, after: `${m[1]}${m[2]} not (${m[3]}):` });
+    if (m && !UNOBSERVABLE_GUARD.test(m[3])) out.push({ operator: "negate_condition", before: line, after: `${m[1]}${m[2]} not (${m[3]}):` });
   } else {
     const m = firstMatch(line, /\b(if|while) \(/);
-    if (m) {
+    if (m && !UNOBSERVABLE_GUARD.test(line)) {
       const start = m.index + m[0].length;
       let depth = 1;
       let i = start;
@@ -72,7 +93,7 @@ export function sitesForLine(line: string, lang: Language): Omit<Site, "file" | 
   }
   const indent = line.match(/^\s*/)?.[0] ?? "";
   if (lang === "py") {
-    if (/^raise\b/.test(trimmed)) out.push({ operator: "drop_throw_or_return", before: line, after: `${indent}pass` });
+    if (/^raise\b/.test(trimmed) && closesOnLine(line)) out.push({ operator: "drop_throw_or_return", before: line, after: `${indent}pass` });
   } else if (/^throw\b.*;\s*$/.test(trimmed) || /^return;\s*$/.test(trimmed)) {
     out.push({ operator: "drop_throw_or_return", before: line, after: `${indent}void 0;` });
   }

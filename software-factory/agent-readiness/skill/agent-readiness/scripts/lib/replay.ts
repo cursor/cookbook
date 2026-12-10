@@ -1,6 +1,8 @@
-import { cpSync, linkSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { statusFor } from "./assets.ts";
 import { ContainerSession, HOME_DIR, buildImage, detectRuntime, hostUser, probeLimits, reclaimCommand, removeOrphanedContainers, removeOrphanedNetworks } from "./container.ts";
 import { NESTED_RUNTIME_UNAVAILABLE, SidecarCluster, detectTestcontainers, discoverEmulationPlan, evaluateSandboxSkips, isTestcontainersOutputFailure, parseSkippedTests, resolveTestcontainersPolicy, stopTrackedLoopbackProcesses, wrapLoopbackIsolatedCommand } from "./emulation.ts";
 import type { DetailedTestCounts, EmulationPlan, SandboxSkipEvaluation, TestcontainersPolicy } from "./emulation.ts";
@@ -8,13 +10,13 @@ import { componentPolicy, loadPolicy, loadScopedPolicy } from "./policy.ts";
 import type { ResolvedComponentPolicy } from "./policy.ts";
 import { classifyComponentArchetype } from "./profile.ts";
 import type { ArchetypeClassification } from "./profile.ts";
-import { checkApiBreakingDiff, checkBootSmoke, checkEmulatedDeps, checkExternalApiFidelity, checkMigrationsAndContracts, checkOfflineStubs, detectMigrationCommand } from "./service-checks.ts";
+import { checkApiBreakingDiff, checkBootSmoke, checkEmulatedDeps, checkExternalApiFidelity, checkMigrationsAndContracts, checkOfflineStubs, componentMigrationFiles, detectMigrationCommand, hasDatabaseSignals, hasRootMigratingSibling, isHttpApiService } from "./service-checks.ts";
 import type { ServiceCheckReport } from "./service-checks.ts";
 import { serviceDefinition } from "./skill.ts";
 import { hooked, imagePlan, toolchainCopies, toolSetup } from "./contract.ts";
 import type { ImageGroup } from "./contract.ts";
 import { ALLOW_HOST_ENV } from "./guard.ts";
-import { BUNDLE_GAP, PYTHON_MISSING_MODULE, diagnose, failingPart, failingTests, missingModuleName, rootError, testCounts } from "./diagnose.ts";
+import { BUNDLE_GAP, PYTHON_MISSING_MODULE, diagnose, failingPart, failingTests, isDiskNearlyFull, missingModuleName, rootError, testCounts } from "./diagnose.ts";
 import { addEvidence, registryValuesOf } from "./evidence.ts";
 import { attribute, networkVerdict, offlineVerdict, rerunsOnline } from "./attribute.ts";
 import type { GroundContext } from "./attribute.ts";
@@ -25,6 +27,9 @@ import { digestOf } from "./images.ts";
 import type { SidecarServiceKey } from "./images.ts";
 import { replayInstructions } from "./instructions.ts";
 import { LANGUAGES, codesOfTool, ecosystemOf, languageOf } from "./languages/index.ts";
+import { goToolchainEnv } from "./languages/go.ts";
+import { crateNameForFile, scopeCargoCommandToCrate } from "./languages/rust.ts";
+import { refreshTargetedTestsSignal } from "./signals.ts";
 import { isPythonCommand, isRepoLocalPythonModule, isUnsupportedGroupOption, rewriteUnsupportedGroupInstall, withVenvPath } from "./languages/python.ts";
 import {
   RUBY_CONTAINER_DEFERRED,
@@ -56,8 +61,9 @@ import type { RunOutcome } from "./run.ts";
 import type { Attribution, Audit, AuditServiceCheckRecord, CommandKind, CondId, Component, ContractCommand, Diagnosis, Evidence, ImageRun, Mutant, Profile, Strength, Where } from "./types.ts";
 import { onTeardown, removeOrphanedTempDirs, tempDir, tryRemoveTree } from "./teardown.ts";
 import type { TempDir } from "./teardown.ts";
-import { addDays, assertFreeSpace, containedPath, exists, fail, treeBytes, listFiles, randomHex, readJson, readText, sha256, today, writeJson } from "./util.ts";
-import { commandsFor } from "./score.ts";
+import { addDays, assertFreeSpace, containedPath, exists, fail, git, treeBytes, listFiles, randomHex, readJson, readText, sha256, today, writeJson } from "./util.ts";
+import { blockedBy, commandsFor } from "./score.ts";
+import { structuralArtifacts } from "./discover/inventory.ts";
 import { BUDGET_OUT, CUT_OFF, completedReplayComponents, componentInstructions, componentsContract, needsRepoWideExecutor, needsRepoWideExecutorFor } from "./scope.ts";
 import { guideFolders, makeRecipe, ownPackageNames } from "./static.ts";
 import { SUPPORTED_DOC, notSupportedReason } from "./support.ts";
@@ -70,6 +76,7 @@ import { GIT_IDENTITY_CONFIG, canCutNetwork, canaryFailure, detectDisposableVm, 
 import type { Canary, MetadataEgressCheck, ProofEnv, VmDetection } from "./proofenv.ts";
 import { loadRubric } from "./rubric.ts";
 import { lease } from "./session.ts";
+import { DisposableVmBootstrapper, isMissingPythonVenvError } from "./vm-bootstrap.ts";
 
 export interface Executor {
   where: Where;
@@ -110,6 +117,13 @@ export interface Executor {
   metadataEgress?: MetadataEgressCheck | null;
   blockedBy?: string | null;
   checkMetadataEgress?(): Promise<MetadataEgressCheck>;
+  // Updates environment variables for subsequent commands in this executor (e.g. disposable-VM bootstrap).
+  setEnv?(vars: Record<string, string>): void;
+  // Registers conditional env overrides evaluated per command (cwd, command) so overrides like
+  // RUSTUP_TOOLCHAIN=stable never leak into sibling crates that declare a rust-toolchain.toml pin.
+  setScopedEnv?(vars: Record<string, string>, appliesTo: (cwd: string, command: string) => boolean): void;
+  // Prepends a directory to PATH for subsequent commands in this executor (idempotent).
+  prependPath?(dir: string): void;
 }
 
 export const RAN_OUT_BEFORE = "not run again: this command line timed out earlier in this audit";
@@ -190,7 +204,7 @@ export function hostExecutor(root: string, registryEnv: string[], inheritEnv: bo
   if (!hostAllowed(allowHost)) fail(`This runs the repo's commands on this machine, outside a container, which needs the user's yes first: ${HOST_NOT_ALLOWED}. Ask the user, then rerun with --allow-host.`);
   const allowSudo = Boolean(hostOpts.allowSudo);
   // --inherit-env is host mode's alone: a container never inherits this shell's variables.
-  const setupEnv = scrubbedEnv({ registryEnv, inheritEnv, allowSudo });
+  const setupEnv = scrubbedEnv({ registryEnv, inheritEnv, allowSudo, disposableVm: where === "disposable_vm" });
   const gitConfig = join(setupEnv.HOME, "readiness-gitconfig");
   writeFileSync(gitConfig, GIT_IDENTITY_CONFIG);
   Object.assign(setupEnv, normalizedEnv(gitConfig));
@@ -200,6 +214,7 @@ export function hostExecutor(root: string, registryEnv: string[], inheritEnv: bo
   // ends with the replay, or when it is stopped, instead of outliving the audit.
   const groups = new Set<number>();
   const dropGroups = onTeardown(() => endGroups(groups));
+  const scopedEnvs: { vars: Record<string, string>; appliesTo: (cwd: string, command: string) => boolean }[] = [];
   return {
     where,
     strength: "executed",
@@ -207,7 +222,15 @@ export function hostExecutor(root: string, registryEnv: string[], inheritEnv: bo
     imageSource: null,
     root,
     allowSudo,
-    exec: (command, cwd, timeoutSec, opts) => (!allowSudo && SUDO.test(command) ? Promise.resolve({ exitCode: null, timedOut: false, durationMs: 0, output: `readiness: ${SUDO_REFUSED}` }) : runCommand(command, join(root, cwd), { ...(opts?.registry ? setupEnv : env), ...opts?.env }, timeoutSec, groups)),
+    exec: (command, cwd, timeoutSec, opts) => {
+      if (!allowSudo && SUDO.test(command)) return Promise.resolve({ exitCode: null, timedOut: false, durationMs: 0, output: `readiness: ${SUDO_REFUSED}` });
+      let runEnv: Record<string, string> = opts?.registry ? setupEnv : env;
+      for (const s of scopedEnvs) {
+        if (s.appliesTo(cwd, command)) runEnv = { ...runEnv, ...s.vars };
+      }
+      if (opts?.env) runEnv = { ...runEnv, ...opts.env };
+      return runCommand(command, join(root, cwd), runEnv, timeoutSec, groups);
+    },
     offline: () => false,
     networkOff: null,
     close: () => {
@@ -220,6 +243,19 @@ export function hostExecutor(root: string, registryEnv: string[], inheritEnv: bo
     },
     runUser: process.getuid ? String(process.getuid()) : null,
     homeDir: setupEnv.HOME,
+    setEnv: (vars) => {
+      Object.assign(setupEnv, vars);
+      Object.assign(env, vars);
+    },
+    setScopedEnv: (vars, appliesTo) => {
+      scopedEnvs.push({ vars, appliesTo });
+    },
+    prependPath: (dir) => {
+      for (const target of [setupEnv, env]) {
+        const parts = (target.PATH ?? "").split(delimiter).filter(Boolean);
+        if (!parts.includes(dir)) target.PATH = [dir, ...parts].join(delimiter);
+      }
+    },
   };
 }
 
@@ -307,6 +343,7 @@ export function vmExecutor(root: string, registryEnv: string[], inheritEnv: bool
       reconnectedOnline = true;
     }
     cut = false;
+    ex.networkOff = false;
     return true;
   };
   ex.close = () => {
@@ -398,10 +435,10 @@ export function countTestsDetailed(profile: Profile | null | undefined, componen
   return { ...basic, skipped: Math.max(0, basic.total - basic.passed - basic.failed) };
 }
 
-export function validateOfflineSkips(tree: string, profile: Profile | null | undefined, component: string, output: string, testFiles: string[]): SandboxSkipEvaluation {
+export function validateOfflineSkips(tree: string, profile: Profile | null | undefined, component: string, output: string, testFiles: string[], hasDependencies?: boolean): SandboxSkipEvaluation {
   const loaded = loadPolicy(tree, profile ?? undefined);
   const policy = componentPolicy(loaded, component);
-  return evaluateSandboxSkips({ output, policy, tree, testFiles });
+  return evaluateSandboxSkips({ output, policy, tree, testFiles, hasDependencies });
 }
 
 // Whether output says the code doesn't compile, by the component's language file when it has a rule.
@@ -471,7 +508,7 @@ export function declaredBuildFailure(output: string, dockerfile: string): { resu
   }
   // Only a step of the Dockerfile that ran and failed is the repo's: a platform the image has no
   // manifest for, a full disk or a builder component this machine lacks stops the build first.
-  const step = output.match(/ERROR \[[^\]]*\] (RUN [^\n]+)|failed to solve: process "([^"\n]+)" did not complete successfully|The command '([^'\n]+)' returned a non-zero code/);
+  const step = output.match(/ERROR \[[^\]]*\] (RUN [^\n]+)|failed to solve: process "([^"\n]+)" did not complete successfully|The command '([^\n]+)' returned a non-zero code/);
   if (!step) {
     const blocked = `the declared environment image ${file} didn't build on this machine, and no step of it failed (${last})`;
     return { result: "not_run", summary: `install not run: ${blocked}`, blocked, reason: blocked };
@@ -527,6 +564,27 @@ export function environmentLimit(
     const mod = missingModuleName(d) ?? d.detail.replace(/^module /, "").replace(/ is missing$/, "");
     const sibling = packages.find((p) => p.path !== cmd.cwd && p.path !== "." && (mod === p.name || mod.startsWith(`${p.name}/`) || mod.includes(`/node_modules/${p.name}/`) || mod.includes(`/${p.path}/`)));
     if (sibling) return `${sibling.name} is a sibling package the audit didn't build first, which isn't supported yet`;
+    // Vitest / Node ESM can fail to resolve a workspace sibling's unbuilt dist/ artifact even when
+    // `--scope` excluded the sibling from `packages`: detect a workspace symlink under `node_modules`
+    // pointing inside `ex.root` whose built output (`dist/`, `build/`, `lib/`, `out/`, `cjs/`, `esm/`) is missing.
+    const nmBuilt = mod.match(/(?:^|\/)node_modules\/(@[^/]+\/[^/]+|[^/]+)\/(?:dist|build|lib|out|cjs|esm)\//);
+    if (nmBuilt && ex.root) {
+      const pkgName = nmBuilt[1];
+      const probeRoots = cmd.cwd && cmd.cwd !== "." ? [join(ex.root, cmd.cwd, "node_modules", pkgName), join(ex.root, "node_modules", pkgName)] : [join(ex.root, "node_modules", pkgName)];
+      let repoRootReal: string | null = null;
+      try { repoRootReal = realpathSync(ex.root); } catch { repoRootReal = null; }
+      for (const linkPath of probeRoots) {
+        try {
+          if (!lstatSync(linkPath).isSymbolicLink()) continue;
+          const target = realpathSync(linkPath);
+          if (repoRootReal && (target === repoRootReal || target.startsWith(`${repoRootReal}/`)) && !target.includes("/node_modules/")) {
+            return `${pkgName} is a sibling package the audit didn't build first, which isn't supported yet`;
+          }
+        } catch {
+          // Not a resolvable symlink at this path; try next candidate.
+        }
+      }
+    }
     if (ex.where !== "container" && isPythonMissingModule(cmd, opts?.language, opts?.output) && !isRepoLocalPythonModule(ex.root, cmd.cwd, mod)) {
       return `Python module ${mod} is not installed on this machine`;
     }
@@ -579,6 +637,13 @@ export function budgetLeftSec(b: Budget, component: string): number {
 }
 
 // The timeout to run with, and whether the budget, not the command's own limit, set it.
+// Scale a test command's timeout with large component budgets while capping at 70% of the component
+// budget (preserving cmd.timeoutSec as the floor) so legitimate slow suites on 30-45 min budgets
+// complete without premature timeouts while still reserving 30% for faults and service checks.
+export function effectiveCommandTimeoutSec(cmd: Pick<ContractCommand, "kind" | "timeoutSec">, componentBudgetMs: number): number {
+  return cmd.kind === "test" ? Math.max(cmd.timeoutSec, Math.floor((componentBudgetMs * 7) / 10_000)) : cmd.timeoutSec;
+}
+
 function capped(b: Budget, component: string, timeoutSec: number): { sec: number; byBudget: boolean } {
   const left = budgetLeftSec(b, component);
   return left < timeoutSec ? { sec: Math.max(1, left), byBudget: true } : { sec: timeoutSec, byBudget: false };
@@ -672,12 +737,356 @@ export function copyWorkTree(from: string, to: string): void {
   }
 }
 
+const SAFE_ESCAPE_ROOTS = ["/tmp", "/var/tmp", "/dev/shm", "/proc", "/sys", "/etc", "/opt", "/usr"];
+
+function isWithinDir(target: string, root: string): boolean {
+  const rel = relative(root, target);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function tryRealpath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+function expandTildePath(raw: string): string {
+  if (raw === "~") return process.env.HOME || homedir();
+  if (raw.startsWith("~/")) return join(process.env.HOME || homedir(), raw.slice(2));
+  return raw;
+}
+
+function isSafeAbsoluteDir(
+  target: string,
+  exRoots: readonly string[],
+  sourceRoots: readonly string[],
+  where?: Executor["where"],
+): { escaped: boolean; hitsSource: boolean } {
+  const resolved = resolve(expandTildePath(target));
+  const candidates = [resolved];
+  if (exists(resolved)) {
+    const real = tryRealpath(resolved);
+    if (real !== resolved) candidates.push(real);
+  }
+  if (candidates.some((c) => exRoots.some((r) => isWithinDir(c, r)))) {
+    return { escaped: false, hitsSource: false };
+  }
+  if (sourceRoots.length > 0 && candidates.some((c) => sourceRoots.some((r) => isWithinDir(c, r)))) {
+    return { escaped: true, hitsSource: true };
+  }
+  if (
+    sourceRoots.length > 0 &&
+    candidates.some((c) => c !== "/" && !SAFE_ESCAPE_ROOTS.includes(c) && sourceRoots.some((r) => isWithinDir(r, c)))
+  ) {
+    return { escaped: true, hitsSource: true };
+  }
+  if (resolved === "/" || SAFE_ESCAPE_ROOTS.some((prefix) => isWithinDir(resolved, prefix))) {
+    return { escaped: false, hitsSource: false };
+  }
+  if (where === "disposable_vm") {
+    return { escaped: false, hitsSource: false };
+  }
+  return { escaped: true, hitsSource: false };
+}
+
+const SHELL_HEREDOC_EXEC_RE =
+  /(?:^|[;&|(\n])\s*(?:(?:exec|command|time)\s+)*(?:(?:\/[\w./-]*\/)?env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*(?:(?:\/[\w./-]*\/)?(?:ba|z|da|k|a)?sh|source|\.)(?:\s|$)/;
+
+const PIPE_TO_SHELL_RE =
+  /\|\s*(?:(?:exec|command|time)\s+)*(?:(?:\/[\w./-]*\/)?env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*(?:\/[\w./-]*\/)?(?:ba|z|da|k|a)?sh(?:\s|$)/;
+
+function stripShellCommentsAndHeredocs(text: string): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let heredocEnd: { delim: string; stripTabs: boolean; keepBody: boolean } | null = null;
+  for (const line of lines) {
+    if (heredocEnd) {
+      const candidate = heredocEnd.stripTabs ? line.replace(/^\t+/, "") : line;
+      if (candidate.trim() === heredocEnd.delim) {
+        heredocEnd = null;
+        continue;
+      }
+      if (heredocEnd.keepBody && !/^\s*#/.test(line)) out.push(line);
+      continue;
+    }
+    if (/^\s*#/.test(line)) continue;
+    out.push(line);
+    const hd = line.match(/<<(-?)\s*(?:\\?['"]?([A-Za-z_][A-Za-z0-9_-]*)['"]?)/);
+    if (hd && !/<<</.test(line)) {
+      const beforeHd = line.slice(0, hd.index ?? 0);
+      const afterHd = line.slice((hd.index ?? 0) + hd[0].length);
+      const feedsShell = SHELL_HEREDOC_EXEC_RE.test(beforeHd) || PIPE_TO_SHELL_RE.test(afterHd);
+      heredocEnd = { delim: hd[2], stripTabs: hd[1] === "-", keepBody: feedsShell };
+    }
+  }
+  return out.join("\n");
+}
+
+function referencedLocalScripts(text: string): string[] {
+  const found = new Set<string>();
+  const re =
+    /(?:^|[;&|(\n]\s*)(?:(?:bash|sh|zsh|dash|ash|source|\.)\s+(?:-[A-Za-z]+\s+)*)?(?:"([^"\n$]+\.(?:sh|bash|zsh))"|'([^'\n]+\.(?:sh|bash|zsh))'|((?:\.\/|\.\.\/|\/|~\/|[\w.-]+\/)[^\s;&|)`'"$]+\.(?:sh|bash|zsh)))/gm;
+  for (const m of text.matchAll(re)) {
+    const raw = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+    if (raw) found.add(raw);
+  }
+  return [...found];
+}
+
+// Inspect a declared `.cursor/environment.json` install or start command (and any local scripts
+// it invokes) before executing it outside a container. Cloud Agent environment scripts often
+// hardcode `cd /abs/path/to/live/repo` (or `git -C` / `npm --prefix`), which escapes the isolated
+// replay worktree, mutates the user's live checkout, and leaves the replay tree without dependencies.
+export function declaredScriptEscape(
+  exRoot: string,
+  cmd: Pick<ContractCommand, "kind" | "cwd" | "command" | "source">,
+  sourceRepo?: string,
+  opts: { where?: Executor["where"] } = {},
+): string | null {
+  if (!cmd.source.startsWith(".cursor/environment.json")) return null;
+  if (cmd.kind !== "install" && cmd.kind !== "start") return null;
+  const exRoots = [...new Set([resolve(exRoot), tryRealpath(exRoot)])];
+  const sourceRoots = sourceRepo ? [...new Set([resolve(sourceRepo), tryRealpath(sourceRepo)])] : [];
+  const baseDir = cmd.cwd && cmd.cwd !== "." ? resolve(exRoot, cmd.cwd) : resolve(exRoot);
+  const cdRe = /(?:^|[;&|(\n])\s*(?:builtin\s+)?(?:cd|pushd)\s+(?:(?:--?|-[LP])\s+)*(?:"((?:\/|~\/)[^"\n$`]*)"|'((?:\/|~\/)[^'\n]*)'|((?:\/|~\/)[^\s;&|)`'"$]*))/gm;
+  const dirFlagRe = /(?:^|[\s;&|(])(?:git\s+-C|--prefix(?:=|\s+)|--cwd(?:=|\s+)|--dir(?:=|\s+)|-C\s+)\s*(?:"((?:\/|~\/)[^"\n$`]*)"|'((?:\/|~\/)[^'\n]*)'|((?:\/|~\/)[^\s;&|)`'"$]*))/gm;
+  const visited = new Set<string>();
+
+  const inspectText = (text: string, label: string, depth: number): string | null => {
+    const body = stripShellCommentsAndHeredocs(text);
+    for (const m of body.matchAll(cdRe)) {
+      const target = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+      if (!target) continue;
+      const verdict = isSafeAbsoluteDir(target, exRoots, sourceRoots, opts.where);
+      if (verdict.escaped) {
+        return verdict.hitsSource
+          ? `${label} hardcodes \`cd ${target}\`, which escapes the isolated replay worktree into the live checkout`
+          : `${label} hardcodes \`cd ${target}\` to an absolute path outside the isolated replay worktree`;
+      }
+    }
+    for (const m of body.matchAll(dirFlagRe)) {
+      const target = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+      if (!target) continue;
+      const verdict = isSafeAbsoluteDir(target, exRoots, sourceRoots, opts.where);
+      if (verdict.escaped && verdict.hitsSource) {
+        return `${label} targets \`${target}\`, which escapes the isolated replay worktree into the live checkout`;
+      }
+    }
+    if (depth >= 2) return null;
+    for (const ref of referencedLocalScripts(body)) {
+      const expanded = expandTildePath(ref);
+      if (isAbsolute(expanded)) {
+        const verdict = isSafeAbsoluteDir(expanded, exRoots, sourceRoots, opts.where);
+        if (verdict.escaped) {
+          return verdict.hitsSource
+            ? `${label} invokes \`${ref}\`, which escapes the isolated replay worktree into the live checkout`
+            : `${label} invokes \`${ref}\` outside the isolated replay worktree`;
+        }
+        continue;
+      }
+      const candidate = resolve(baseDir, ref);
+      const candReal = exists(candidate) ? tryRealpath(candidate) : candidate;
+      if (!exRoots.some((r) => isWithinDir(candReal, r))) {
+        return `${label} invokes \`${ref}\`, which resolves outside the isolated replay worktree`;
+      }
+      if (!exists(candReal) || visited.has(candReal)) continue;
+      try {
+        if (!statSync(candReal).isFile()) continue;
+        visited.add(candReal);
+        const content = readFileSync(candReal, "utf8").slice(0, 65536);
+        const nested = inspectText(content, `${label} (${ref})`, depth + 1);
+        if (nested) return nested;
+      } catch {
+        // Ignore unreadable script files and let execution handle them normally.
+      }
+    }
+    return null;
+  };
+
+  return inspectText(cmd.command, `the declared ${cmd.kind} command`, 0);
+}
+
+function hasDeclaredJsDependencies(dir: string): boolean {
+  const pkgPath = join(dir, "package.json");
+  if (!exists(pkgPath)) return false;
+  try {
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
+      dependencies?: Record<string, unknown>;
+      devDependencies?: Record<string, unknown>;
+    };
+    const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+    return Object.entries(deps).some(([, v]) => typeof v === "string" && !v.startsWith("workspace:"));
+  } catch {
+    return false;
+  }
+}
+
+function hasJsInstallArtifact(exRoot: string, compDir: string): boolean {
+  const rootResolved = resolve(exRoot);
+  let cur = resolve(compDir);
+  for (;;) {
+    const nm = join(cur, "node_modules");
+    if (exists(nm)) {
+      try {
+        if (readdirSync(nm).length > 0) return true;
+      } catch {
+        // Ignore unreadable directory.
+      }
+    }
+    if (exists(join(cur, ".pnp.cjs")) || exists(join(cur, ".pnp.mjs"))) return true;
+    if (cur === rootResolved) break;
+    const parent = dirname(cur);
+    if (parent === cur || !isWithinDir(parent, rootResolved)) break;
+    cur = parent;
+  }
+  return false;
+}
+
+function hasDeclaredPythonDependencies(dir: string): boolean {
+  const req = join(dir, "requirements.txt");
+  if (exists(req)) {
+    try {
+      const lines = readFileSync(req, "utf8")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#") && !l.startsWith("-"));
+      if (lines.length > 0) return true;
+    } catch {
+      // Ignore unreadable file.
+    }
+  }
+  const pyproject = join(dir, "pyproject.toml");
+  if (exists(pyproject)) {
+    try {
+      const text = readFileSync(pyproject, "utf8");
+      if (/\bdependencies\s*=\s*\[\s*["'][^"']+["']/.test(text)) return true;
+      if (/\[tool\.poetry\.dependencies\][\s\S]*?\n(?!python\s*=)[A-Za-z0-9_.-]+\s*=/.test(text)) return true;
+      if (/\[dependency-groups\][\s\S]*?["'][^"']+["']/.test(text)) return true;
+    } catch {
+      // Ignore unreadable file.
+    }
+  }
+  return false;
+}
+
+function firstDeclaredPythonPackage(dir: string): string | null {
+  const req = join(dir, "requirements.txt");
+  if (exists(req)) {
+    try {
+      for (const raw of readFileSync(req, "utf8").split("\n")) {
+        const line = raw.replace(/#.*$/, "").trim();
+        if (!line || line.startsWith("-")) continue;
+        const m = line.match(/^([A-Za-z0-9][A-Za-z0-9_.-]*)/);
+        if (m) return m[1];
+      }
+    } catch {
+      // Ignore unreadable file.
+    }
+  }
+  const pyproject = join(dir, "pyproject.toml");
+  if (exists(pyproject)) {
+    try {
+      const text = readFileSync(pyproject, "utf8");
+      const depArr = text.match(/\bdependencies\s*=\s*\[\s*["']([A-Za-z0-9][A-Za-z0-9_.-]*)/);
+      if (depArr) return depArr[1];
+      const poetryDep = text.match(/\[tool\.poetry\.dependencies\][\s\S]*?\n(?!python\s*=)([A-Za-z0-9][A-Za-z0-9_.-]*)\s*=/);
+      if (poetryDep) return poetryDep[1];
+    } catch {
+      // Ignore unreadable file.
+    }
+  }
+  return null;
+}
+
+function hasSystemPythonDistribution(pkg: string): boolean {
+  const res = spawnSync(
+    "python3",
+    ["-c", "import importlib.metadata, sys; importlib.metadata.distribution(sys.argv[1])", pkg],
+    { encoding: "utf8", timeout: 5000 },
+  );
+  return res.status === 0;
+}
+
+function hasPythonInstallArtifact(exRoot: string, compDir: string, homeDir?: string): boolean {
+  const dirs = [compDir, exRoot];
+  for (const base of dirs) {
+    for (const venv of [".venv", "venv", ".readiness-venv", "__pypackages__", ".tox"]) {
+      if (exists(join(base, venv))) return true;
+    }
+  }
+  if (homeDir) {
+    const localLib = join(homeDir, ".local", "lib");
+    if (exists(localLib)) {
+      try {
+        for (const entry of readdirSync(localLib)) {
+          const sp = join(localLib, entry, "site-packages");
+          if (exists(sp) && readdirSync(sp).length > 0) return true;
+        }
+      } catch {
+        // Ignore unreadable home dir.
+      }
+    }
+    for (const poetryVenvs of [join(homeDir, ".cache", "pypoetry", "virtualenvs"), join(homeDir, "cache", "pypoetry", "virtualenvs")]) {
+      if (exists(poetryVenvs)) {
+        try {
+          if (readdirSync(poetryVenvs).length > 0) return true;
+        } catch {
+          // Ignore unreadable directory.
+        }
+      }
+    }
+  }
+  // System-wide `pip install -r requirements.txt` (common on disposable VMs and pyenv/conda)
+  // writes directly to active site-packages without creating a local `.venv`.
+  const firstPkg = firstDeclaredPythonPackage(compDir) ?? firstDeclaredPythonPackage(exRoot);
+  if (firstPkg && hasSystemPythonDistribution(firstPkg)) return true;
+  return false;
+}
+
+// Belt-and-suspenders check after a declared shared `.cursor/environment.json` install exits 0 on
+// host/fresh_copy replay: if covered JS/TS or Python components declare dependencies yet zero
+// dependency install artifacts exist in the isolated replay tree, the script did not populate the
+// replay checkout (for example, it ran against another directory or was a no-op).
+export function declaredInstallMissingArtifacts(
+  ex: Pick<Executor, "root" | "where" | "homeDir">,
+  cmd: Pick<ContractCommand, "kind" | "component" | "source">,
+  profile: Profile | null | undefined,
+  components: Set<string>,
+  hasOwnInstall: Set<string>,
+): string | null {
+  if (ex.where === "container") return null;
+  if (cmd.kind !== "install" || cmd.component !== "*" || !cmd.source.startsWith(".cursor/environment.json")) return null;
+  if (!profile) return null;
+  const covered = profile.components.filter((c) => c.assessed && components.has(c.id) && !hasOwnInstall.has(c.id));
+  const missingJs: string[] = [];
+  const missingPy: string[] = [];
+  for (const c of covered) {
+    const compDir = c.path === "." ? ex.root : join(ex.root, c.path);
+    if (c.language === "js" || c.language === "ts") {
+      if ((hasDeclaredJsDependencies(compDir) || hasDeclaredJsDependencies(ex.root)) && !hasJsInstallArtifact(ex.root, compDir)) {
+        missingJs.push(c.id);
+      }
+    } else if (c.language === "py") {
+      if ((hasDeclaredPythonDependencies(compDir) || hasDeclaredPythonDependencies(ex.root)) && !hasPythonInstallArtifact(ex.root, compDir, ex.homeDir)) {
+        missingPy.push(c.id);
+      }
+    }
+  }
+  if (missingJs.length === 0 && missingPy.length === 0) return null;
+  const parts: string[] = [];
+  if (missingJs.length > 0) parts.push(`no node_modules for ${missingJs.join(", ")}`);
+  if (missingPy.length > 0) parts.push(`no Python environment for ${missingPy.join(", ")}`);
+  return `the declared install exited 0 but left zero dependency artifacts in the isolated replay worktree (${parts.join("; ")})`;
+}
+
 export async function runContract(
   ex: Executor,
   contract: ContractCommand[],
   // tree: the audited commit, to list the files a check must leave alone and put them back from.
   // reruns: the experiments a failed test run gets (lib/attribute.ts).
-  opts: { components: Set<string>; budget: Budget; registryValues: string[]; tree?: string; onResult?: (r: PhaseResult) => void; afterLint?: (ex: Executor, results: PhaseResult[], components: Set<string>) => Promise<void>; workspacePackages?: WorkspacePackage[]; profile?: Profile | null; reruns?: ("network" | "tool")[]; ground?: (ex: Executor, r: PhaseResult) => GroundContext },
+  opts: { components: Set<string>; budget: Budget; registryValues: string[]; repo?: string; tree?: string; onResult?: (r: PhaseResult) => void; afterLint?: (ex: Executor, results: PhaseResult[], components: Set<string>) => Promise<void>; workspacePackages?: WorkspacePackage[]; profile?: Profile | null; reruns?: ("network" | "tool")[]; ground?: (ex: Executor, r: PhaseResult, priorResults?: PhaseResult[]) => GroundContext; vmBootstrap?: DisposableVmBootstrapper },
 ): Promise<PhaseResult[]> {
   const results: PhaseResult[] = [];
   const push = (r: PhaseResult) => {
@@ -685,12 +1094,21 @@ export async function runContract(
     opts.onResult?.(r);
   };
   const wanted = (c: ContractCommand) => c.component === "*" || opts.components.has(c.component);
-  // Lint runs first, so it never reads the build's output; one that fails runs again after the build
-  // (below). A repo-wide command of a kind runs before the components' own, as CI builds the root
-  // first.
+  // Compiled-language linters (go vet, golangci-lint, cargo clippy, staticcheck, dotnet format)
+  // never lint JS dist/ outputs and often compile the workspace; run them after Level 1 build and
+  // test so Level 2 lint cannot starve Level 1 budget. Keep JS/TS/Python lint before build so
+  // write-mode-lint repos whose build writes dist/ stay clean, and clear stale lint caches before
+  // any post-build retry.
+  const isPostTestLint = (c: ContractCommand): boolean => {
+    if (c.kind !== "lint") return false;
+    if (/\b(?:go\s+vet|golangci-lint|staticcheck|cargo(?:\s+\+\S+)?\s+clippy|dotnet\s+format)\b/.test(c.command)) return true;
+    const lang = opts.profile?.components.find((x) => x.id === c.component)?.language;
+    return lang === "go" || lang === "rust" || lang === "java" || lang === "kotlin" || lang === "csharp";
+  };
   const order: CommandKind[] = ["doctor", "install", "lint", "build", "start"];
   const isBootStart = (c: ContractCommand) => c.kind === "start" && !c.source.startsWith(".cursor/environment.json");
-  const online = contract.filter((c) => order.includes(c.kind) && !isBootStart(c) && wanted(c)).sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || Number(b.component === "*") - Number(a.component === "*"));
+  const postTestLints = contract.filter((c) => isPostTestLint(c) && !isBootStart(c) && wanted(c)).sort((a, b) => Number(b.component === "*") - Number(a.component === "*"));
+  const online = contract.filter((c) => order.includes(c.kind) && !isPostTestLint(c) && !isBootStart(c) && wanted(c)).sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || Number(b.component === "*") - Number(a.component === "*"));
   const offlineCmds = contract.filter((c) => !order.includes(c.kind) && !isBootStart(c) && wanted(c));
   const failedInstalls = new Set<string>();
   const blockedInstalls = new Set<string>();
@@ -721,8 +1139,26 @@ export async function runContract(
     }
     return null;
   };
+  const standaloneUninstalled = (cmd: ContractCommand): boolean => {
+    if (cmd.kind !== "install" || cmd.component === "*" || cmd.cwd === ".") return false;
+    const compDir = join(ex.root, cmd.cwd);
+    const hasOwnNodeLock =
+      exists(join(compDir, "package-lock.json")) ||
+      exists(join(compDir, "pnpm-lock.yaml")) ||
+      exists(join(compDir, "yarn.lock")) ||
+      exists(join(compDir, "bun.lock")) ||
+      exists(join(compDir, "bun.lockb"));
+    if (hasOwnNodeLock && !exists(join(compDir, "node_modules"))) return true;
+    const hasOwnPyLock = exists(join(compDir, "uv.lock")) || exists(join(compDir, "poetry.lock"));
+    if (hasOwnPyLock && !exists(join(compDir, ".venv")) && !exists(join(compDir, ".readiness-venv"))) return true;
+    return false;
+  };
   const attempt = async (cmd: ContractCommand): Promise<PhaseResult | null> => {
-    if (cmd.fallbackFor && (ex.unavailable || !blockedIds.has(cmd.fallbackFor))) return null;
+    if (cmd.fallbackFor && (ex.unavailable || (!blockedIds.has(cmd.fallbackFor) && !standaloneUninstalled(cmd)))) return null;
+    if (!cmd.command || !cmd.command.trim()) {
+      if (cmd.kind === "install") failedInstalls.add(cmd.component);
+      return { cmd, status: "not_run", outcome: null, diagnosis: null, note: "not run: empty command" };
+    }
     if (ex.unavailable) {
       if (cmd.kind === "install") {
         failedInstalls.add(cmd.component);
@@ -751,6 +1187,17 @@ export async function runContract(
         blockedIds.add(cmd.id);
       }
       return { cmd, status: "not_run", outcome: null, diagnosis: null, note: SUDO_REFUSED, blocked: `the ${cmd.kind} command uses sudo, which the audit never runs on the host` };
+    }
+    if (ex.where !== "container") {
+      const escapeReason = declaredScriptEscape(ex.root, cmd, opts.repo, { where: ex.where });
+      if (escapeReason) {
+        if (cmd.kind === "install") {
+          failedInstalls.add(cmd.component);
+          blockedInstalls.add(cmd.component);
+          blockedIds.add(cmd.id);
+        }
+        return { cmd, status: "not_run", outcome: null, diagnosis: null, note: escapeReason, blocked: escapeReason };
+      }
     }
     const compObj = opts.profile?.components.find((c) => c.id === cmd.component);
     const isRubyComp = isRealRubyComponent(compObj);
@@ -781,10 +1228,39 @@ export async function runContract(
     }
     const dirtyBeforeTest = cmd.kind === "test" && opts.tree && isRubyComp ? rewritten(ex.root, snapshot(opts.tree, opts.tree, cmd.cwd)) : [];
     const testWatched = cmd.kind === "test" && opts.tree && isRubyComp ? snapshot(ex.root, opts.tree, cmd.cwd) : null;
-    const limit = capped(opts.budget, cmd.component, cmd.timeoutSec);
-    let out = await ex.exec(cmd.command, cmd.cwd, limit.sec, { imageUser: cmd.source.startsWith(".cursor/environment.json"), registry: cmd.kind === "doctor" || cmd.kind === "install", ...(cmd.env ? { env: cmd.env } : {}) });
+    const effectiveTimeoutSec = effectiveCommandTimeoutSec(cmd, opts.budget.componentMs);
+    const limit = capped(opts.budget, cmd.component, effectiveTimeoutSec);
+    const diskNearlyFullBefore = ex.where !== "container" ? isDiskNearlyFull([ex.root, tmpdir()]) : false;
+    const goEnv = ex.where !== "container" && !cmd.env?.GOTOOLCHAIN && process.env.GOTOOLCHAIN !== "local" && opts.tree ? goToolchainEnv(opts.tree, cmd.cwd) : undefined;
+    const cmdEnv = goEnv || cmd.env ? { ...goEnv, ...cmd.env } : undefined;
+    let out = await ex.exec(cmd.command, cmd.cwd, limit.sec, { imageUser: cmd.source.startsWith(".cursor/environment.json"), registry: cmd.kind === "doctor" || cmd.kind === "install", ...(cmdEnv ? { env: cmdEnv } : {}) });
     charge(opts.budget, cmd.component, out.durationMs);
     if (out.timedOut && limit.byBudget) return cutOff();
+    // Disposable Cloud VM auto-bootstrap fallback for missing standard tools (uv, python3-venv,
+    // outdated VM rustc) during clean-replay mode only; never runs on developer laptops or read-only.
+    let bootstrapNote = "";
+    if (opts.vmBootstrap && out.exitCode !== 0 && !out.timedOut && !overBudget(opts.budget, cmd.component)) {
+      const recovered = await opts.vmBootstrap.recoverCommandFailure(ex, cmd, out, opts.tree ?? ex.root, contract);
+      if (recovered) {
+        const retryLimit = capped(opts.budget, cmd.component, effectiveTimeoutSec);
+        const retryEnv = recovered.retryEnv || cmdEnv ? { ...cmdEnv, ...recovered.retryEnv } : undefined;
+        const retryOut = await ex.exec(recovered.retryCommand, cmd.cwd, retryLimit.sec, { imageUser: cmd.source.startsWith(".cursor/environment.json"), registry: cmd.kind === "doctor" || cmd.kind === "install", ...(retryEnv ? { env: retryEnv } : {}) });
+        charge(opts.budget, cmd.component, retryOut.durationMs);
+        if (retryOut.timedOut && retryLimit.byBudget) return cutOff();
+        if (retryOut.exitCode === 0 && !retryOut.timedOut) {
+          out = retryOut;
+          bootstrapNote = recovered.note;
+        } else if (
+          recovered.preserveOriginalOnFailure &&
+          (isMissingPythonVenvError(retryOut.output) || /\buv\s+venv\b|error:\s+unexpected\s+uv\s+venv/i.test(retryOut.output))
+        ) {
+          bootstrapNote = `${recovered.note} (retry failed; kept original diagnosis)`;
+        } else {
+          out = retryOut;
+          bootstrapNote = `${recovered.note} (retry failed)`;
+        }
+      }
+    }
     // If a Python installer rejects PEP 735 `--group` / `--only-group` / `--all-groups` (e.g.
     // pip < 25.1), resolve the groups from pyproject.toml or upgrade pip in the venv and retry.
     let groupFallbackNote = "";
@@ -814,14 +1290,34 @@ export async function runContract(
     if (testChanged.length && opts.tree) restoreCommittedFiles(ex.root, opts.tree, testChanged);
     // A runner that prints failures and still exits 0 hasn't passed.
     const reportedFailures = cmd.kind === "test" && out.exitCode === 0 ? (countTests(opts.profile, cmd.component, out.output)?.failed ?? 0) : 0;
-    const ok = out.exitCode === 0 && !out.timedOut && reportedFailures === 0 && changed.length === 0;
+    const missingArtifacts =
+      out.exitCode === 0 && !out.timedOut && changed.length === 0
+        ? declaredInstallMissingArtifacts(ex, cmd, opts.profile, opts.components, hasOwnInstall)
+        : null;
+    const ok = out.exitCode === 0 && !out.timedOut && reportedFailures === 0 && changed.length === 0 && !missingArtifacts;
     const rewroteDetail = `it changed ${changed.length} ${changed.length === 1 ? "file" : "files"} (${changed.slice(0, 3).join(", ")}${changed.length > 3 ? ", …" : ""}), ${REWROTE}`;
     // Read from the redacted output, so a cause quoted from it never carries a secret.
-    let diagnosis: Diagnosis | null = ok ? null : changed.length ? { cause: "unknown" as const, detail: rewroteDetail } : reportedFailures > 0 ? { cause: "unknown" as const, detail: `the runner reported ${reportedFailures} failing tests but exited 0` } : diagnose(redact(out.output, opts.registryValues), out.timedOut, cmd.kind, out.exitCode);
+    const redactedOut = ok ? "" : redact(out.output, opts.registryValues);
+    let diagnosis: Diagnosis | null = ok || missingArtifacts ? null : changed.length ? { cause: "unknown" as const, detail: rewroteDetail } : reportedFailures > 0 ? { cause: "unknown" as const, detail: `the runner reported ${reportedFailures} failing tests but exited 0` } : diagnose(redactedOut, out.timedOut, cmd.kind, out.exitCode);
+    // Verify real disk space on host runs before attributing ENOSPC / "No space left on device"
+    // in test output to disk exhaustion — tests that exercise ENOSPC error paths print that phrase
+    // on disks with plenty of space. Container runs live on Docker's overlay/volume filesystem, so
+    // skip host statfs checks inside containers.
+    if (diagnosis?.cause === "resource" && diagnosis.limit === "disk" && !/file watchers/.test(diagnosis.detail)) {
+      if (ex.where !== "container" && !diskNearlyFullBefore && !isDiskNearlyFull([ex.root, tmpdir()])) {
+        diagnosis = diagnose(redactedOut, out.timedOut, cmd.kind, out.exitCode, { ignoreDisk: true });
+      }
+    }
     const envOpts = { output: out.output, language: opts.profile?.components.find((c) => c.id === cmd.component)?.language };
     if (diagnosis && ex.where !== "container" && cmd.kind !== "doctor" && !environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts)) diagnosis = (await hostEngineGap(cmd.cwd)) ?? diagnosis;
     const sudoRefused = !ok && ex.where !== "container" && out.output.includes(SUDO_SHIM_MARK);
-    const blocked = sudoRefused ? `the ${cmd.kind} command uses sudo, which the audit never runs on the host` : ok ? undefined : environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts);
+    const blocked = missingArtifacts
+      ? missingArtifacts
+      : sudoRefused
+        ? `the ${cmd.kind} command uses sudo, which the audit never runs on the host`
+        : ok
+          ? undefined
+          : environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts);
     const rubyHasTests =
       cmd.component === "*"
         ? Boolean(opts.profile?.components.some((c) => c.assessed && isRealRubyComponent(c) && commandsFor(contract, c.id, "test").length > 0))
@@ -854,7 +1350,13 @@ export async function runContract(
       }
     }
     if (ok && cmd.kind === "install" && cmd.fallbackFor) rescued.add(cmd.component);
-    const note = [cmd.fallbackFor && ok ? "ran on its own because the shared install was blocked on this machine" : "", groupFallbackNote].filter(Boolean).join("; ");
+    const fallbackNote =
+      cmd.fallbackFor && ok
+        ? blockedIds.has(cmd.fallbackFor)
+          ? "ran on its own because the shared install was blocked on this machine"
+          : "ran on its own because the shared install did not populate this standalone component"
+        : "";
+    const note = [fallbackNote, missingArtifacts ?? "", bootstrapNote, groupFallbackNote].filter(Boolean).join("; ");
     return { cmd, status: ok ? "pass" : "fail", outcome: out, diagnosis, note, blocked, ...(attribution ? { attribution } : {}) };
   };
   const run = async (cmd: ContractCommand) => {
@@ -873,70 +1375,200 @@ export async function runContract(
   };
   for (const cmd of online) {
     if (cmd.kind === "build" || cmd.kind === "start") await runAfterLint();
+    const preLintBaseline = cmd.kind === "lint" && builtFor(cmd.component) ? snapshotWorktreeArtifacts(ex.root) : null;
+    const lintCachePath = cmd.kind === "lint" && builtFor(cmd.component) ? join(ex.root, cmd.cwd === "." ? "" : cmd.cwd, ".eslintcache") : null;
+    const hadLintCache = Boolean(lintCachePath && exists(lintCachePath));
     const r = await attempt(cmd);
     if (!r) continue;
-    if (cmd.kind === "lint" && r.status === "fail" && !r.blocked && !r.diagnosis?.detail.endsWith(REWROTE) && builtFor(cmd.component)) beforeBuild.set(cmd.id, r);
-    else push(r);
+    if (cmd.kind === "lint" && r.status === "fail" && !r.blocked && !r.outcome?.timedOut && !r.diagnosis?.detail.endsWith(REWROTE) && builtFor(cmd.component)) {
+      // Remove any newly generated lint cache (e.g. .eslintcache with stale pre-codegen import errors)
+      // before the build and post-build lint retry.
+      cleanWorktreeArtifactsSince(ex.root, preLintBaseline);
+      if (lintCachePath && !hadLintCache && exists(lintCachePath)) {
+        try {
+          rmSync(lintCachePath, { force: true });
+        } catch {
+          // Best-effort cleanup for non-git directories.
+        }
+      }
+      beforeBuild.set(cmd.id, r);
+    } else push(r);
   }
   await runAfterLint();
-  const firstOffline = results.length;
-  const wentOffline = ex.offline();
   for (const first of beforeBuild.values()) {
     // One build that passed is enough to try again: a sibling package's failing build shouldn't keep
     // a lint that needs the root build's types from its second run.
     const built = results.filter((r) => r.cmd.kind === "build" && (r.cmd.component === first.cmd.component || r.cmd.component === "*" || first.cmd.component === "*"));
     const again = built.some((r) => r.status === "pass") ? await attempt(first.cmd) : null;
     if (again?.status === "pass") push({ ...again, note: "failed before the build and passed after it" });
-    else push({ ...first, note: again ? "failed before the build and again after it" : first.note });
+    else if (again) push({ ...again, note: "failed before the build and again after it" });
+    else push(first);
   }
-  for (const cmd of offlineCmds) await run(cmd);
+  const firstOffline = results.length;
+  const wentOffline = ex.offline();
+  const offlineBaselines = new Map<string, WorktreeArtifactSnapshot | null>();
+  for (const cmd of offlineCmds) {
+    offlineBaselines.set(cmd.id, snapshotWorktreeArtifacts(ex.root));
+    await run(cmd);
+  }
   if (opts.reruns?.includes("tool")) await toolExperiment(ex, results.slice(firstOffline), attempt, push);
-  if (opts.reruns?.includes("network") && wentOffline) await networkExperiment(ex, results.slice(firstOffline), attempt, push, opts.ground);
+  const liveGround = opts.ground ? (rex: Executor, r: PhaseResult) => opts.ground!(rex, r, results) : undefined;
+  if (opts.reruns?.includes("network") && wentOffline) await networkExperiment(ex, results.slice(firstOffline), attempt, push, liveGround, offlineBaselines, opts.profile);
   // A container whose network wouldn't go down failed a check of the audit's own environment, so
   // nothing from the offline phase counts, pass or fail. A disposable VM that can't cut its network
   // runs the tests with it on, and the report says so.
   if (ex.where === "container" && !wentOffline) {
     for (const r of results.slice(firstOffline)) if (r.status !== "not_run" || !r.blocked) r.blocked = NETWORK_ON;
   }
+  if (postTestLints.length > 0) {
+    const wentOnline = wentOffline ? Boolean(ex.online?.()) : false;
+    try {
+      for (const cmd of postTestLints) await run(cmd);
+    } finally {
+      if (wentOnline) ex.offline();
+    }
+  }
   return results;
 }
 
-// Each test run that failed with the network cut, for no reason the audit's install or image already
-// explains, runs once more with the network on. A pass makes the failure the environment's. A second
-// failure gets one more try with the network on, since a test flaky on its own fails a rerun as often
-// as a first run: a pass there makes the failures flaky, recorded as such. A third failure is judged
-// on its own terms, as any run is, and is the repo's only with a ground. The network goes back off
-// for the steps after. A run that passed on the first try with the network on runs once more with it
-// cut, so one flaky failure with it cut can't say the tests need the network; a fetch from a package
-// registry is the install's gap and gets no such run.
-async function networkExperiment(ex: Executor, offline: PhaseResult[], attempt: (cmd: ContractCommand) => Promise<PhaseResult | null>, push: (r: PhaseResult) => void, ground?: (ex: Executor, r: PhaseResult) => GroundContext): Promise<void> {
+const PRESERVED_ARTIFACT_PREFIXES = new Set([".git", ".agent-readiness", "node_modules", ".venv", ".readiness-venv", "target", "vendor", ".gradle", ".m2", "bin", "obj"]);
+
+interface WorktreeArtifactSnapshot {
+  untracked: Set<string>;
+  modified: Set<string>;
+}
+
+function parsePorcelainStatus(root: string): WorktreeArtifactSnapshot | null {
+  if (!root || !exists(join(root, ".git"))) return null;
+  const r = git(["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal"], root, 15000);
+  if (!r.ok) return null;
+  const untracked = new Set<string>();
+  const modified = new Set<string>();
+  const entries = r.stdout.split("\0");
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.length < 4) continue;
+    const code = entry.slice(0, 2);
+    const rel = entry.slice(3).replace(/\/$/, "");
+    // In `--porcelain=v1 -z`, renames/copies emit `XY to\0from\0`; skip the trailing source path.
+    if (code[0] === "R" || code[0] === "C" || code[1] === "R" || code[1] === "C") i++;
+    if (!rel) continue;
+    if (code === "??" || code === "!!") untracked.add(rel);
+    else modified.add(rel);
+  }
+  return { untracked, modified };
+}
+
+export function snapshotWorktreeArtifacts(root: string): WorktreeArtifactSnapshot | null {
+  return parsePorcelainStatus(root);
+}
+
+// Clean untracked/ignored artifacts (e.g. test.log) and tracked-file edits left behind by a failed
+// offline test attempt before retrying with the network on, without touching pre-existing files or
+// dependency/build caches present before that command ran.
+export function cleanWorktreeArtifactsSince(root: string, baseline: WorktreeArtifactSnapshot | null): void {
+  if (!baseline) return;
+  const now = parsePorcelainStatus(root);
+  if (!now) return;
+  for (const rel of now.untracked) {
+    if (baseline.untracked.has(rel)) continue;
+    if (rel.split("/").some((seg) => PRESERVED_ARTIFACT_PREFIXES.has(seg))) continue;
+    try {
+      const full = containedPath(root, [rel], "worktree cleanup");
+      tryRemoveTree(full);
+    } catch {
+      // Best-effort cleanup of test-created artifacts inside the worktree.
+    }
+  }
+  const newlyModified = [...now.modified].filter((rel) => !baseline.modified.has(rel));
+  if (newlyModified.length) git(["checkout", "--", ...newlyModified], root, 15000);
+}
+
+// Each test or typecheck run that failed with the network cut, for no reason the audit's install or
+// image already explains, runs once more with the network on. A pass makes the failure the
+// environment's. For tests, a second failure gets one more try with the network on when the offline
+// run failed on network, the online failure changed diagnosis, or the diagnosis is generic
+// ("non-zero exit"), since a flaky test can pass on a rerun; identical concrete non-network
+// diagnostics skip the duplicate third run. Typecheck runs at most one online retry (typecheckers
+// are deterministic). The network goes back off for the steps after. A run that passed on the first
+// try with the network on runs once more with it cut, so one flaky failure with it cut can't say the
+// tests need the network; a fetch from a package registry is the install's gap and gets no such run.
+export async function networkExperiment(
+  ex: Executor,
+  offline: PhaseResult[],
+  attempt: (cmd: ContractCommand) => Promise<PhaseResult | null>,
+  push: (r: PhaseResult) => void,
+  ground?: (ex: Executor, r: PhaseResult) => GroundContext,
+  baselines: Map<string, WorktreeArtifactSnapshot | null> | WorktreeArtifactSnapshot | null = null,
+  profile: Profile | null = null,
+): Promise<void> {
+  const baselineFor = (cmdId: string): WorktreeArtifactSnapshot | null => (baselines instanceof Map ? (baselines.get(cmdId) ?? null) : baselines);
   const judged = (r: PhaseResult) => attribute(phaseAttributionInput(ex, r, ground?.(ex, r)), ex.imageSource);
   const verdictOf = (r: PhaseResult) => r.attribution ?? judged(r);
+  const failedPhase = (p: PhaseResult | null | undefined): p is PhaseResult => Boolean(p && p.status !== "pass" && p.status !== "not_run");
   const latest = [...new Map(offline.map((r) => [r.cmd.id, r])).values()];
-  const failed = latest.filter((r) => r.cmd.kind === "test" && r.status === "fail" && !r.blocked && rerunsOnline(verdictOf(r)));
+  const failed = latest.filter((r) => (r.cmd.kind === "test" || r.cmd.kind === "typecheck") && failedPhase(r) && !r.blocked && rerunsOnline(verdictOf(r)));
   if (!failed.length || !ex.online?.()) return;
   const confirm: PhaseResult[] = [];
   let cut = false;
   try {
     for (const r of failed) {
+      const cmdBaseline = baselineFor(r.cmd.id);
+      cleanWorktreeArtifactsSince(ex.root, cmdBaseline);
       const again = await attempt(r.cmd);
       if (!again || again.status === "not_run") continue;
+      const againOnline: PhaseResult = { ...again, networkOn: true };
       const first = verdictOf(r);
-      const failedOnline = again.status === "fail" ? (again.diagnosis?.detail ?? "non-zero exit") : null;
-      const last = failedOnline ? await attempt(r.cmd) : null;
-      const flaky = last?.status === "pass" ? failedOnline : null;
-      const stillFailing = last?.status === "fail" ? last : again.status === "fail" && !last ? again : null;
-      r.attribution = networkVerdict(first, again.status === "pass" || flaky !== null, stillFailing ? judged(stillFailing) : null, failedOnline ?? "", [r, again, ...(last ? [last] : [])].filter((x) => x.status !== "not_run").map((x, i) => ({ network: i === 0 ? ("cut" as const) : ("on" as const), result: x.status === "pass" ? ("pass" as const) : ("fail" as const), ...(x.diagnosis ? { cause: x.diagnosis.cause } : {}) })));
-      push({ ...again, networkOn: true, attribution: again.status === "fail" && !flaky ? r.attribution : undefined, note: again.status === "pass" ? NETWORK_RERUN_PASSED : "failed again with the network on" });
-      if (again.status === "pass" && !r.diagnosis?.fetchFrom) confirm.push(r);
-      if (!last || last.status === "not_run") continue;
-      push({ ...last, networkOn: true, attribution: flaky ? undefined : r.attribution, note: flaky ? FLAKY_RERUN_PASSED : "failed a third time with the network on", ...(flaky ? { flaky } : {}) });
+      const failedOnline = failedPhase(again) ? (again.diagnosis?.detail ?? "non-zero exit") : null;
+      if (r.cmd.kind === "typecheck") {
+        r.attribution = networkVerdict(
+          first,
+          again.status === "pass",
+          failedPhase(again) ? judged(againOnline) : null,
+          failedOnline ?? "",
+          [r, againOnline].filter((x) => x.status !== "not_run").map((x, i) => ({ network: i === 0 ? ("cut" as const) : ("on" as const), result: x.status === "pass" ? ("pass" as const) : ("fail" as const), ...(x.diagnosis ? { cause: x.diagnosis.cause } : {}) })),
+          undefined,
+          "typecheck",
+        );
+        push({ ...againOnline, attribution: failedPhase(again) ? r.attribution : undefined, note: again.status === "pass" ? NETWORK_RERUN_PASSED : "failed again with the network on" });
+        continue;
+      }
+      // Run a third attempt only when the first online failure could be a flake: a generic
+      // "non-zero exit" or a distinct non-deterministic test failure when offline didn't fail on
+      // network. Skip the redundant third run when the online rerun already produced a concrete
+      // deterministic cause (missing_tool, compile, timeout, etc.) or concrete post-network error.
+      const firstDetail = r.diagnosis?.detail ?? "non-zero exit";
+      const onlineCause = again.diagnosis?.cause ?? "unknown";
+      const DETERMINISTIC_ONLINE_CAUSE = new Set(["missing_tool", "missing_library", "missing_module", "compile", "network", "permission", "resource", "registry", "credential", "service", "interactive", "missing_ref", "timeout"]);
+      const worthFlakeRetry =
+        failedOnline !== null &&
+        !DETERMINISTIC_ONLINE_CAUSE.has(onlineCause) &&
+        (failedOnline === "non-zero exit" || failedOnline !== firstDetail);
+      let last: PhaseResult | null = null;
+      if (worthFlakeRetry) {
+        cleanWorktreeArtifactsSince(ex.root, cmdBaseline);
+        last = await attempt(r.cmd);
+      }
+      const lastOnline: PhaseResult | null = last ? { ...last, networkOn: true } : null;
+      const flaky = lastOnline?.status === "pass" ? failedOnline : null;
+      const stillFailing = failedPhase(lastOnline) ? lastOnline : failedPhase(againOnline) && !lastOnline ? againOnline : null;
+      const offCounts = r.outcome ? countTests(profile, r.cmd.component, r.outcome.output) : null;
+      const onCounts = stillFailing?.outcome ? countTests(profile, r.cmd.component, stillFailing.outcome.output) : null;
+      const fixedOnline = offCounts && onCounts && onCounts.failed > 0 && offCounts.failed > onCounts.failed ? offCounts.failed - onCounts.failed : 0;
+      const deltaNote = fixedOnline > 0 ? ` (${fixedOnline} fewer ${fixedOnline === 1 ? "test" : "tests"} failed with the network on: ${onCounts!.failed} vs ${offCounts!.failed} offline)` : "";
+      const onlineDetail = `${failedOnline ?? ""}${deltaNote}`;
+      r.attribution = networkVerdict(first, againOnline.status === "pass" || flaky !== null, stillFailing ? judged(stillFailing) : null, onlineDetail, [r, againOnline, ...(lastOnline ? [lastOnline] : [])].filter((x) => x.status !== "not_run").map((x, i) => ({ network: i === 0 ? ("cut" as const) : ("on" as const), result: x.status === "pass" ? ("pass" as const) : ("fail" as const), ...(x.diagnosis ? { cause: x.diagnosis.cause } : {}) })), undefined, r.cmd.kind);
+      push({ ...againOnline, attribution: failedPhase(againOnline) && !flaky ? r.attribution : undefined, note: againOnline.status === "pass" ? NETWORK_RERUN_PASSED : `failed again with the network on${deltaNote}` });
+      if (againOnline.status === "pass" && !r.diagnosis?.fetchFrom) confirm.push(r);
+      if (!lastOnline || lastOnline.status === "not_run") continue;
+      push({ ...lastOnline, attribution: flaky ? undefined : r.attribution, note: flaky ? FLAKY_RERUN_PASSED : `failed a third time with the network on${deltaNote}`, ...(flaky ? { flaky } : {}) });
     }
   } finally {
     cut = ex.offline();
   }
   if (!cut) return;
   for (const r of confirm) {
+    cleanWorktreeArtifactsSince(ex.root, baselineFor(r.cmd.id));
     const again = await attempt(r.cmd);
     if (again && again.status !== "not_run") r.confirmation = again;
   }
@@ -976,7 +1608,7 @@ async function toolExperiment(ex: Executor, offline: PhaseResult[], attempt: (cm
 
 function phaseAttributionInput(ex: Pick<Executor, "where">, r: PhaseResult, context?: GroundContext): AttributionInput {
   return {
-    context, result: r.status, kind: r.cmd.kind, where: ex.where, command: r.cmd.command, blocked: r.blocked, diagnosis: r.diagnosis ?? undefined, timedOut: r.outcome?.timedOut, summary: r.diagnosis?.detail ?? "", outputTail: r.outcome?.output };
+    context, result: r.status, kind: r.cmd.kind, where: ex.where, ...(r.networkOn ? { network: "on" as const } : {}), command: r.cmd.command, blocked: r.blocked, diagnosis: r.diagnosis ?? undefined, timedOut: r.outcome?.timedOut, summary: r.diagnosis?.detail ?? "", outputTail: r.outcome?.output };
 }
 
 // A result as an evidence row that isn't added to any audit, so the recheck judges it as the audit would.
@@ -1006,28 +1638,61 @@ export function phaseRow(ex: Executor, r: PhaseResult, context?: GroundContext):
 
 // The output's last 4 KB, led by the build tool's root error or failing test summary when those
 // fall outside the tail (such as Maven stack traces or long TAP runs ending in passing tests).
+// The stored output: its last 4 KB, led by what that tail would cut and a reader needs to say why
+// the run failed: the root error, and the failing tests with Go's `--- FAIL:` lines, which a long
+// `go test -v` run prints far above its last packages' passing logs.
 export function outputTail(redacted: string): string {
-  const kept = tail(redacted);
+  const MAX_LEN = 4000;
+  const kept = tail(redacted, MAX_LEN);
   if (kept === redacted) return kept;
+  const head: string[] = [];
   const root = rootError(redacted);
-  if (root) return `${root}\n${kept}`;
+  if (root) head.push(root);
   const failed = failingTests(redacted);
   if (failed.length > 0 && failed.some((name) => !kept.includes(name))) {
-    const summary = `Failing tests (${failed.length}): ${failed.slice(0, 10).join(", ")}${failed.length > 10 ? `, and ${failed.length - 10} more` : ""}`;
+    head.push(`Failing tests (${failed.length}): ${failed.slice(0, 10).join(", ")}${failed.length > 10 ? `, and ${failed.length - 10} more` : ""}`);
+    const goFails = [...new Set(redacted.split("\n").filter((l) => /^\s*--- FAIL: /.test(l)).map((l) => l.trimEnd()))].filter((l) => !kept.includes(l));
+    if (goFails.length) head.push(goFails.slice(0, 30).join("\n") + (goFails.length > 30 ? `\n... and ${goFails.length - 30} more --- FAIL: lines` : ""));
     const excerpt = failingPart(redacted).trim();
     const budget = 1800;
-    const failureBlock = excerpt.length > budget ? `${excerpt.slice(0, budget)}\n... (truncated)` : excerpt;
-    const prefix = failureBlock ? `${summary}\n${failureBlock}` : summary;
-    const tailKeep = tail(redacted, Math.max(1000, 4000 - prefix.length));
-    return `${prefix}\n...\n${tailKeep}`;
+    if (excerpt) head.push(excerpt.length > budget ? `${excerpt.slice(0, budget)}\n... (truncated)` : excerpt);
   }
-  return kept;
+  if (!head.length) return kept;
+  if (root && head.length === 1) {
+    const r = root.length > 1500 ? `${root.slice(0, 1500)}…` : root;
+    const rem = Math.max(0, MAX_LEN - r.length - 2);
+    return rem > 0 ? `${r}\n${tail(redacted, rem)}` : r;
+  }
+  const rawPrefix = head.join("\n");
+  const maxPrefix = 2800;
+  const prefix = rawPrefix.length > maxPrefix ? `${rawPrefix.slice(0, maxPrefix - 15)}\n... (truncated)` : rawPrefix;
+  const rem = Math.max(0, MAX_LEN - prefix.length - 6);
+  // Avoid calling tail() a second time here: prefix already carries Go `--- FAIL:` lines + failingPart.
+  return rem > 0 ? `${prefix}\n...\n…${redacted.slice(redacted.length - rem)}` : prefix;
+}
+
+function missingPinAppliesTo(message: string, comp: Component): boolean {
+  const forComp = message.match(/\s+for\s+([^\s()]+)(?:\s+\([^)]*\))?$/);
+  if (forComp) return forComp[1] === comp.id;
+  if (/the Python version/i.test(message)) return comp.language === "py";
+  if (/the (?:Node|npm|pnpm|yarn|bun) version/i.test(message)) return comp.language === "js" || comp.language === "ts";
+  if (/the Go version/i.test(message)) return comp.language === "go";
+  if (/the Rust toolchain/i.test(message)) return comp.language === "rust";
+  if (/the \.NET/i.test(message)) return comp.language === "csharp";
+  if (/the Ruby/i.test(message)) return comp.language === "ruby";
+  if (/the PHP/i.test(message)) return comp.language === "php";
+  if (/the (?:Java|JDK)/i.test(message)) return comp.language === "java" || comp.language === "kotlin";
+  return true;
 }
 
 // What the replay knows about a failed run beyond its output. doctor: the toolchain check in the
 // same executor, when it ran; the audit's own row for it otherwise.
 export function groundContext(audit: Audit, ex: Executor, r: PhaseResult, doctor?: { status: string; command: string } | null): GroundContext {
-  const row = doctor === undefined ? [...audit.evidence].reverse().find((e) => e.kind === "doctor" && e.where === ex.where && (e.image ?? null) === ex.image) : null;
+  const row =
+    doctor === undefined
+      ? ([...audit.evidence].reverse().find((e) => e.kind === "doctor" && e.component === r.cmd.component && e.where === ex.where && (e.image ?? null) === ex.image) ??
+        [...audit.evidence].reverse().find((e) => e.kind === "doctor" && e.component === "*" && e.where === ex.where && (e.image ?? null) === ex.image))
+      : null;
   const check = doctor ?? (row ? { status: row.result, command: row.command ?? "the toolchain check" } : null);
   const unadded = (audit.environment.tools ?? []).filter((t) => !t.added);
   const toolchain: GroundContext["toolchain"] =
@@ -1035,12 +1700,38 @@ export function groundContext(audit: Audit, ex: Executor, r: PhaseResult, doctor
       ? { ok: false, why: `the toolchain check (\`${check.command}\`) failed` }
       : unadded.length
         ? { ok: false, why: `the audit couldn't add ${unadded.map((t) => t.spec).join(", ")}` }
-        : { ok: true, what: ex.imageSource === "repo" ? "the repo's declared image" : check?.status === "pass" ? `the toolchain check (\`${check.command}\`) passed` : "the audit's image, with no toolchain check" };
+        : {
+            ok: true,
+            what:
+              ex.imageSource === "repo"
+                ? "the repo's declared image"
+                : check?.status === "pass"
+                  ? `the toolchain check (\`${check.command}\`) passed`
+                  : ex.where === "container"
+                    ? "the audit's image, with no toolchain check"
+                    : "this machine's toolchain, with no toolchain check",
+          };
   const counts = r.cmd.kind === "test" && r.outcome ? countTests(audit.profile, r.cmd.component, r.outcome.output) : null;
   const mod = missingModuleName(r.diagnosis);
-  const compLang = audit.profile?.components.find((c) => c.id === r.cmd.component)?.language;
+  const comp = audit.profile?.components.find((c) => c.id === r.cmd.component);
+  const compLang = comp?.language;
   const ownModule = Boolean(mod && isPythonMissingModule(r.cmd, compLang, r.outcome?.output) && isRepoLocalPythonModule(ex.root, r.cmd.cwd, mod));
-  return { toolchain, pinned: audit.profile?.toolchain.pinned ?? false, tier: r.cmd.tier, confidence: r.cmd.confidence, ...(r.cmd.ciAlternative ? { ciTaskRunner: r.cmd.ciAlternative } : {}), counts, ...(ownModule ? { ownModule: true } : {}) };
+  const compId = r.cmd.component;
+  const tc = audit.profile?.toolchain;
+  const langPins =
+    comp && compId !== "*" && exists(ex.root)
+      ? languageOf(comp.language)?.replay?.pins?.(ex.root, comp.path)
+      : undefined;
+  const compPinned = Boolean(
+    tc?.pinned ||
+      (langPins && langPins.missing.length === 0 && langPins.found.length > 0) ||
+      (tc &&
+        tc.files.length > 0 &&
+        comp &&
+        compId !== "*" &&
+        tc.missing.every((m) => !missingPinAppliesTo(m, comp))),
+  );
+  return { toolchain, pinned: compPinned, tier: r.cmd.tier, confidence: r.cmd.confidence, ...(r.cmd.ciAlternative ? { ciTaskRunner: r.cmd.ciAlternative } : {}), counts, ...(ownModule ? { ownModule: true } : {}) };
 }
 
 // A credential only the failing output names has no place in the tree, so it sits at the repo root:
@@ -1064,7 +1755,10 @@ export function evidenceFromPhase(audit: Audit, ex: Executor, r: PhaseResult, re
   if (r.status === "fail" && !blockedInstall && r.diagnosis?.detail === "registry credentials not provided" && audit.environment.registryEnv.length === 0) summary = `${r.cmd.kind} failed: registry credentials not provided (pass them with --registry-env)`;
   if (r.cmd.declared && r.status !== "not_run") summary += `; ran check-only, without the write flags in \`${r.cmd.declared}\``;
   if (r.flaky) summary = `${summary}, with the network on, on a second try: the first with it on failed (${r.flaky}), so the tests are flaky`;
-  else if (r.networkOn) summary = r.status === "pass" ? `${summary}, with the network on, after failing with it cut` : `${summary}; it failed again with the network on`;
+  else if (r.networkOn) {
+    const delta = r.note.match(/\(\d+ fewer tests? failed with the network on: [^)]+\)/)?.[0];
+    summary = r.status === "pass" ? `${summary}, with the network on, after failing with it cut` : `${summary}; it failed again with the network on${delta ? ` ${delta}` : ""}`;
+  }
   else if (/once the audit added /.test(r.note)) summary += `, ${r.note.replace(/^(passed|ran) /, "")}`;
   const attribution = r.attribution ?? attribute(phaseAttributionInput(ex, r, groundContext(audit, ex, r)), ex.imageSource) ?? undefined;
   const zeroPassed = r.cmd.kind === "test" && counts !== null && counts.passed === 0;
@@ -1119,9 +1813,9 @@ export function confirmationEvidence(audit: Audit, ex: Executor, r: PhaseResult,
     { network: "on" as const, result: "pass" as const },
     { network: "cut" as const, result: "fail" as const, ...(c.diagnosis ? { cause: c.diagnosis.cause } : {}) },
   ];
-  const priorRows = audit.evidence.filter((e) => e.contractId === r.cmd.id);
+  const priorRows = audit.evidence.filter((e) => e.contractId === r.cmd.id && !e.supersededBy);
   const onlinePass = [...priorRows].reverse().find((e) => e.network === "on" && e.result === "pass");
-  const firstOffline = priorRows.find((e) => e.network !== "on" && e.result !== "pass");
+  const firstOffline = [...priorRows].reverse().find((e) => e.network !== "on" && e.result !== "pass" && e.result !== "not_run" && !e.blocked);
   const priorIds = [firstOffline?.id, onlinePass?.id].filter((id): id is string => Boolean(id));
   const row = addEvidence(audit, {
     checkId: KIND_CHECK.test.check,
@@ -1226,11 +1920,15 @@ function installEcosystem(profile: Profile, cmd: ContractCommand) {
   return ecosystemOf(cmd.component === "*" ? profile.packageManager : (comp?.packageManager ?? profile.packageManager));
 }
 
-// The lockfiles to compare after the install: the ones the scan listed, and each install's own
-// ecosystem's, as the audited commit has them.
+// The lockfiles to compare after the install: the ones the scan listed, each component's declared
+// lockfile, and each install's own ecosystem's (including `.cursor/environment.json` installs),
+// as the audited commit has them.
 export function lockfilesToCompare(profile: Profile, tree: string, installCmds: ContractCommand[]): string[] {
   const out = new Set(profile.lockfiles);
-  for (const cmd of installCmds.filter((c) => c.kind === "install" && c.source === "readiness")) {
+  for (const comp of profile.components) {
+    if (comp.lockfile && exists(join(tree, comp.lockfile))) out.add(comp.lockfile);
+  }
+  for (const cmd of installCmds.filter((c) => c.kind === "install")) {
     for (const f of installEcosystem(profile, cmd)?.lockfiles ?? []) {
       const rel = cmd.cwd === "." ? f : join(cmd.cwd, f);
       if (exists(join(tree, rel))) out.add(rel);
@@ -1246,23 +1944,89 @@ export function lockfilesToCompare(profile: Profile, tree: string, installCmds: 
 
 const within = (dir: string, path: string) => dir === path || path.startsWith(`${dir}/`);
 
+const UNFROZEN_DECLARED_FLAG = /--no-frozen-lockfile\b|--frozen-lockfile\s*=\s*false\b|--config\.lockfile\s*=\s*false\b|--no-lockfile\b|--no-locked\b/i;
+
+function expandDeclaredInstallText(tree: string, cmd: ContractCommand): string {
+  const parts = [cmd.command];
+  for (const m of cmd.command.matchAll(/(?:^|[\s;&|])(?:\.\/)?((?:\.cursor|scripts?)\/[\w./-]+\.(?:sh|bash|zsh))/g)) {
+    try {
+      const p = containedPath(tree, [m[1]], ".cursor/environment.json");
+      if (exists(p)) parts.push(readText(p));
+    } catch {
+      continue;
+    }
+  }
+  return parts.join("\n");
+}
+
+function declaredInstallRunsFrozen(text: string, ecoId: string | undefined): boolean {
+  if (UNFROZEN_DECLARED_FLAG.test(text)) return false;
+  switch (ecoId) {
+    case "npm":
+      return /\bnpm\s+ci\b/.test(text);
+    case "pnpm":
+      return /\bpnpm\s+(?:install|i)\b[^\n]*--frozen-lockfile\b/.test(text);
+    case "yarn":
+      return /\byarn(?:\s+install)?\b[^\n]*(?:--frozen-lockfile|--immutable)\b/.test(text);
+    case "bun":
+      return /\bbun\s+(?:install|i)\b[^\n]*--frozen-lockfile\b/.test(text);
+    case "uv":
+      return /\buv\s+sync\b[^\n]*(?:--frozen|--locked)\b/.test(text);
+    case "poetry":
+      return /\bpoetry\s+install\b/.test(text);
+    case "pip":
+      return /\b(?:pip3?|python3?\s+-m\s+pip)\s+install\b[^\n]*--require-hashes\b|\b(?:uv\s+pip\s+sync|pip-sync)\b/.test(text);
+    case "pipenv":
+      return /\bpipenv\s+(?:install\b[^\n]*--deploy\b|sync\b)/.test(text);
+    case "pdm":
+      return /\bpdm\s+(?:install\b[^\n]*--frozen-lockfile\b|sync\b)/.test(text);
+    case "cargo":
+      return /\bcargo\s+(?:fetch|build|test|check)\b[^\n]*--locked\b/.test(text);
+    case "go":
+      return /\bgo\s+mod\s+(?:download|verify)\b/.test(text);
+    case "bundler":
+      return /\bbundle\s+install\b[^\n]*(?:--deployment|--frozen)\b/.test(text);
+    case "composer":
+      return /\bcomposer\s+install\b/.test(text);
+    case "dotnet":
+      return /\bdotnet\s+restore\b[^\n]*--locked-mode\b/.test(text);
+    default:
+      return /\b(?:npm\s+ci|(?:pnpm|yarn|bun)\s+(?:install|i)\b[^\n]*(?:--frozen-lockfile|--immutable)|uv\s+sync\b[^\n]*(?:--frozen|--locked)|cargo\s+(?:fetch|build|test|check)\b[^\n]*--locked)\b/.test(text);
+  }
+}
+
 // The lockfile condition, one row per component, by each ecosystem's rule (languages/): every
 // install that installs the component (its own, or the repo-wide one when it has none) pins what it
 // installs, is frozen, and leaves as committed the lockfiles in the component's folder and in the
 // folders those installs ran in. `tree` is the audited commit, so a lockfile the install wrote
 // doesn't count as committed.
-function lockfileEvidence(audit: Audit, exs: Executors, profile: Profile, tree: string, before: Map<string, string>, installCmds: ContractCommand[], components: Set<string>): void {
+export function lockfileEvidence(audit: Audit, exs: Executors, profile: Profile, tree: string, before: Map<string, string>, installCmds: ContractCommand[], components: Set<string>): void {
   for (const comp of profile.components.filter((c) => components.has(c.id))) {
     const cex = exs.forComponent(comp.id);
     const own = installCmds.filter((c) => c.component === comp.id);
-    const units = (own.length ? own : installCmds.filter((c) => c.component === "*")).filter((c) => c.source === "readiness");
-    let result: "pass" | "fail" = "pass";
+    const allUnits = own.length ? own : installCmds.filter((c) => c.component === "*");
+    const units = allUnits.filter((c) => c.source === "readiness");
+    let result: "pass" | "fail" | "not_run" = "pass";
     let summary = "frozen install reproduced the lockfile";
     const failWith = (why: string, cwd = ".") => {
       result = "fail";
       summary = units.length > 1 && cwd !== "." ? `${cwd}: ${why}` : why;
     };
-    if (units.length === 0 && profile.lockfiles.length === 0) failWith("no lockfile is committed");
+    if (units.length === 0) {
+      if (profile.lockfiles.length === 0 && !comp.lockfile) {
+        failWith("no lockfile is committed");
+      } else {
+        const compEco = ecosystemOf(comp.packageManager ?? profile.packageManager);
+        const declaredTexts = allUnits.map((u) => expandDeclaredInstallText(tree, u));
+        if (declaredTexts.some((t) => UNFROZEN_DECLARED_FLAG.test(t))) {
+          failWith("the declared install disables frozen lockfile enforcement");
+        } else if (!declaredTexts.some((t) => declaredInstallRunsFrozen(t, compEco?.id))) {
+          result = "not_run";
+          const pipHint = compEco?.id === "pip" ? " (for pip, pass --require-hashes with a hashed requirements file or use uv sync --frozen)" : "";
+          summary = `declared install ran without a verified frozen lockfile check for this component${pipHint}`;
+        }
+      }
+    }
     for (const u of units) {
       const eco = installEcosystem(profile, u);
       const gemfile = eco?.id === "bundler" ? bundleGemfileOfCommand(u.command, u.env) : "";
@@ -1284,9 +2048,17 @@ function lockfileEvidence(audit: Audit, exs: Executors, profile: Profile, tree: 
       }
     }
     if (result === "pass") {
-      const folders = [comp.path, ...units.map((u) => u.cwd)];
+      const folders = [comp.path, ...allUnits.map((u) => u.cwd)];
+      const compEco = ecosystemOf(comp.packageManager ?? profile.packageManager);
+      const allowedNames = new Set<string>([
+        ...(comp.lockfile ? [basename(comp.lockfile)] : []),
+        ...(compEco?.lockfiles ?? []),
+        ...(comp.language === "go" ? ["go.work.sum"] : []),
+        ...units.flatMap((u) => installEcosystem(profile, u)?.lockfiles ?? []),
+      ]);
       for (const [f, digest] of before) {
         if (!folders.some((d) => (d === "." ? dirname(f) === "." : within(d, dirname(f))))) continue;
+        if (allowedNames.size > 0 && f !== comp.lockfile && !allowedNames.has(basename(f))) continue;
         const bytes = readBytesOrNull(join(cex.root, f));
         const now = bytes !== null ? sha256(bytes) : "";
         if (now !== digest) failWith(`the install changed ${f}`);
@@ -1297,6 +2069,113 @@ function lockfileEvidence(audit: Audit, exs: Executors, profile: Profile, tree: 
 }
 
 export const NO_MUTANTS = "planted faults skipped by --no-mutants";
+
+// Runner-wrapper options (e.g. `uv run --with pytest pytest tests/`) that consume the following word.
+const WRAPPER_VALUE_FLAGS = new Set([
+  "--with", "--with-editable", "--with-requirements", "--python", "-p", "--group", "--only-group", "--no-group",
+  "--extra", "--directory", "-C", "--project", "--env-file", "--index", "--default-index", "--extra-index-url",
+  "--find-links", "-f", "--script", "-m", "--module", "--env", "-e",
+]);
+
+const COVERAGE_VALUE_FLAGS = new Set([
+  "--source", "--include", "--omit", "--rcfile", "--data-file", "--context", "--concurrency", "--debug",
+]);
+
+// Stop pytest at the first failing test during mutant runs so catching a fault in a large suite
+// doesn't waste minutes running the remaining thousands of tests.
+export function failFastMutantCommand(cmd: string): string {
+  if (/(?:^|\s)(?:-x|--exitfirst|--maxfail(?:=|\s|$))/.test(cmd)) return cmd;
+  // Scan shell segments separated by `&&`, `||`, or `;` so `-x` is injected only after an actual
+  // pytest command invocation (never after `--with pytest` or `cd pytest`).
+  const sepRe = /&&|\|\||;/g;
+  const bounds: { start: number; end: number }[] = [];
+  let last = 0;
+  for (const m of cmd.matchAll(sepRe)) {
+    bounds.push({ start: last, end: m.index! });
+    last = m.index! + m[0].length;
+  }
+  bounds.push({ start: last, end: cmd.length });
+
+  for (const { start, end } of bounds) {
+    const seg = cmd.slice(start, end);
+    const tokens = [...seg.matchAll(/\S+/g)].map((m) => ({ word: m[0], end: start + m.index! + m[0].length }));
+    let i = 0;
+    // Skip leading env assignments (`FOO=bar`), `env`, `exec`, and `timeout <n>`.
+    while (i < tokens.length) {
+      const w = tokens[i].word;
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || w === "env" || w === "exec") {
+        i++;
+      } else if (w === "timeout" && i + 1 < tokens.length) {
+        i += 2;
+      } else {
+        break;
+      }
+    }
+    if (i >= tokens.length) continue;
+    // Unwrap runner prefixes such as `uv run [flags]`, `poetry run`, `pdm run`, `pipenv run`, `hatch run`.
+    const head = tokens[i].word.replace(/^.*\//, "");
+    if ((head === "uv" || head === "poetry" || head === "pdm" || head === "pipenv" || head === "hatch") && tokens[i + 1]?.word === "run") {
+      i += 2;
+      while (i < tokens.length && tokens[i].word.startsWith("-")) {
+        const flag = tokens[i].word;
+        if (head === "uv") {
+          if (flag === "--module=pytest") {
+            const pos = tokens[i].end;
+            return `${cmd.slice(0, pos)} -x${cmd.slice(pos)}`;
+          }
+          if ((flag === "-m" || flag === "--module") && tokens[i + 1]?.word === "pytest") {
+            const pos = tokens[i + 1].end;
+            return `${cmd.slice(0, pos)} -x${cmd.slice(pos)}`;
+          }
+          if ((flag === "-m" || flag === "--module") && tokens[i + 1]?.word === "coverage" && tokens[i + 2]?.word === "run") {
+            i++;
+            break;
+          }
+        }
+        i++;
+        if (flag === "--") break;
+        if (!flag.includes("=") && WRAPPER_VALUE_FLAGS.has(flag) && i < tokens.length) i++;
+      }
+    }
+    if (i >= tokens.length) continue;
+    // Unwrap `coverage run [flags]` and `python -m coverage run [flags]`.
+    const bin = tokens[i].word;
+    let underCoverage = false;
+    if (/(?:^|\/)coverage$/.test(bin) && tokens[i + 1]?.word === "run") {
+      i += 2;
+      underCoverage = true;
+    } else if (/(?:^|\/)python(?:3(?:\.\d+)?)?$/.test(bin) && tokens[i + 1]?.word === "-m" && tokens[i + 2]?.word === "coverage" && tokens[i + 3]?.word === "run") {
+      i += 4;
+      underCoverage = true;
+    }
+    if (underCoverage) {
+      while (i < tokens.length && tokens[i].word.startsWith("-")) {
+        const flag = tokens[i].word;
+        if (flag === "-m" && tokens[i + 1]?.word === "pytest") {
+          const pos = tokens[i + 1].end;
+          return `${cmd.slice(0, pos)} -x${cmd.slice(pos)}`;
+        }
+        i++;
+        if (flag === "--") break;
+        if (!flag.includes("=") && COVERAGE_VALUE_FLAGS.has(flag) && i < tokens.length) i++;
+      }
+      if (i < tokens.length && /(?:^|\/)pytest$/.test(tokens[i].word)) {
+        const pos = tokens[i].end;
+        return `${cmd.slice(0, pos)} -x${cmd.slice(pos)}`;
+      }
+      continue;
+    }
+    if (/(?:^|\/)pytest$/.test(bin)) {
+      const pos = tokens[i].end;
+      return `${cmd.slice(0, pos)} -x${cmd.slice(pos)}`;
+    }
+    if (/(?:^|\/)python(?:3(?:\.\d+)?)?$/.test(bin) && tokens[i + 1]?.word === "-m" && tokens[i + 2]?.word === "pytest") {
+      const pos = tokens[i + 2].end;
+      return `${cmd.slice(0, pos)} -x${cmd.slice(pos)}`;
+    }
+  }
+  return cmd;
+}
 
 // How to tell whether a planted fault compiles, on its own, by the component's language file.
 function compileProbe(audit: Audit, ex: Executor, comp: Component): { command: string; cwd: string } | null {
@@ -1548,7 +2427,13 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   const comp = audit.profile!.components.find((c) => c.id === testCmd.component)!;
   const runSec = faultRunSec(rubric, comp);
   const factor = rubric.mutation.timeoutFactor;
-  const faultSec = factor && cleanMs ? Math.min(runSec, Math.max(rubric.mutation.minRunSec ?? 30, Math.ceil((factor * cleanMs) / 1000))) : runSec;
+  const cleanSec = cleanMs ? Math.ceil(cleanMs / 1000) : 0;
+  // Never cap the unmutated baseline or fault timeout below the measured clean.test duration plus
+  // headroom (remaining component budget still caps via capped()), so slow suites that passed
+  // clean.test in >10m do not immediately time out on their comment-only control run.
+  const effectiveMaxSec = cleanSec > runSec ? Math.max(runSec, Math.ceil(cleanSec * 1.5) + 30) : runSec;
+  const faultSec = factor && cleanMs ? Math.min(effectiveMaxSec, Math.max(rubric.mutation.minRunSec ?? 30, Math.ceil((factor * cleanMs) / 1000))) : effectiveMaxSec;
+  const baselineSec = cleanSec > faultSec ? Math.min(effectiveMaxSec, Math.ceil(cleanSec * 1.25) + 30) : faultSec;
   // Used only when the clean tree passes it, so a repo's own type errors don't discard every fault.
   let probe = compileProbe(audit, ex, comp);
   if (probe) {
@@ -1564,6 +2449,10 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   const seed = plantSeed(audit, { tree, createdAt: audit.createdAt });
   const stratify = Boolean(rubric.mutation.stratifiedSampling);
   const freshFraction = rubric.mutation.freshSaltFraction;
+  const targetPlatform = { platform: ex.where === "container" ? "linux" : process.platform, arch: process.arch };
+  const childComponentDirs = (audit.profile?.components ?? [])
+    .filter((c) => c.id !== comp.id && c.path !== "." && (comp.path === "." || c.path.startsWith(`${comp.path}/`)))
+    .map((c) => c.path);
   let sites: Site[];
   let usedFreshSalt: string | undefined;
   if (typeof freshFraction === "number" && freshFraction > 0) {
@@ -1575,6 +2464,8 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
       freshSalt,
       freshFraction,
       stratify,
+      excludeDirs: childComponentDirs,
+      ...targetPlatform,
     });
     sites = picked.sites;
     usedFreshSalt = picked.freshSalt;
@@ -1584,6 +2475,8 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
       prior: earlier.carriedBase,
       exclude: earlier.missed,
       stratify,
+      excludeDirs: childComponentDirs,
+      ...targetPlatform,
     });
   }
   const siteIds = siteFaultIdMap(allSites(tree, [...new Set(sites.map((s) => s.file))], comp.language));
@@ -1604,15 +2497,21 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   }
   const raw = ex.execFresh ?? ex.exec;
   const fresh = (command: string, cwd: string, timeoutSec: number) => raw(command, cwd, timeoutSec, testCmd.env ? { env: testCmd.env } : undefined);
-  const control = rule ? await controlRun(audit, ex, comp, testCmd, sites, budget, faultSec, fresh, log) : "";
+  const control = rule ? await controlRun(audit, ex, comp, testCmd, sites, budget, baselineSec, fresh, log) : "";
   if (control === null) return;
   const mutants: Mutant[] = [];
   let n = audit.mutants.filter((m) => m.component === comp.id).length + 1;
   let cut = 0;
-  // Runs with a planted fault that timed out on their own, not by the budget. Two in a row means the
-  // runs stall whatever the fault, so the rest aren't run.
+  // Runs with a planted fault that timed out on their own, not by the budget. A fault can make the
+  // tests hang (an endless loop, a server left listening), which says nothing either way, so it counts
+  // as neither caught nor missed. After two in a row the unmutated tests run once more: when they hang
+  // too the runs stall whatever the fault and the rest aren't run; when they pass, planting goes on.
   let stalls = 0;
   let stalledOut = 0;
+  let cleanFailedOut = 0;
+  let hangs = 0;
+  let unmutatedStalled = false;
+  let cleanFailed = false;
   const runs = rubric.mutation.caughtRuns ?? rubric.mutation.flakeRuns;
   const decided = () => mutants.filter((m) => m.result === "caught" || m.result === "survived");
   const isCarried = (m: Mutant) => prior.includes(m.faultId!);
@@ -1625,19 +2524,27 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   // file's setup can't read as a caught fault.
   const scopes = new Map<string, boolean>();
   let reach: ReturnType<typeof testsReaching> | undefined;
+  const baseMutantCmd = failFastMutantCommand(testCmd.command);
   const testCommandFor = async (file: string): Promise<string> => {
-    if (!rubric.mutation.scoped) return testCmd.command;
-    reach ??= testsReaching(tree, comp);
-    const tests = reach ? reach(file) : null;
-    const scoped = tests ? scopedCommand(testCmd.command, testCmd.cwd, tests) : null;
-    if (!scoped) return testCmd.command;
+    if (!rubric.mutation.scoped) return baseMutantCmd;
+    let scoped: string | null = null;
+    if (comp.language === "rust") {
+      const crate = crateNameForFile(ex.root, file);
+      scoped = crate ? scopeCargoCommandToCrate(baseMutantCmd, crate) : null;
+    } else {
+      reach ??= testsReaching(tree, comp, childComponentDirs);
+      const tests = reach ? reach(file) : null;
+      const scopedRaw = tests ? scopedCommand(testCmd.command, testCmd.cwd, tests, ex.root) : null;
+      scoped = scopedRaw ? failFastMutantCommand(scopedRaw) : null;
+    }
+    if (!scoped) return baseMutantCmd;
     if (!scopes.has(scoped)) {
       const clean = await fresh(scoped, testCmd.cwd, capped(budget, comp.id, faultSec).sec);
       charge(budget, comp.id, clean.durationMs);
       const counts = countTests(audit.profile, comp.id, clean.output);
       scopes.set(scoped, clean.exitCode === 0 && !clean.timedOut && (counts === null || counts.total > 0));
     }
-    return scopes.get(scoped) ? scoped : testCmd.command;
+    return scopes.get(scoped) ? scoped : baseMutantCmd;
   };
   let lookedAt = 0;
   let memoryStops = 0;
@@ -1663,8 +2570,14 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
       ...(site.slice ? { slice: site.slice } : {}),
       ...(site.stratum ? { stratum: site.stratum } : {}),
     };
-    if (stalls >= 2) {
+    if (unmutatedStalled) {
       stalledOut++;
+      mutants.push({ ...record, result: "not_run", exitCodes: [] });
+      if (rule) break;
+      continue;
+    }
+    if (cleanFailed) {
+      cleanFailedOut++;
       mutants.push({ ...record, result: "not_run", exitCodes: [] });
       if (rule) break;
       continue;
@@ -1675,6 +2588,36 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
       if (rule) break;
       continue;
     }
+    if (stalls >= 2) {
+      const limit = capped(budget, comp.id, faultSec);
+      const clean = await fresh(testCmd.command, testCmd.cwd, limit.sec);
+      charge(budget, comp.id, clean.durationMs);
+      if (clean.timedOut) {
+        if (limit.byBudget) {
+          cut++;
+        } else {
+          unmutatedStalled = true;
+          stalledOut++;
+        }
+        mutants.push({ ...record, result: "not_run", exitCodes: [] });
+        if (rule) break;
+        continue;
+      }
+      if (clean.exitCode !== 0 || (countTests(audit.profile, comp.id, clean.output)?.failed ?? 0) > 0) {
+        cleanFailed = true;
+        cleanFailedOut++;
+        mutants.push({ ...record, result: "not_run", exitCodes: [] });
+        if (rule) break;
+        continue;
+      }
+      stalls = 0;
+      if (overBudget(budget, comp.id) || budgetLeftSec(budget, comp.id) < 1) {
+        cut++;
+        mutants.push({ ...record, result: "not_run", exitCodes: [] });
+        if (rule) break;
+        continue;
+      }
+    }
     const filePath = join(ex.root, site.file);
     const command = await testCommandFor(site.file);
     const original = readText(filePath);
@@ -1683,7 +2626,9 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
     let result: Mutant["result"] = "survived";
     try {
       if (probe) {
-        const compiled = await fresh(probe.command, probe.cwd, capped(budget, comp.id, runSec).sec);
+        const crate = comp.language === "rust" ? crateNameForFile(ex.root, site.file) : null;
+        const probeCmd = (crate ? scopeCargoCommandToCrate(probe.command, crate) : null) ?? probe.command;
+        const compiled = await fresh(probeCmd, probe.cwd, capped(budget, comp.id, runSec).sec);
         charge(budget, comp.id, compiled.durationMs);
         if (compiled.exitCode !== 0 && !compiled.timedOut && compileFailed(comp, compiled.output, "typecheck")) {
           codes.push(compiled.exitCode ?? -1);
@@ -1697,7 +2642,10 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
         codes.push(out.exitCode ?? -1);
         if (out.timedOut) {
           if (limit.byBudget) cut++;
-          else stalls++;
+          else {
+            stalls++;
+            hangs++;
+          }
           result = "not_run";
           break;
         }
@@ -1742,7 +2690,7 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
         ? summarizeSaltSlices(nonCarried, usedFreshSalt, freshFraction)
         : undefined;
     const rawReach = rubric.mutation.recordReach
-      ? sourceFileReach(sourceFiles(tree, comp), mutants, targetFiles(tree, comp))
+      ? sourceFileReach(sourceFiles(tree, comp, targetPlatform, childComponentDirs), mutants, targetFiles(tree, comp, targetPlatform, childComponentDirs))
       : undefined;
     // Never leak surviving mutant file paths into pre-seal draft audit.json;
     // revealMutants() restores full file lists and reconciles persistentMissed at seal() time.
@@ -1758,11 +2706,11 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
       ...(freshSaltSlice ? { freshSalt: freshSaltSlice } : {}),
       ...(draftReach ? { reach: draftReach } : {}),
     });
-    const cutNote = (cut ? "; the time budget ran out before the estimate was decided" : "") + (stalledOut ? "; planting stopped after two runs with planted faults timed out" : "") + memoryNote(memoryStops);
+    const cutNote = (cut ? "; the time budget ran out before the estimate was decided" : "") + hangNote(hangs, stalledOut, cleanFailedOut) + memoryNote(memoryStops);
     const scopedNote = [...scopes.values()].some(Boolean) ? "; each ran only the tests that import its file" : "";
     const share = `caught ${est.caught} of ${est.decided} ${est.carried ? "new " : ""}planted faults (${pct(est.rate)})`;
     result = est.verdict === "strong" ? "pass" : est.verdict === "weak" ? "fail" : "not_run";
-    const why = est.decided < rubric.mutation.minForPass ? `; at least ${rubric.mutation.minForPass} must give a clear result` : est.decided >= rule.maxDecided || est.planted >= rule.maxPlanted ? `; the cap of ${rule.maxDecided} was reached` : !cut && !stalledOut ? "; no more places to plant a fault" : "";
+    const why = est.decided < rubric.mutation.minForPass ? `; at least ${rubric.mutation.minForPass} must give a clear result` : est.decided >= rule.maxDecided || est.planted >= rule.maxPlanted ? `; the cap of ${rule.maxDecided} was reached` : !cut && !stalledOut && !cleanFailedOut ? "; no more places to plant a fault" : "";
     const tailNote = control + carriedNote(mutants.filter((m) => isCarried(m) && (m.result === "caught" || m.result === "survived"))) + missedNote;
     summary =
       est.verdict === "strong"
@@ -1771,7 +2719,7 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
           ? `${share}: weak, at most ${pct(est.high)} with ${confidence(rule.weakConfidence)} confidence${scopedNote}${cutNote}${tailNote}`
           : `${share}: inconclusive, between ${pct(est.low)} and ${pct(est.high)}, too few to tell strong tests from weak ones${why}${scopedNote}${cutNote}${tailNote}`;
   } else {
-    const cutNote = (cut ? `; the time budget cut off ${cut} of ${sites.length}` : "") + (stalledOut ? `; ${stalledOut} weren't run after two runs with planted faults timed out` : "") + memoryNote(memoryStops);
+    const cutNote = (cut ? `; the time budget cut off ${cut} of ${sites.length}` : "") + hangNote(hangs, stalledOut, cleanFailedOut) + memoryNote(memoryStops);
     const need = killRateOf(rubric.mutation);
     result = faultsVerdict(caught, counted.length, rubric.mutation);
     const share = need < 1 ? ` the ${Math.round(need * 100)}% the rubric requires` : "";
@@ -1787,11 +2735,22 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   if (networkOn) summary += `; ${PLANTED_ONLINE}`;
   log(`  faults in ${comp.id}: ${summary}`);
   // Too few results because the budget ran out is the audit's limit, not weak tests.
-  const blocked = cut && result === "not_run" ? { blocked: BUDGET_OUT } : stalledOut && result === "not_run" ? { blocked: "test runs with planted faults kept timing out, so the fault check couldn't finish" } : memoryStops && result === "not_run" ? { blocked: `test runs with planted faults were stopped at the audit's memory limit, so the fault check couldn't finish; ${ex.where === "container" ? "give the container more with `readiness replay --memory <MB>`" : "rerun on a machine with more memory"}` } : {};
-  addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp.id, strength: ex.strength, where: ex.where, result, summary, image: ex.image ?? undefined, ...(missed.length ? { missedFaults: missed } : {}), ...(est ? { estimate: est } : {}), ...blocked });
+  const blocked = cut && result === "not_run" ? { blocked: BUDGET_OUT } : unmutatedStalled && stalledOut && result === "not_run" ? { blocked: "the tests kept timing out, with a planted fault and again without one, so the fault check couldn't finish" } : memoryStops && result === "not_run" ? { blocked: `test runs with planted faults were stopped at the audit's memory limit, so the fault check couldn't finish; ${ex.where === "container" ? "give the container more with `readiness replay --memory <MB>`" : "rerun on a machine with more memory"}` } : {};
+  const finalResult: Evidence["result"] = result === "not_run" && !("blocked" in blocked) && est && (est.decided > 0 || est.planted > 0) ? "inconclusive" : result;
+  addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp.id, strength: ex.strength, where: ex.where, result: finalResult, summary, image: ex.image ?? undefined, ...(missed.length ? { missedFaults: missed } : {}), ...(est ? { estimate: est } : {}), ...blocked });
 }
 
 const MISSED_AFTER_SEAL = " (the sealed report says where)";
+
+// Faults that made the tests hang count neither way; the note says how many, and whether planting
+// stopped because the unmutated tests hung or failed as well.
+function hangNote(hangs: number, stalledOut: number, cleanFailedOut = 0): string {
+  if (!hangs) return "";
+  const counted = `; ${hangs} planted ${hangs === 1 ? "fault" : "faults"} made the tests run past their time limit and ${hangs === 1 ? "counts" : "count"} neither way`;
+  if (stalledOut) return `${counted}; planting stopped because the tests then timed out without a fault too`;
+  if (cleanFailedOut) return `${counted}; planting stopped because the tests then failed without a fault`;
+  return counted;
+}
 
 // Before any fault: one change that can't alter behaviour, a comment at the end of a file the faults
 // go in, and one run of the tests. Tests that check the source's text (a `git diff`, a hash, a
@@ -2001,9 +2960,9 @@ export function revealMutants(audit: Audit, tree: string, repo?: string): void {
     const details = new Map(readJson<Mutant[]>(f).map((m) => [m.id, m]));
     audit.mutants = audit.mutants.map((m) => ({ ...details.get(m.id), ...m }));
     for (const e of audit.evidence) {
-      if (!e.missedFaults?.length || !e.summary.endsWith(MISSED_AFTER_SEAL)) continue;
+      if (!e.missedFaults?.length || !e.summary.includes(MISSED_AFTER_SEAL)) continue;
       const where = e.missedFaults.map((id) => details.get(id)).filter((m): m is Mutant => Boolean(m)).map((m) => `${m.operator} at ${m.file}:${m.line}`);
-      if (where.length) e.summary = e.summary.replace(/; missed \d+ \(the sealed report says where\)$/, `; missed: ${where.join(", ")}`);
+      if (where.length) e.summary = e.summary.replace(/; missed \d+ \(the sealed report says where\)/, `; missed: ${where.join(", ")}`);
     }
   }
   const rubric = loadRubric(audit.rubric);
@@ -2026,9 +2985,13 @@ export function revealMutants(audit: Audit, tree: string, repo?: string): void {
     if (!faultEv?.estimate) continue;
     const est = faultEv.estimate as CalibratedFaultEstimate;
     const compMutants = audit.mutants.filter((m) => m.component === comp.id);
-    const compSrc = exists(tree) ? sourceFiles(tree, comp) : [];
+    const compTarget = { platform: faultEv.where === "container" ? "linux" : process.platform, arch: process.arch };
+    const childComponentDirs = (audit.profile?.components ?? [])
+      .filter((c) => c.id !== comp.id && c.path !== "." && (comp.path === "." || c.path.startsWith(`${comp.path}/`)))
+      .map((c) => c.path);
+    const compSrc = exists(tree) ? sourceFiles(tree, comp, compTarget, childComponentDirs) : [];
     if (rubric.mutation.recordReach && (compMutants.length > 0 || compSrc.length > 0)) {
-      est.reach = sourceFileReach(compSrc, compMutants, exists(tree) ? targetFiles(tree, comp) : undefined);
+      est.reach = sourceFileReach(compSrc, compMutants, exists(tree) ? targetFiles(tree, comp, compTarget, childComponentDirs) : undefined);
     }
     if (rubric.mutation.persistMissedSites) {
       let priorPersistent: MissedFaultSite[] = [];
@@ -2118,11 +3081,11 @@ function leadingTool(command: string): string {
 // The executor for one replayed instruction: the component whose folder the command runs in, else
 // the component of the language its tool (or its Make target's recipe) belongs to, preferring one
 // whose folder holds the working directory, else the root component, else the repo's executor.
-export function instructionExecutor(exs: Pick<Executors, "forComponent" | "repo">, profile: Profile, tree: string, cwd: string, command: string): Executor {
+export function instructionComponent(profile: Profile, tree: string, cwd: string, command: string): Component | null {
   const assessed = profile.components.filter((c) => c.assessed).sort((a, b) => b.path.length - a.path.length || b.changeShare - a.changeShare);
   const holds = (c: Component) => c.path === "." || cwd === c.path || cwd.startsWith(`${c.path}/`);
   const inside = assessed.find((c) => c.path !== "." && holds(c));
-  if (inside) return exs.forComponent(inside.id);
+  if (inside) return inside;
   let tool = leadingTool(command);
   if (tool === "make") {
     const target = command.trim().split(/\s+/).slice(1).find((w) => !w.startsWith("-")) ?? "";
@@ -2130,9 +3093,13 @@ export function instructionExecutor(exs: Pick<Executors, "forComponent" | "repo"
   }
   const codes = codesOfTool(tool);
   const byTool = assessed.filter((c) => codes.includes(c.language)).sort((a, b) => Number(holds(b)) - Number(holds(a)) || b.changeShare - a.changeShare)[0];
-  if (byTool) return exs.forComponent(byTool.id);
-  const root = assessed.find((c) => c.path === ".");
-  return root ? exs.forComponent(root.id) : exs.repo;
+  if (byTool) return byTool;
+  return assessed.find((c) => c.path === ".") ?? null;
+}
+
+export function instructionExecutor(exs: Pick<Executors, "forComponent" | "repo">, profile: Profile, tree: string, cwd: string, command: string): Executor {
+  const comp = instructionComponent(profile, tree, cwd, command);
+  return comp ? exs.forComponent(comp.id) : exs.repo;
 }
 
 // Past the whole budget, the setup the budget doesn't count: pulls, added tools and toolchain copies.
@@ -2175,7 +3142,7 @@ function startContainer(audit: Audit, runtime: NonNullable<ReturnType<typeof det
   // A tool missing from the repo's own image is the repo's to add, so only the audit's images get
   // one. Poetry needs the venv module above.
   if (imageSource !== "repo") {
-    for (const t of toolSetup(audit.profile!, copyDir, new Set(comps.map((c) => c.id)))) {
+    for (const t of toolSetup(audit.profile!, copyDir, new Set(comps.map((c) => c.id)), audit.contract)) {
       if (session.asImageUser(t.present ?? `command -v ${t.tool}`, 60000).ok) continue;
       const added = session.asImageUser(t.install, TOOL_SETUP_MS, { registry: true });
       (audit.environment.tools ??= []).push({ spec: t.spec, added: added.ok });
@@ -2573,6 +3540,18 @@ export async function replay(audit: Audit, repo: string, tree: string, rubric: R
   if (audit.tier === "read-only") fail("The read-only tier doesn't run repo code. Re-init with --tier local-exec.");
   if (!audit.profile) fail("Run `readiness scan` before `readiness replay`.");
   if (!audit.profile.components.some((c) => c.assessed)) {
+    for (const item of audit.instructions) {
+      if (item.result === "not_run" && (item.category === "replay" || item.reason === "waiting for replay")) {
+        item.category = "skipped";
+        item.rule = "no-assessed-component";
+        item.reason = "not replayed: no component in this repo could be assessed";
+      }
+    }
+    for (const asset of audit.assets ?? []) {
+      const updated = statusFor(asset, audit.instructions);
+      asset.status = updated.status;
+      asset.ok = updated.ok;
+    }
     opts.log("Nothing to replay: no component could be assessed. The report says why and gives no level.");
     return;
   }
@@ -2737,15 +3716,18 @@ export function reapOrphans(runtimePref = "auto"): string[] {
   return [...(runtimePref === "none" ? [] : [...removeOrphanedContainers(), ...removeOrphanedNetworks()]), ...removeOrphanedTempDirs(), ...removeOrphanedTempDirs(cacheBase())];
 }
 
-// Keep doctor rows first so groundContext sees them; emit fallback and passing installs before
-// failing/blocked/not-run primary installs so a passing fallback or sibling install never masks
-// a failed/blocked primary install when clean.install reads the latest install row.
+// Keep doctor rows first so groundContext sees them; emit blocked/not-run declared primary
+// installs before their fallback installs so a passing fallback cleanly supersedes a blocked
+// declared install in chronological order, while keeping real failing primary installs last so
+// a genuine primary install failure is never masked (preserving K2).
 export function orderPhaseResults(results: PhaseResult[]): PhaseResult[] {
   const priority = (r: PhaseResult) => {
     if (r.cmd.kind === "doctor") return 0;
-    if (r.cmd.kind !== "install") return 4;
-    if (r.cmd.fallbackFor) return 1;
-    return r.status === "pass" && !r.blocked ? 2 : 3;
+    if (r.cmd.kind !== "install") return 5;
+    if (r.cmd.fallbackFor) return 2;
+    if (r.status === "pass" && !r.blocked) return 3;
+    if (r.blocked || r.status === "not_run") return 1;
+    return 4;
   };
   return results
     .map((r, i) => ({ r, i }))
@@ -3081,19 +4063,74 @@ export async function runServiceChecks(
 ): Promise<void> {
   if (prepared.size === 0) return;
 
+  const assessedComponents = profile.components.filter((c) => c.assessed);
+  const migrationCommandByComp = new Map(assessedComponents.map((c) => [c.id, detectMigrationCommand(tree, c.path, c.scripts, c.packageManager ?? profile.packageManager)]));
+
   for (const [compId, prep] of prepared) {
     const { comp, classification, policy, plan, tcPolicy, cluster, loopbackServices, containerOnlyBlocked, sidecarError } = prep;
     const cex = exs.forComponent(compId);
     const runExec = cex.execFresh ?? cex.exec;
     const networkOff = Boolean(cex.networkOff);
     const mine = new Set(commandsFor(audit.contract, compId, "test").map((c) => c.id));
-    const testRuns = [...new Map(results.filter((r) => mine.has(r.cmd.id)).map((r) => [r.cmd.id, r])).values()];
+    const offlineById = [...new Map(results.filter((r) => mine.has(r.cmd.id) && !r.networkOn).map((r) => [r.cmd.id, r])).values()];
+    const allTestRuns = [...new Map(results.filter((r) => mine.has(r.cmd.id)).map((r) => [r.cmd.id, r])).values()];
+    const testRuns = offlineById.length > 0 ? offlineById : allTestRuns;
     const testRes = testRuns.find((r) => r.cmd.component === compId) ?? testRuns[0];
     const offlineTestPassed = Boolean(testRes && testRuns.length >= mine.size && testRuns.every((r) => r.status === "pass" && !r.blocked && !r.networkOn));
     const offlineTestOutput = testRuns.map((r) => r.outcome?.output ?? "").join("\n");
-    const compTestFiles = treeFiles.filter((f) => (comp.path === "." || f.startsWith(`${comp.path}/`)) && /(?:\.test\.|\.spec\.|_test\.|test_)/.test(f));
+    const langTest = languageOf(comp.language)?.mutation?.isTest;
+    const compTestFiles = treeFiles.filter((f) => (comp.path === "." || f.startsWith(`${comp.path}/`)) && (/(?:\.test\.|\.spec\.|_test\.|test_)|(?:^|\/)tests\/[^/]+\.rs$/.test(f) || Boolean(langTest?.(f))));
 
     const records: ServiceCheckReport[] = [];
+    const persist = () => {
+      audit.serviceChecks ??= {};
+      const merged = new Map<AuditServiceCheckRecord["checkId"], AuditServiceCheckRecord>();
+      for (const existing of audit.serviceChecks[compId] ?? []) merged.set(existing.checkId, existing);
+      for (const r of records) merged.set(r.checkId, toServiceCheckRecord(r));
+      audit.serviceChecks[compId] = [...merged.values()];
+      for (const r of records) {
+        const isRuntime =
+          (r.checkId === "service.emulated_deps" && !r.details?.staticNoDeps) ||
+          (r.checkId === "service.offline_stubs" && !r.details?.staticNoDeps) ||
+          r.checkId === "service.boot_smoke" ||
+          (r.checkId === "service.migrations_and_contracts" && Boolean(r.details?.ranMigration));
+        const exemptReason =
+          r.outcome === "exempt"
+            ? (r.exempt ?? (r.details?.archetype === "cli" ? "cli_component" : r.details?.archetype === "library" ? "library_component" : r.checkId === "api.external_fidelity" ? "no_external_apis" : r.checkId === "api.breaking_diff" ? "no_api_specs" : "not_applicable"))
+            : undefined;
+        addEvidence(audit, {
+          checkId: r.checkId,
+          condition: r.checkId,
+          component: compId,
+          strength: isRuntime ? cex.strength : "static",
+          where: isRuntime ? cex.where : "static",
+          result: r.outcome === "pass" ? "pass" : r.outcome === "not_met" ? "fail" : "not_run",
+          ...(exemptReason ? { exempt: exemptReason } : {}),
+          summary: r.summary,
+          ...(r.blockedReason ? { blocked: r.blockedReason } : {}),
+          ...(isRuntime && cex.image ? { image: cex.image } : {}),
+        });
+        log(`  ${r.checkId.padEnd(32)} ${compId.padEnd(12)} ${r.outcome} (${r.summary})`);
+      }
+    };
+
+    const notRunSummary = (why: string) => (/^not run\b/i.test(why) ? why : `not run: ${why}`);
+    // The install was blocked or failed, or clean tests were already blocked on this machine, so
+    // nothing these checks run on is in place. A more specific limit (no nested container runtime,
+    // a sidecar that didn't start) still names itself; otherwise a check that would have needed the
+    // install or clean test run is short-circuited instead of wasting budget or emitting `not_met`
+    // with zero evidence.
+    const installGate = testRuns.length > 0 && testRuns.every((r) => r.status === "not_run" && r.blocked && r.note === INSTALL_BLOCKED) ? testRuns[0].blocked! : null;
+    const installFailedGate = !installGate && testRuns.length > 0 && testRuns.every((r) => r.status === "not_run" && /install/i.test(r.note ?? "")) ? (testRuns[0].note ?? "install failed") : null;
+    const testBlockedGate = !installGate && !installFailedGate && testRuns.length > 0 && testRuns.every((r) => Boolean(r.blocked)) ? testRuns[0].blocked! : null;
+    const gateByInstall = () => {
+      if (!installGate && !installFailedGate) return;
+      for (const r of records) {
+        if (!SERVICE_CHECK_IDS.has(r.checkId) || (r.outcome !== "not_met" && r.outcome !== "undetermined")) continue;
+        if (installGate) Object.assign(r, { outcome: "blocked", blockedReason: "install_blocked", summary: notRunSummary(installGate) });
+        else Object.assign(r, { outcome: "undetermined", summary: notRunSummary(installFailedGate!) });
+      }
+    };
 
     // 1. service.emulated_deps
     if (cex.unavailable) {
@@ -3127,6 +4164,23 @@ export async function runServiceChecks(
           resetDeps: () => ({ ok: true }),
         }),
       );
+    } else if (installGate || testBlockedGate) {
+      records.push({
+        checkId: "service.emulated_deps",
+        component: compId,
+        outcome: "blocked",
+        blockedReason: installGate ? "install_blocked" : "test_blocked",
+        summary: `emulated-dependency check not run: ${installGate ?? testBlockedGate}`,
+        details: {},
+      });
+    } else if (installFailedGate) {
+      records.push({
+        checkId: "service.emulated_deps",
+        component: compId,
+        outcome: "undetermined",
+        summary: `emulated-dependency check not run: ${installFailedGate}`,
+        details: {},
+      });
     } else if (containerOnlyBlocked) {
       records.push({
         checkId: "service.emulated_deps",
@@ -3146,12 +4200,31 @@ export async function runServiceChecks(
         details: { source: plan.source },
       });
     } else if (!testRes) {
+      if (classification.backingStores.length === 0 && !cluster && loopbackServices.length === 0) {
+        records.push({
+          checkId: "service.emulated_deps",
+          component: compId,
+          outcome: "pass",
+          summary: `${compId} declares no backing stores requiring local emulation`,
+          details: { staticNoDeps: true },
+        });
+      } else {
+        records.push({
+          checkId: "service.emulated_deps",
+          component: compId,
+          outcome: "not_met",
+          summary: `no test command found for ${compId} to verify emulated dependencies`,
+          details: {},
+        });
+      }
+    } else if (testRes.outcome?.timedOut) {
       records.push({
         checkId: "service.emulated_deps",
         component: compId,
-        outcome: "not_met",
-        summary: `no test command found for ${compId} to verify emulated dependencies`,
-        details: {},
+        outcome: "blocked",
+        blockedReason: testRes.outcome.byBudget ? "time_budget" : "timeout",
+        summary: "emulated-dependency check skipped: the offline test run already timed out",
+        details: { timedOut: true, byBudget: Boolean(testRes.outcome.byBudget) },
       });
     } else if (!offlineTestPassed && isTestcontainersOutputFailure(offlineTestOutput) && (cex.where === "container" || tcPolicy.mode !== "native_disposable_vm")) {
       records.push({
@@ -3167,13 +4240,14 @@ export async function runServiceChecks(
       const wrapCmd = (cmd: string) =>
         loopbackServices.length > 0 ? wrapLoopbackIsolatedCommand(loopbackServices, cmd, cex.where === "disposable_vm" ? false : canCutNetwork()) : cmd;
       const runTestOnce = async (idx: 1 | 2): Promise<RunOutcome> => {
+        if (installGate) return { exitCode: null, timedOut: false, durationMs: 0, output: `readiness: not run: ${installGate}` };
         if (idx === 1 && loopbackServices.length === 0 && offlineTestPassed && testRes.outcome) {
           return testRes.outcome;
         }
         const limit = capped(budget, compId, testRes.cmd.timeoutSec);
         const out = await runExec(wrapCmd(testRes.cmd.command), testRes.cmd.cwd, limit.sec, testRes.cmd.env ? { env: testRes.cmd.env } : undefined);
         charge(budget, compId, out.durationMs);
-        return out;
+        return out.timedOut && limit.byBudget ? { ...out, byBudget: true } : out;
       };
       const emu = await checkEmulatedDeps({
         classification,
@@ -3183,6 +4257,11 @@ export async function runServiceChecks(
         networkOff,
         hasEmulatedDeps,
         testcontainersPolicy: tcPolicy,
+        composeFiles: (() => {
+          const arts = structuralArtifacts(treeFiles, comp.path, [], [], tree);
+          const own = [...arts.composeFiles, ...arts.testComposeFiles];
+          return own.length > 0 || comp.path === "." ? own : treeFiles.filter((f) => /^(?:tests?\/)?(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml$/i.test(f));
+        })(),
         runOnce: runTestOnce,
         resetDeps: () => {
           if (cluster) {
@@ -3200,25 +4279,48 @@ export async function runServiceChecks(
     }
 
     // 2. service.offline_stubs (with bounded sandboxSkipTags validation)
-    const blockedTest = testRuns.find((r) => Boolean(r.blocked))?.blocked ?? null;
-    const passedOnlineOnly = testRuns.some((r) => r.networkOn && r.status === "pass");
-    const skipEval = offlineTestPassed ? validateOfflineSkips(tree, profile, compId, offlineTestOutput, compTestFiles) : null;
-    const stubs = checkOfflineStubs({
-      classification,
-      policy,
-      tree,
-      files: treeFiles,
-      networkOff,
-      offlineTestOutput,
-      offlineTestPassed,
-      offlineTestBlocked: blockedTest,
-      offlineTestFailedOnlyOffline: passedOnlineOnly,
-      skipFailureReason: skipEval && !skipEval.ok ? skipEval.reason : null,
-    });
-    if (skipEval && !skipEval.ok) {
-      stubs.details = { ...stubs.details, skipCheck: skipEval };
+    if (installFailedGate) {
+      records.push({
+        checkId: "service.offline_stubs",
+        component: compId,
+        outcome: "undetermined",
+        summary: `offline stubs not verified: ${installFailedGate}`,
+        details: {},
+      });
+    } else {
+      const blockedTest = testRuns.find((r) => Boolean(r.blocked))?.blocked ?? null;
+      const passedOnlineOnly = results.some((r) => mine.has(r.cmd.id) && r.networkOn && r.status === "pass");
+      const offlineTestTimedOut = testRuns.some((r) => Boolean(r.outcome?.timedOut));
+      const offlineTestCompileFailed =
+        !offlineTestPassed &&
+        testRuns.some(
+          (r) =>
+            r.diagnosis?.cause === "compile" ||
+            /error: failed to run custom build command for|error: could not compile `[^`]+`/i.test(r.outcome?.output ?? ""),
+        );
+      const hasExternalDeps = classification.externalApis.length > 0 || Boolean(policy.externalApis && policy.externalApis !== "none");
+      const skipEval = offlineTestPassed ? validateOfflineSkips(tree, profile, compId, offlineTestOutput, compTestFiles, hasExternalDeps) : null;
+      const stubs = checkOfflineStubs({
+        classification,
+        policy,
+        tree,
+        files: treeFiles,
+        networkOff,
+        offlineTestOutput,
+        offlineTestPassed,
+        offlineTestTimedOut,
+        offlineTestCompileFailed,
+        hasTestCommand: Boolean(testRes),
+        offlineTestCounts: offlineTestPassed ? countTests(profile, compId, offlineTestOutput) : null,
+        offlineTestBlocked: blockedTest,
+        offlineTestFailedOnlyOffline: passedOnlineOnly,
+        skipFailureReason: skipEval && !skipEval.ok ? skipEval.reason : null,
+      });
+      if (skipEval && !skipEval.ok) {
+        stubs.details = { ...stubs.details, skipCheck: skipEval };
+      }
+      records.push(stubs);
     }
-    records.push(stubs);
 
     // 3. service.boot_smoke (sandboxed inside component Executor — never raw host process.env)
     const contractStart =
@@ -3243,6 +4345,23 @@ export async function runServiceChecks(
         summary: `boot smoke check not run: ${cex.unavailable}`,
         details: {},
       });
+    } else if (installGate) {
+      records.push({
+        checkId: "service.boot_smoke",
+        component: compId,
+        outcome: "blocked",
+        blockedReason: "install_blocked",
+        summary: notRunSummary(installGate),
+        details: {},
+      });
+    } else if (installFailedGate) {
+      records.push({
+        checkId: "service.boot_smoke",
+        component: compId,
+        outcome: "undetermined",
+        summary: notRunSummary(installFailedGate),
+        details: {},
+      });
     } else {
       const boot = await checkBootSmoke({
         classification,
@@ -3259,50 +4378,91 @@ export async function runServiceChecks(
     }
 
     // 4. service.migrations_and_contracts (migrations inside Executor + drift check with restore)
-    const migrationCommand = detectMigrationCommand(tree, comp.path, comp.scripts);
-    const migSnap = snapshot(cex.root, tree, comp.path);
-    const mig = await checkMigrationsAndContracts({
-      classification,
-      tree,
-      files: treeFiles,
-      migrationCommand,
-      resetEmptyDb: () => {
-        if (cluster) {
-          const reset = cluster.resetState();
-          return reset.ok ? { ok: true } : { ok: false, error: reset.error };
-        }
-        return { ok: true };
-      },
-      runMigration: async (cmd) => {
-        if (cex.unavailable) return { exitCode: null, timedOut: false, durationMs: 0, output: `readiness: not run: ${cex.unavailable}` };
-        const limit = capped(budget, compId, 120);
-        const out = await runExec(cmd, comp.path, limit.sec);
-        charge(budget, compId, out.durationMs);
-        return out;
-      },
-      checkDrift: () => {
-        const changed = rewritten(cex.root, migSnap);
-        if (changed.length) restoreCommittedFiles(cex.root, tree, changed);
-        return { clean: changed.length === 0, changedFiles: changed };
-      },
-    });
-    records.push(mig);
+    const migrationCommand = migrationCommandByComp.get(compId) ?? detectMigrationCommand(tree, comp.path, comp.scripts, comp.packageManager ?? profile.packageManager);
+    const otherComponentPaths = assessedComponents.filter((c) => c.id !== compId).map((c) => c.path);
+    const siblingHasMigrationCommand = hasRootMigratingSibling(treeFiles, assessedComponents, compId, migrationCommandByComp, tree);
+    const siblingHttpServicePaths = assessedComponents
+      .filter((c) => {
+        if (c.id === compId) return false;
+        const cls = prepared.get(c.id)?.classification ?? audit.archetypes?.[c.id];
+        return Boolean(cls && isHttpApiService(cls));
+      })
+      .map((c) => c.path);
+    const hasMigrations =
+      componentMigrationFiles(treeFiles, comp.path, {
+        allowRootFallback: hasDatabaseSignals(classification, migrationCommand),
+        otherComponentPaths,
+        hasMigrationCommand: Boolean(migrationCommand),
+        siblingHasMigrationCommand,
+      }).length > 0 || Boolean(migrationCommand);
+    if (installGate && hasMigrations) {
+      records.push({
+        checkId: "service.migrations_and_contracts",
+        component: compId,
+        outcome: "blocked",
+        blockedReason: "install_blocked",
+        summary: notRunSummary(installGate),
+        details: {},
+      });
+    } else if (installFailedGate && hasMigrations) {
+      records.push({
+        checkId: "service.migrations_and_contracts",
+        component: compId,
+        outcome: "undetermined",
+        summary: notRunSummary(installFailedGate),
+        details: {},
+      });
+    } else {
+      const migSnap = snapshot(cex.root, tree, comp.path);
+      const mig = await checkMigrationsAndContracts({
+        classification,
+        tree,
+        files: treeFiles,
+        migrationCommand,
+        otherComponentPaths,
+        siblingHasMigrationCommand,
+        siblingHttpServicePaths,
+        resetEmptyDb: () => {
+          if (cluster) {
+            const reset = cluster.resetState();
+            return reset.ok ? { ok: true } : { ok: false, error: reset.error };
+          }
+          return { ok: true };
+        },
+        runMigration: async (cmd) => {
+          if (cex.unavailable) return { exitCode: null, timedOut: false, durationMs: 0, output: `readiness: not run: ${cex.unavailable}` };
+          if (installGate) return { exitCode: null, timedOut: false, durationMs: 0, output: `readiness: ${notRunSummary(installGate)}` };
+          const limit = capped(budget, compId, 120);
+          const out = await runExec(cmd, comp.path, limit.sec);
+          charge(budget, compId, out.durationMs);
+          return out;
+        },
+        checkDrift: () => {
+          const changed = rewritten(cex.root, migSnap);
+          if (changed.length) restoreCommittedFiles(cex.root, tree, changed);
+          return { clean: changed.length === 0, changedFiles: changed };
+        },
+      });
+      records.push(mig);
+    }
 
     if (rubric.level3.rule === "scored-0.3") {
-      records.push(checkExternalApiFidelity({ classification, policy, tree, files: treeFiles }));
-      records.push(checkApiBreakingDiff({ classification, repo, tree, files: treeFiles, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }));
+      const hasStaticApi = (checkId: "api.external_fidelity" | "api.breaking_diff") =>
+        audit.evidence.some((e) => !e.supersededBy && e.checkId === checkId && e.component === compId && e.where === "static");
+      if (!hasStaticApi("api.external_fidelity")) {
+        records.push(checkExternalApiFidelity({ classification, policy, tree, files: treeFiles, otherComponentPaths, siblingHttpServicePaths }));
+      }
+      if (!hasStaticApi("api.breaking_diff")) {
+        records.push(checkApiBreakingDiff({ classification, repo, tree, files: treeFiles, otherComponentPaths, siblingHttpServicePaths, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }));
+      }
     }
 
-    audit.serviceChecks ??= {};
-    const merged = new Map<AuditServiceCheckRecord["checkId"], AuditServiceCheckRecord>();
-    for (const existing of audit.serviceChecks[compId] ?? []) merged.set(existing.checkId, existing);
-    for (const r of records) merged.set(r.checkId, toServiceCheckRecord(r));
-    audit.serviceChecks[compId] = [...merged.values()];
-    for (const r of records) {
-      log(`  ${r.checkId.padEnd(32)} ${compId.padEnd(12)} ${r.outcome} (${r.summary})`);
-    }
+    gateByInstall();
+    persist();
   }
 }
+
+const SERVICE_CHECK_IDS: ReadonlySet<string> = new Set(["service.emulated_deps", "service.offline_stubs", "service.boot_smoke", "service.migrations_and_contracts"]);
 
 async function replayIn(
   audit: Audit,
@@ -3324,6 +4484,7 @@ async function replayIn(
   for (const g of exs.groups) progress.watch(g.ex);
   const registryValues = registryValuesOf(audit);
   const floors = isSubset ? Object.fromEntries(Object.entries(budgetFloors(profile)).filter(([id]) => components.has(id))) : budgetFloors(profile);
+  audit.environment.budgetComponentMinutes = opts.budgetComponentMinutes;
   const budget = newBudget(opts.budgetComponentMinutes, opts.budgetTotalMinutes, floors);
   const firstRow = audit.evidence.length;
   const treeFiles = rubric.serviceGates ? listFiles(tree, { includeHidden: true }) : [];
@@ -3334,14 +4495,44 @@ async function replayIn(
     }
   }
   const preBuildLintCanary = new Map<string, { logs: string[]; entries: Omit<Evidence, "id" | "at">[] }>();
+  if (!opts.resume && !isSubset) delete audit.environment.bootstrappedTools;
+  const vmBootstrap = new DisposableVmBootstrapper({
+    tier: audit.tier,
+    log: opts.log,
+    onRecord: (entry) => {
+      const list = (audit.environment.bootstrappedTools ??= []);
+      const existing = list.find((e) => e.tool === entry.tool && e.method === entry.method);
+      if (existing) {
+        if (entry.components?.length) {
+          existing.components = [...new Set([...(existing.components ?? []), ...entry.components])];
+        }
+        return;
+      }
+      list.push(entry);
+    },
+  });
   try {
+    if (components.size > 0) {
+      for (const g of exs.groups) {
+        const groupComps = new Set(g.components.filter((id) => components.has(id)));
+        if (groupComps.size === 0 && !(g.repoWide && activeContract.some((c) => c.component === "*"))) continue;
+        await vmBootstrap.ensureProactive(g.ex, copyDir, profile, activeContract, groupComps);
+      }
+    }
     const results = components.size > 0
       ? await runContracts(exs, activeContract, {
           components,
           reruns: rubric.attribution?.reruns ?? [],
-          ground: (rex, r) => groundContext(audit, rex, r),
+          vmBootstrap,
+          ground: (rex, r, priorResults) => {
+            const doc =
+              priorResults?.find((p) => p.cmd.kind === "doctor" && p.cmd.component === r.cmd.component && (p.executor ?? rex) === rex) ??
+              priorResults?.find((p) => p.cmd.kind === "doctor" && p.cmd.component === "*" && (p.executor ?? rex) === rex);
+            return groundContext(audit, rex, r, doc ? { status: doc.status, command: doc.cmd.command } : undefined);
+          },
           budget,
           registryValues,
+          repo,
           tree,
           profile,
           workspacePackages: workspacePackages(copyDir, profile),
@@ -3377,6 +4568,7 @@ async function replayIn(
     // or blocked repo-wide install (`component: "*"`), and subset replays (`--component` / `--resume`)
     // must scope shared `*` install rows to the targeted components so un-replayed siblings never
     // receive a false Level 0.
+    const isScoped = Boolean(profile.scope?.scopePaths?.length || profile.scope?.scopePath);
     const passedOwnInstalls = new Set(results.filter((r) => r.cmd.kind === "install" && r.cmd.component !== "*" && r.status === "pass").map((r) => r.cmd.component));
     const ownRanInstalls = new Set(results.filter((r) => r.cmd.kind === "install" && r.cmd.component !== "*" && r.status !== "not_run").map((r) => r.cmd.component));
     for (const r of orderPhaseResults(results)) {
@@ -3391,9 +4583,32 @@ async function replayIn(
         const failed = audit.environment.tools?.find((t) => !t.added && (t.spec.split(/[@=]/)[0] === tool || t.spec === tool || LANGUAGES.some((l) => l.replay?.specFor?.(tool) === t.spec)));
         if (failed) r.blocked += `: the audit couldn't add ${failed.spec} to it on this machine`;
       }
-      if (r.cmd.kind === "install" && r.cmd.component === "*" && ((r.status !== "pass" && !r.blocked && passedOwnInstalls.size > 0) || (isSubset && components.size > 0))) {
+      if (r.cmd.kind === "install" && r.cmd.component === "*" && ((r.status !== "pass" && (!r.blocked || isScoped) && passedOwnInstalls.size > 0) || (isSubset && components.size > 0))) {
         const affected = [...components].filter((id) => !ownRanInstalls.has(id));
-        for (const comp of affected) evidenceFromPhase(audit, rex, { ...r, cmd: { ...r.cmd, component: comp } }, registryValues);
+        const recorded: Evidence[] = [];
+        for (const comp of affected) recorded.push(evidenceFromPhase(audit, rex, { ...r, cmd: { ...r.cmd, component: comp } }, registryValues));
+        // Supersede stale repo-wide `component: "*"` install rows for this contract command only when:
+        // - on a subset replay (`isSubset`), every assessed component has active component-scoped
+        //   install evidence (so un-replayed siblings never lose their shared `*` install);
+        // - on a non-subset replay, only supersede `blocked` `*` rows so failed repo-wide installs
+        //   retain their `score.ts` repo-wide semantics.
+        const replacer = recorded[0]?.id;
+        if (replacer) {
+          const allAssessedIds = (audit.profile?.components ?? []).filter((c) => c.assessed).map((c) => c.id);
+          const allAssessedHaveOwnInstall =
+            allAssessedIds.length > 0 &&
+            allAssessedIds.every(
+              (id) => ownRanInstalls.has(id) || audit.evidence.some((e) => !e.supersededBy && e.kind === "install" && e.component === id),
+            );
+          if (!isSubset || allAssessedHaveOwnInstall) {
+            for (const prev of audit.evidence) {
+              if (prev.supersededBy || prev.component !== "*" || prev.contractId !== r.cmd.id || prev.kind !== "install") continue;
+              const prevBlocked = prev.result === "blocked" || Boolean(blockedBy(prev));
+              if (!isSubset && !prevBlocked) continue;
+              prev.supersededBy = replacer;
+            }
+          }
+        }
       } else {
         evidenceFromPhase(audit, rex, r, registryValues);
       }
@@ -3407,18 +4622,31 @@ async function replayIn(
         confirmationEvidence(audit, r.executor ?? ex, r, registryValues);
       }
     }
+    refreshTargetedTestsSignal(audit);
     const allInstalls = results.filter((r) => r.cmd.kind === "install");
     // When this machine blocked the shared install, the components' own frozen installs stand in for it.
     const installs = allInstalls.some((r) => r.cmd.fallbackFor) ? allInstalls.filter((r) => r.cmd.fallbackFor || !r.blocked) : allInstalls;
     const installed = installs.length > 0 && installs.every((r) => r.status === "pass");
     if (installed) lockfileEvidence(audit, exs, profile, tree, before, installs.map((r) => r.cmd), components);
-    else if (installs.some((r) => r.blocked) && installs.every((r) => r.status === "pass" || r.blocked)) {
-      if (passedOwnInstalls.size > 0) {
-        lockfileEvidence(audit, exs, profile, tree, before, installs.filter((r) => r.status === "pass").map((r) => r.cmd), passedOwnInstalls);
+    else {
+      const sharedInstallPassed = installs.some((r) => r.cmd.component === "*" && r.status === "pass");
+      const ownNonPass = new Set(installs.filter((r) => r.cmd.component !== "*" && r.status !== "pass").map((r) => r.cmd.component));
+      const passedComps = new Set(
+        [...components].filter((id) => passedOwnInstalls.has(id) || (sharedInstallPassed && !ownNonPass.has(id))),
+      );
+      if (passedComps.size > 0) {
+        lockfileEvidence(audit, exs, profile, tree, before, installs.filter((r) => r.status === "pass").map((r) => r.cmd), passedComps);
       }
-      const blocked = installs.find((r) => r.blocked)!.blocked!;
-      for (const comp of [...components].filter((id) => !passedOwnInstalls.has(id))) {
-        addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "lockfile", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary: "the frozen install couldn't run on this machine", blocked, image: ex.image ?? undefined });
+      if (installs.some((r) => r.blocked) && installs.every((r) => r.status === "pass" || r.blocked)) {
+        // Only propagate a repo-wide (`*`) blocked install to components without their own install;
+        // never let an unrelated sibling component's blocked install poison other components.
+        const sharedBlocked = installs.find((r) => (r.cmd.component === "*" || !r.cmd.component) && r.blocked)?.blocked ?? null;
+        for (const comp of [...components].filter((id) => !passedComps.has(id))) {
+          const ownBlocked = installs.find((r) => r.cmd.component === comp && r.blocked)?.blocked ?? null;
+          const blocked = ownBlocked ?? sharedBlocked;
+          if (!blocked) continue;
+          addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "lockfile", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary: "the frozen install couldn't run on this machine", blocked, image: ex.image ?? undefined });
+        }
       }
     }
     if (rubric.canary?.typecheck) {
@@ -3511,7 +4739,11 @@ async function replayIn(
           const firstCounts = testRes.outcome ? countTests(profile, comp, testRes.outcome.output) : null;
           const secondCounts = countTests(profile, comp, second.output);
           if (second.exitCode !== 0 || (secondCounts?.failed ?? 0) > 0) {
-            addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary: "tests passed once and failed on a second run, so faults weren't planted (possible flaky tests)" });
+            const fetched = diagnose(redact(second.output, registryValues), false, "test", second.exitCode).fetchFrom;
+            const summary = fetched
+              ? `faults weren't planted: the second unmutated test run tried to fetch a dependency, plugin or toolchain from ${fetched} with the network cut, a gap in what the install left in place, not flaky tests`
+              : "tests passed once and failed on a second run, so faults weren't planted (possible flaky tests)";
+            addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary });
             return;
           }
           if (lang === "ruby") {
@@ -3554,10 +4786,26 @@ async function replayIn(
     }
     if (opts.instructions && !(opts.resume && opts.resumeState?.instructionsDone)) {
       const blocked = installs.find((r) => r.blocked)?.blocked;
+      const failedOrBlockedInstalls = new Map<string, { blocked?: string }>();
+      const rootInstallFailed = installs.find((r) => r.cmd.component === "*" && r.status !== "pass");
+      for (const r of installs) {
+        if (r.cmd.component !== "*" && r.status !== "pass") failedOrBlockedInstalls.set(r.cmd.component, { blocked: r.blocked });
+      }
+      const passedComponents = new Set(results.filter((r) => r.cmd.kind !== "doctor" && r.cmd.component !== "*" && r.status === "pass").map((r) => r.cmd.component));
+      const notInstalledFor = (cwd: string, command: string): { blocked?: string } | null => {
+        if (installed) return null;
+        const comp = instructionComponent(profile, copyDir, cwd, command);
+        if (comp) {
+          if (passedOwnInstalls.has(comp.id)) return null;
+          if (failedOrBlockedInstalls.has(comp.id)) return failedOrBlockedInstalls.get(comp.id)!;
+          if (passedComponents.has(comp.id)) return null;
+        }
+        return rootInstallFailed ? { blocked: rootInstallFailed.blocked } : { blocked };
+      };
       const allInstructions = audit.instructions;
       if (opts.component) audit.instructions = componentInstructions(allInstructions, profile, opts.component);
       try {
-        await replayInstructions(audit, (cwd, command) => instructionExecutor(exs, profile, copyDir, cwd, command), copyDir, budget, registryValues, installed ? null : { blocked }, { made: guideFolders(tree, profile), own: ownPackageNames(tree, profile) });
+        await replayInstructions(audit, (cwd, command) => instructionExecutor(exs, profile, copyDir, cwd, command), copyDir, budget, registryValues, notInstalledFor, { made: guideFolders(tree, profile), own: ownPackageNames(tree, profile) });
       } finally {
         if (opts.component) audit.instructions = allInstructions;
       }

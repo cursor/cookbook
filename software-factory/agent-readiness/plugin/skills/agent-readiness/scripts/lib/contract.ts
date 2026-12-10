@@ -1,14 +1,14 @@
-import { isAbsolute, join, normalize } from "node:path";
+import { isAbsolute, join, normalize, relative } from "node:path";
 import { LANGUAGES, ecosystemOf, languageOf } from "./languages/index.ts";
 import type { ContractContext, SharedRootHooks, ToolchainCopy, ToolSetup } from "./languages/language.ts";
-import { POETRY_ENV, VENV, poetryVersion, testGroups } from "./languages/python.ts";
+import { POETRY_ENV, VENV, poetryVersion, testGroups, venvBinOf } from "./languages/python.ts";
 import { bundleGemfileOfCommand, rubyLockfileFor } from "./languages/ruby.ts";
 import type { Rubric } from "./rubric.ts";
 import type { CommandKind, Component, ContractCommand, PackageManager, Profile, SafetyFinding } from "./types.ts";
-import { fail } from "./util.ts";
+import { containedPath, exists, fail, readText } from "./util.ts";
 import { ciCommands, ciEnvFor, ciTestScript, scriptCalled } from "./plan/ci.ts";
 import type { CiCommand } from "./plan/ci.ts";
-import { DELEGATES } from "./profile.ts";
+import { DELEGATES, readPackageJson } from "./profile.ts";
 import { HOME_DIR } from "./container.ts";
 
 export { POETRY_ENV, VENV, poetryVersion, testGroups };
@@ -121,6 +121,9 @@ function checkOnlySegment(segment: string, changes: string[]): string {
   if (tool === "isort" && !has("--check", "--check-only", "-c", "--diff")) insert("--check-only", at);
   if (tool === "dprint" && sub === "fmt") rename("check");
   if (tool === "sqlfluff" && sub === "fix") rename("lint");
+  if (tool === "cargo" && sub === "fmt" && !has("--check")) insert("--check", at + 1);
+  if (tool === "cargo" && /^\+\S+$/.test(sub) && words[at + 2] === "fmt" && !has("--check")) insert("--check", at + 2);
+  if (tool === "rustfmt" && !has("--check")) insert("--check", at);
   return out.join(" ");
 }
 
@@ -184,9 +187,9 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
   // and each other image proves its own component's.
   const plan = imagePlan(profile, tree);
   const inRepoImage = assessed.filter((c) => plan[0].components.includes(c.id));
-  if (inRepoImage.length) cmds.push({ id: "cmd-repo-doctor", kind: "doctor", component: "*", cwd: ".", command: doctorCommand(profile, inRepoImage), source: "readiness", reason: "the toolchains the assessed components use are present", timeoutSec: 60 });
+  if (inRepoImage.length) cmds.push({ id: "cmd-repo-doctor", kind: "doctor", component: "*", cwd: inRepoImage.length === 1 ? inRepoImage[0].path : ".", command: doctorCommand(profile, inRepoImage), source: "readiness", reason: "the toolchains the assessed components use are present", timeoutSec: 60 });
   for (const g of plan.slice(1)) {
-    for (const c of assessed.filter((x) => g.components.includes(x.id))) cmds.push({ id: `cmd-${c.id}-doctor`, kind: "doctor", component: c.id, cwd: ".", command: doctorCommand(profile, [c]), source: "readiness", reason: `the toolchain ${c.id} uses is present in ${g.image}`, timeoutSec: 60 });
+    for (const c of assessed.filter((x) => g.components.includes(x.id))) cmds.push({ id: `cmd-${c.id}-doctor`, kind: "doctor", component: c.id, cwd: c.path, command: doctorCommand(profile, [c]), source: "readiness", reason: `the toolchain ${c.id} uses is present`, timeoutSec: 60 });
   }
   let ciRead: ReturnType<typeof ciCommands> | null = null;
   const ci = () => (ciRead ??= ciCommands(tree, profile.ciFiles ?? []));
@@ -196,9 +199,46 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
   const standalone = assessed.filter((c) => !hooked(c) && c.packageManager && c.path !== ".");
   const shared = assessed.filter((c) => !own.includes(c) && !standalone.includes(c));
   const declared = profile.environmentJson?.install;
+  const expandDeclaredText = (cmd: string): string => {
+    const parts = [cmd];
+    for (const m of cmd.matchAll(/(?:^|[\s;&|])(?:\.\/)?((?:\.cursor|scripts?)\/[\w./-]+\.(?:sh|bash|zsh))/g)) {
+      try {
+        const p = containedPath(tree, [m[1]], ".cursor/environment.json");
+        if (exists(p)) parts.push(readText(p));
+      } catch {
+        continue;
+      }
+    }
+    return parts.join("\n");
+  };
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const mentionsPath = (text: string, p: string): boolean => {
+    const norm = p.replace(/^\.\/|\/+$/g, "");
+    if (!norm || norm === ".") return false;
+    return new RegExp(`(?:^|[\\s/"'=:(\`])(?:\\./)?${escapeRe(norm)}(?:$|[\\s/"'=;)\`])`).test(text);
+  };
+  const declaredText = declared ? expandDeclaredText(declared) : "";
+  const declaredCoversStandalone = (c: Component): boolean => {
+    if (!declared) return false;
+    if (c.path === ".") return true;
+    if (mentionsPath(declaredText, c.path)) return true;
+    const pmOf = c.packageManager ?? null;
+    if (c.language === "ts" || c.language === "js" || ["npm", "pnpm", "yarn", "bun"].includes(pmOf ?? "")) {
+      return /\b(?:npm|pnpm|yarn|bun|corepack)\b/.test(declaredText);
+    }
+    if (c.language === "py" || ["pip", "poetry", "uv", "pipenv", "pdm"].includes(pmOf ?? "")) {
+      return /\b(?:uv|poetry|pip3?|pipenv|pdm|python3?\s+-m\s+pip)\b/.test(declaredText);
+    }
+    if (c.language === "go" || pmOf === "go") return /\bgo\s+(?:mod|build|test|get)\b/.test(declaredText);
+    if (c.language === "rust" || pmOf === "cargo") return /\bcargo\b/.test(declaredText);
+    if (c.language === "ruby" || pmOf === "bundler") return /\bbundl(?:e|er)\b/.test(declaredText);
+    if (c.language === "php" || pmOf === "composer") return /\bcomposer\b/.test(declaredText);
+    return false;
+  };
   if (declared) cmds.push({ id: "cmd-repo-install", kind: "install", component: "*", cwd: ".", command: declared, source: ".cursor/environment.json install", reason: "the repo's declared install", timeoutSec: timeout });
   // Behind a declared install, the frozen installs run only if this machine blocks it, so one
-  // component's missing toolchain doesn't keep the others from being checked.
+  // component's missing toolchain doesn't keep the others from being checked. Standalone components
+  // whose ecosystem and path aren't touched by the declared install keep their own direct install.
   const fallbackFor = declared ? "cmd-repo-install" : undefined;
   if ((pm && (shared.length > 0 || declared)) || (!declared && standalone.length === 0 && own.length === 0)) {
     const install = frozenInstall(pm, tree, ".", ignoreScripts, ci());
@@ -206,17 +246,20 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
   }
   for (const c of standalone) {
     const install = frozenInstall(c.packageManager ?? null, tree, c.path, ignoreScripts, ci());
-    cmds.push({ id: `cmd-${c.id}-install`, kind: "install", component: c.id, cwd: c.path, command: install.command, source: "readiness", reason: `${install.reason} in ${c.path}${hookNote}`, timeoutSec: timeout, ...(fallbackFor ? { fallbackFor } : {}) });
+    const fb = fallbackFor && declaredCoversStandalone(c) ? fallbackFor : undefined;
+    if (install.command.trim()) cmds.push({ id: `cmd-${c.id}-install`, kind: "install", component: c.id, cwd: c.path, command: install.command, source: "readiness", reason: `${install.reason} in ${c.path}${hookNote}`, timeoutSec: timeout, ...(fb ? { fallbackFor: fb } : {}) });
   }
   for (const c of own) {
     const install = frozenInstall(c.packageManager ?? null, tree, c.path, ignoreScripts, ci());
     const where = c.path === "." ? "" : ` in ${c.path}`;
-    cmds.push({ id: `cmd-${c.id}-install`, kind: "install", component: c.id, cwd: c.path, command: install.command, source: "readiness", reason: `${install.reason}${where}`, timeoutSec: commandTimeout(rubric, c), ...(fallbackFor ? { fallbackFor } : {}) });
+    const fb = fallbackFor && declaredCoversStandalone(c) ? fallbackFor : undefined;
+    if (install.command.trim()) cmds.push({ id: `cmd-${c.id}-install`, kind: "install", component: c.id, cwd: c.path, command: install.command, source: "readiness", reason: `${install.reason}${where}`, timeoutSec: commandTimeout(rubric, c), ...(fb ? { fallbackFor: fb } : {}) });
   }
   if (profile.environmentJson?.start) {
     cmds.push({ id: "cmd-repo-start", kind: "start", component: "*", cwd: ".", command: profile.environmentJson.start, source: ".cursor/environment.json start", reason: "the repo's declared services", timeoutSec: 180 });
   }
   const ctx: ContractContext = {
+    tree,
     profile,
     rubric,
     timeoutSec: timeout,
@@ -303,10 +346,58 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
     }
   }
   // A component below the root with no test command may be tested by the root's run, scoped to it.
-  const rootScripts = profile.components.find((x) => x.path === ".")?.scripts ?? {};
+  const rootPkgScripts = readPackageJson(tree)?.scripts ?? {};
+  const rootScripts = profile.components.find((x) => x.path === ".")?.scripts ?? rootPkgScripts;
   for (const c of assessed.filter((x) => x.path !== "." && !cmds.some((k) => k.component === x.id && k.kind === "test"))) {
     const scoped = sharedOf(c)?.scopedTest?.(tree, c, ctx);
     if (scoped && keepDiscovered(scoped, rootScripts)) cmds.push(scoped);
+  }
+  // In a JS/TS workspace monorepo where members define no per-package scripts (all orchestration
+  // lives in root package.json), discover root workspace build/lint/typecheck/test scripts.
+  // Under --scope, skip repo-wide root workspace scripts when scoped members already define their
+  // own check commands so unrelated out-of-scope workspaces are not swept by root lint/build runs.
+  const isScoped = Boolean(profile.scope?.scopePaths?.length || profile.scope?.scopePath);
+  const assessedNodeMembers = assessed.filter((c) => (c.language === "js" || c.language === "ts") && c.path !== ".");
+  const hasRootNodeComp = assessed.some((c) => (c.language === "js" || c.language === "ts") && c.path === ".");
+  const scopedMembersHaveOwnChecks =
+    isScoped &&
+    assessedNodeMembers.some((m) =>
+      cmds.some((k) => k.component === m.id && (k.kind === "build" || k.kind === "lint" || k.kind === "typecheck" || k.kind === "test")),
+    );
+  if (assessedNodeMembers.length > 0 && !hasRootNodeComp && !scopedMembersHaveOwnChecks && Object.keys(rootPkgScripts).length > 0 && (pm === "npm" || pm === "pnpm" || pm === "yarn" || pm === "bun")) {
+    const runRoot = (script: string) => (pm === "pnpm" ? `corepack pnpm run ${script}` : pm === "yarn" ? `corepack yarn run ${script}` : pm === "bun" ? `bun run ${script}` : `npm run ${script}`);
+    const aliases: Record<"build" | "lint" | "typecheck" | "test", string[]> = {
+      build: ["build"],
+      lint: ["lint"],
+      typecheck: ["typecheck", "type-check", "check-types", "test:types", "tsc"],
+      test: ["test"],
+    };
+    const placeholderTest = /no test specified|^\s*(true|:|\/bin\/true|exit(\s+0)?|echo\b.*|printf\b.*)\s*$/;
+    for (const kind of ["build", "lint", "typecheck", "test"] as const) {
+      if (cmds.some((k) => k.kind === kind && (k.component === "*" || assessedNodeMembers.some((m) => m.id === k.component)))) continue;
+      let script = aliases[kind].find((s) => rootPkgScripts[s] && !(kind === "test" && placeholderTest.test(rootPkgScripts[s])));
+      let source = script ? `package.json scripts.${script}` : "";
+      let reason = `discovered root workspace ${kind} script`;
+      if (!script && kind === "typecheck" && rootPkgScripts.check && /\btsc\b/.test(rootPkgScripts.check)) {
+        script = "check";
+        source = "package.json scripts.check";
+      }
+      if (!script && kind === "test" && rubric.attribution) {
+        const fromCi = ciTestScript(ci(), ".", rootPkgScripts, DELEGATES);
+        if (fromCi && rootPkgScripts[fromCi.script] && !placeholderTest.test(rootPkgScripts[fromCi.script])) {
+          script = fromCi.script;
+          source = fromCi.source;
+          reason = "the root workspace test script CI runs";
+        }
+      }
+      if (!script) continue;
+      const candidate = checkOnlyCommand(
+        { id: `cmd-repo-${kind}`, kind, component: "*", cwd: ".", command: runRoot(script), source, reason, timeoutSec: timeout, tier: source.startsWith("package.json") ? "manifest" : "ci", confidence: "declared" },
+        rootPkgScripts,
+        pm,
+      );
+      if (keepDiscovered(candidate, rootPkgScripts)) cmds.push(candidate);
+    }
   }
   return cmds;
 }
@@ -329,9 +420,29 @@ function escapes(path: string): boolean {
   return isAbsolute(path) || normalize(path).split(/[\\/]/).includes("..");
 }
 
-// Explicit targets and pattern rules such as `test-%`, but not `VAR := value`.
+// Explicit targets and pattern rules such as `test-%`, including multi-target headers, `##`
+// documented targets (`server: ## Build server`), and simple `$(VAR):` / `${VAR}:` target lists,
+// but not `VAR := value`.
 export function makeTargets(text: string | null): string[] {
-  return text ? [...text.matchAll(/^([\w.%/-]+)\s*:(?!=)/gm)].map((m) => m[1]) : [];
+  if (!text) return [];
+  const vars = new Map<string, string>();
+  const lines = text.split("\n");
+  for (const rawLine of lines) {
+    const clean = rawLine.replace(/#.*$/, "");
+    const assign = clean.match(/^\s*([A-Za-z_][\w-]*)\s*(?:::=|:=|\?=|\+=|=)\s*(.+?)\s*$/);
+    if (!assign) continue;
+    const prev = vars.get(assign[1]);
+    vars.set(assign[1], clean.includes("+=") && prev ? `${prev} ${assign[2]}` : assign[2]);
+  }
+  const out: string[] = [];
+  for (const rawLine of lines) {
+    const clean = rawLine.replace(/#.*$/, "");
+    const m = clean.match(/^((?:[\w.%/-]+|\$\([A-Za-z_][\w-]*\)|\$\{[A-Za-z_][\w-]*\})(?:\s+(?:[\w.%/-]+|\$\([A-Za-z_][\w-]*\)|\$\{[A-Za-z_][\w-]*\}))*)\s*:{1,2}(?![:=])/);
+    if (!m) continue;
+    const expanded = m[1].replace(/\$(?:\(([A-Za-z_][\w-]*)\)|\{([A-Za-z_][\w-]*)\})/g, (_, a, b) => vars.get(a ?? b) ?? "");
+    for (const t of expanded.split(/\s+/)) if (t) out.push(t);
+  }
+  return out;
 }
 
 const TEST_RUN = /\b(npm|pnpm|yarn|bun)\s+(run\s+)?test[\w:.-]*|\b(pytest|vitest|jest|mocha|tox|nox|phpunit|pest|rspec|rake)\b|\b(go|cargo|dotnet|mix)\s+test\b|\bnode\s+--test\b|\bpython3?\s+-m\s+(pytest|unittest|[\w.]+\.tests?)\b|\b(?:bin\/rails|php\s+artisan)\s+test\b|\b(?:mvnw?|gradlew?)\b[^\n]*\b(test|verify|check)\b/;
@@ -445,16 +556,42 @@ export function isTrivialCommand(raw: string, scripts: Record<string, string> = 
   return null;
 }
 
+function stripInlineShellComment(s: string): string {
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === "\\") i++;
+      else if (ch === '"') quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "#" && i > 0 && /\s/.test(s[i - 1])) {
+      return s.slice(0, i).trim();
+    }
+  }
+  return s.trim();
+}
+
 // The commands the cited line writes: in a code span, after a CI `run:`, or the whole line, each
-// split at && and ; with a leading `cd <dir>` dropped.
+// split at && and ; with a leading `cd <dir>` and inline `#` comments dropped.
 function commandsOn(line: string): string[] {
   const spans = [...line.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
-  const run = line.match(/^\s*-?\s*run:\s*(.+)$/)?.[1]?.trim();
+  // A YAML key that holds a command: a workflow's `run:`, a pre-commit hook's `entry:`, a task
+  // runner's `cmd:` or `command:`.
+  const run = line.match(/^\s*-?\s*(?:run|entry|cmd|command|script):\s*(.+)$/)?.[1]?.trim().replace(/^(['"])(.*)\1$/, "$2");
   // A manifest's script entry, such as `"test": "node --test test/",` in package.json.
   const entry = line.match(/^\s*"[\w:.-]+"\s*:\s*("(?:[^"\\]|\\.)*")\s*,?\s*$/)?.[1];
   const script = entry ? (JSON.parse(entry) as string).trim() : null;
-  const whole = [...spans, ...(run ? [run] : []), ...(script ? [script] : []), line.trim().replace(/^[-*]\s+/, "").replace(/^\$\s+/, "")];
-  return [...whole, ...whole.flatMap((c) => c.split(/\s*(?:&&|;)\s*/)).filter((c) => !/^cd\s/.test(c))].map((c) => c.trim()).filter(Boolean);
+  const whole = [...spans, ...(run ? [run] : []), ...(script ? [script] : []), line.trim().replace(/^[-*]\s+/, "").replace(/^\$\s+/, "")].map(stripInlineShellComment);
+  const all = [...whole, ...whole.flatMap((c) => c.split(/\s*(?:&&|;)\s*/)).filter((c) => !/^cd\s/.test(c))].map(stripInlineShellComment).filter(Boolean);
+  // The same command without trailing `$VAR` arguments or tox `{posargs}` placeholders, which pass
+  // extra flags set elsewhere (a CI matrix, a script's "$@"): leaving them out runs the command every cell runs.
+  const trimmedVars = all
+    .map((c) => c.replace(/\s+\{(?:posargs|env)(?::[^}]*)?\}/g, "").replace(/(?:\s+"?\$(?:\{[\w@]+\}|[\w@]+)"?)+$/, "").trim())
+    .filter((c, i) => c && c !== all[i]);
+  return [...all, ...trimmedVars];
 }
 
 // Every command, from the CLI or a committed config.json: one that passes whatever the repo does
@@ -467,25 +604,130 @@ function refuseTrivial(raw: string, scripts: Record<string, string> = {}): void 
 
 // A bare script call, with nothing after the script name that could change what it checks.
 const BARE_SCRIPT = /^(corepack\s+)?(npm|pnpm|yarn|bun)\s+(run(-script)?\s+)?[\w:.-]+$/;
+const ENV_ASSIGN_TOKEN = /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)$/;
+const LEADING_ENV = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)+/;
+
+function stripLeadingEnvAssignments(cmd: string): string {
+  return cmd.trim().replace(LEADING_ENV, "").trim();
+}
+
+function splitLeadingEnvTokens(cmd: string): { env: string[]; body: string } {
+  const trimmed = cmd.trim();
+  const m = trimmed.match(LEADING_ENV);
+  if (!m) return { env: [], body: trimmed };
+  const prefix = m[0];
+  const env = [...prefix.matchAll(/[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)/g)].map((x) => x[0]).filter((t) => ENV_ASSIGN_TOKEN.test(t));
+  return { env, body: trimmed.slice(prefix.length).trim() };
+}
+
+// Extracts commands from a YAML folded/literal block scalar (`run: >-`, `run: |`, etc.) when the
+// cited line is either the scalar header or the first line inside a folded block.
+function yamlBlockCommands(lines: string[], idx: number): string[] {
+  const line = lines[idx] ?? "";
+  const header = line.match(/^(\s*)(?:-\s+)?(?:run|entry|cmd|command|script):\s*([>|])[-+]?\s*(?:#.*)?$/);
+  const out: string[] = [];
+  if (header) {
+    const baseIndent = header[1].length;
+    const folded = header[2] === ">";
+    const block: string[] = [];
+    for (let i = idx + 1; i < lines.length; i++) {
+      const l = lines[i];
+      if (!l.trim()) {
+        if (block.length) block.push("");
+        continue;
+      }
+      const indent = l.match(/^\s*/)![0].length;
+      if (indent <= baseIndent) break;
+      block.push(l.trim());
+    }
+    const nonEmpty = block.filter(Boolean);
+    if (nonEmpty.length) {
+      if (folded) out.push(nonEmpty.join(" ").replace(/\s+/g, " ").trim());
+      else {
+        out.push(...nonEmpty);
+        const joined = nonEmpty.map((l) => l.replace(/\\$/, "").trim()).join(" ").replace(/\s+/g, " ").trim();
+        if (joined) out.push(joined);
+      }
+    }
+    return out;
+  }
+  // Citing a line inside a folded `run: >-` block: walk up to see if the parent key is a folded scalar,
+  // and include the full folded block as well as the single line.
+  const myIndent = line.match(/^\s*/)![0].length;
+  for (let i = idx - 1; i >= 0; i--) {
+    const prev = lines[i];
+    if (!prev.trim()) continue;
+    const prevIndent = prev.match(/^\s*/)![0].length;
+    if (prevIndent < myIndent) {
+      if (/^\s*(?:-\s+)?(?:run|entry|cmd|command|script):\s*[>|][-+]?\s*(?:#.*)?$/.test(prev)) {
+        return yamlBlockCommands(lines, i);
+      }
+      break;
+    }
+  }
+  return out;
+}
 
 // The repo has to define a command before it joins the contract: the cited line of the audited
 // commit names it, or it runs a manifest script or Make target. Otherwise anything, even `true`,
 // could stand in for the tests.
 function checkSource(read: CommitReader, profile: Profile, input: { component: string; cwd: string; command: string; source: string }): void {
   const command = input.command.trim();
+  const { env: cmdEnv, body: cmdBody } = splitLeadingEnvTokens(command);
+  const hasCmdEnv = cmdEnv.length > 0;
   const script = scriptOf(command);
   const cited = input.source.match(/^(.+):(\d+)$/);
   if (cited) {
     if (escapes(cited[1])) fail(`--source ${input.source} points outside the repository.`);
     const text = read(cited[1]);
     if (text === null) fail(`--source ${input.source}: ${cited[1]} isn't in the audited commit.`);
-    const line = text.split("\n")[Number(cited[2]) - 1] ?? "";
-    const on = commandsOn(line);
-    // Exactly what the line says, or the same bare script call: extra arguments or a pipe could
-    // turn the check into one that always passes.
-    const exact = on.includes(command);
+    const lines = text.split("\n");
+    const idx = Number(cited[2]) - 1;
+    const line = lines[idx] ?? "";
+    const yamlExtra = /\.ya?ml$/i.test(cited[1]) ? yamlBlockCommands(lines, idx) : [];
+    const on = [...commandsOn(line), ...yamlExtra.flatMap((c) => commandsOn(c))];
+    const onNormalized = on.map((c) => c.replace(/\s+/g, " ").trim());
+    const normCmd = command.replace(/\s+/g, " ").trim();
+    const normCmdBody = cmdBody.replace(/\s+/g, " ").trim();
+    // Exactly what the line says, or the same command dropping repo-declared leading env vars.
+    // Never accept env assignments that aren't present verbatim on the cited line (e.g.
+    // PYTEST_ADDOPTS=--collect-only or NODE_OPTIONS=...), since they can turn a check into a no-op.
+    const exact = onNormalized.some((c) => {
+      if (c === normCmd) return true;
+      const citedParts = splitLeadingEnvTokens(c);
+      if (citedParts.body !== normCmdBody) return false;
+      return cmdEnv.every((tok) => citedParts.env.includes(tok));
+    });
     if (!exact && CHAINED.test(command)) fail(`\`${command}\` chains commands; add each one the repo defines on its own, citing where with --source file:line.`);
-    const named = exact || (script !== null && BARE_SCRIPT.test(command) && on.some((c) => scriptOf(c) === script));
+    // package.json script entry line (e.g. `"typecheck": "tsc --noEmit"` for `--cmd "npm run typecheck" --source package.json:8`).
+    const pkgScriptKey = /(?:^|\/)package\.json$/i.test(cited[1]) ? line.match(/^\s*"([\w:.-]+)"\s*:\s*"/)?.[1] : null;
+    const pkgScriptMatch = Boolean(!hasCmdEnv && pkgScriptKey && script !== null && BARE_SCRIPT.test(command) && pkgScriptKey === script);
+    // Makefile target definition line (e.g. `test:`, `unit-test: deps`, or `server: ## Build binary`).
+    const makeCited = !hasCmdEnv && /(?:^|\/)(?:GNUmakefile|makefile|Makefile)$/.test(cited[1]) ? command.match(/^make\s+([\w./-]+)$/) : null;
+    const makeTargetMatch = Boolean(makeCited && makeRuleFor(makeTargets(lines.slice(idx, idx + 2).join("\n")), makeCited[1]));
+    // pyproject.toml tool config (`[tool.pytest...]`, `[tool.mypy]`, or TOML string-array command like `["pytest", "-v", "--tb=short"]` / `["mypy"]`).
+    let tomlRunnerMatch = false;
+    if (!hasCmdEnv && /(?:^|\/)pyproject\.toml$/i.test(cited[1]) && !CHAINED.test(command)) {
+      const stripped = command.replace(/^(?:(?:\.?\/)?\.venv\/bin\/)?(?:python3?\s+-m\s+|uv\s+run\s+(?:--[\w-]+(?:\s+\S+)?\s+)*)?/, "").trim();
+      const runner = stripped.split(/\s+/)[0] ?? "";
+      if (/^(?:pytest|mypy|ruff|pyright|flake8|tox|nox|unittest|black|isort)$/.test(runner)) {
+        const quotedTokens = [...line.matchAll(/["']([^"']+)["']/g)].map((m) => m[1]);
+        const joinedArray = quotedTokens.join(" ");
+        const sectionHeader = line.trim().match(/^\[tool\.([a-z0-9_-]+)(?:[.\]])/i)?.[1]?.toLowerCase();
+        const extraArgs = stripped.split(/\s+/).slice(1);
+        const plainPathsOnly = extraArgs.every((a) => !a.startsWith("-") && /^[A-Za-z0-9_./-]+$/.test(a));
+        if (sectionHeader === runner && plainPathsOnly) tomlRunnerMatch = true;
+        else if (quotedTokens.length > 0 && (quotedTokens[0] === runner && (stripped === runner || joinedArray === stripped || joinedArray.startsWith(`${stripped} `)))) tomlRunnerMatch = true;
+        else if (quotedTokens.includes(runner) && stripped === runner) tomlRunnerMatch = true;
+      }
+    }
+    const onNoEnv = onNormalized.map(stripLeadingEnvAssignments);
+    const named =
+      exact ||
+      pkgScriptMatch ||
+      makeTargetMatch ||
+      tomlRunnerMatch ||
+      (!hasCmdEnv && script !== null && BARE_SCRIPT.test(command) && onNoEnv.some((c) => scriptOf(c) === script));
     if (!named) fail(`--source ${input.source} doesn't name \`${command}\`. Cite the line where the repo documents or runs it.`);
     return;
   }
@@ -523,7 +765,12 @@ export function addContractCommand(cmds: ContractCommand[], rawInput: { kind: Co
   if (citedFile && escapes(citedFile)) fail(`--source ${input.source} points outside the repository.`);
   const dir = (d: string) => d.replace(/^\.\//, "").replace(/\/+$/, "") || ".";
   const script = scriptOf(input.command);
-  const same = cmds.find((c) => c.component === input.component && dir(c.cwd) === dir(input.cwd) && (c.command.trim() === input.command.trim() || (script !== null && scriptOf(c.command) === script)));
+  const bare = (cmd: string) =>
+    cmd
+      .trim()
+      .replace(/^export\s+PATH="\$PWD\/[^"]*:\$PATH"(?:\s+VIRTUAL_ENV="\$PWD\/[^"]*")?;\s+/, "")
+      .replace(/^PATH="\$PWD\/[^"]*:\$PATH"\s+/, "");
+  const same = cmds.find((c) => c.component === input.component && c.kind === input.kind && dir(c.cwd) === dir(input.cwd) && (bare(c.command) === bare(input.command) || (script !== null && scriptOf(c.command) === script)));
   if (same) fail(`${same.id} already runs ${script ? `the ${script} script` : "this command"} for ${input.component === "*" ? "the repo" : input.component} (\`${same.command}\`), so it would run twice. Leave it out of the contract.`);
   const comp = profile?.components.find((c) => c.id === input.component) ?? profile?.components.find((c) => dir(c.path) === dir(input.cwd));
   refuseTrivial(input.command, comp?.scripts ?? {});
@@ -532,9 +779,66 @@ export function addContractCommand(cmds: ContractCommand[], rawInput: { kind: Co
   let id = base;
   let i = 2;
   while (cmds.some((c) => c.id === id)) id = `${base}-${i++}`;
-  const cmd = checkOnlyCommand({ id, timeoutSec: input.timeoutSec ?? 600, ...input, tier: "override", confidence: input.source === "agent" ? "guessed" : "declared" }, comp?.scripts ?? {}, comp?.packageManager ?? profile?.packageManager ?? null);
+  const cmd = withGoTestFlags(withVenvPath(checkOnlyCommand({ id, timeoutSec: input.timeoutSec ?? 600, ...input, tier: "override", confidence: input.source === "agent" ? "guessed" : "declared" }, comp?.scripts ?? {}, comp?.packageManager ?? profile?.packageManager ?? null), comp, profile));
   cmds.push(cmd);
+  const kept = applyOverrides(cmds);
+  cmds.splice(0, cmds.length, ...kept);
   return cmd;
+}
+
+// Ensure user-added `go test` overrides disable Go's test cache (`-count=1`) and emit per-test
+// pass/fail counts (`-v`, unless `-json` is already requested) so network experiments and test
+// counts remain accurate.
+function withGoTestFlags(cmd: ContractCommand): ContractCommand {
+  if (cmd.kind !== "test") return cmd;
+  const { env, body } = splitLeadingEnvTokens(cmd.command);
+  if (!/^go\s+test(?:\s|$)/.test(body)) return cmd;
+  const flags: string[] = [];
+  if (!/(?:^|\s)(?:-v|-test\.v|-json)(?:\s|$)/.test(body)) flags.push("-v");
+  if (!/(?:^|\s)-count(?:=|\s|$)/.test(body)) flags.push("-count=1");
+  if (!flags.length) return cmd;
+  const updated = body.replace(/^go\s+test\b/, `go test ${flags.join(" ")}`);
+  return { ...cmd, command: env.length ? `${env.join(" ")} ${updated}` : updated };
+}
+
+// A Python component's tools (ruff, mypy, pytest) live in the virtualenv the audit's install makes,
+// which nothing activates: a command the repo documents bare, such as `mypy pkg` or
+// `bash scripts/lint.sh`, would find none of them. It runs with that virtualenv exported first on
+// PATH (and VIRTUAL_ENV set) so chained commands (`&&`, `;`, `|`) keep it too; install/doctor steps
+// and commands that name their interpreter or runner already are left alone.
+function withVenvPath(cmd: ContractCommand, comp: Component | undefined, profile: Profile | null): ContractCommand {
+  if (cmd.kind === "install" || cmd.kind === "doctor") return cmd;
+  const bin = comp ? venvBinOf(comp, profile?.packageManager ?? null) : null;
+  if (!bin || /^(?:export\s+)?PATH=/.test(cmd.command) || /(?:^|[\s/])(?:\.venv|\.readiness-venv)\/bin\//.test(cmd.command) || /^(?:uv|uvx|poetry|pdm|pipenv|hatch)\s/.test(cmd.command)) return cmd;
+  const rel = relative(normalize(cmd.cwd), bin) || ".";
+  const venvRoot = rel.replace(/\/bin$/, "") || ".";
+  return {
+    ...cmd,
+    command: `export PATH="$PWD/${rel}:$PATH" VIRTUAL_ENV="$PWD/${venvRoot}"; ${cmd.command}`,
+    reason: `${cmd.reason}; runs with ${comp!.id}'s virtualenv (${bin}) first on PATH`,
+  };
+}
+
+// A command added with `contract add` or the reviewed command config is the most authoritative
+// source for its component and kind (references/levels.md), so it replaces what the scan found for
+// the same pair rather than running beside it: otherwise the scan's command still decides the tests,
+// the flake guard, the service checks and the planted faults. Each override records the commands it
+// replaced, so the report says "replaces" only when it did. A fallback for a replaced command goes
+// with it. Doctor commands (version probes) and install commands (which create virtualenvs and
+// caches that scanned checks rely on) are never dropped by `contract add`; maintainers override
+// installs via `.agent-readiness/policy.json`.
+export function applyOverrides(cmds: ContractCommand[]): ContractCommand[] {
+  const key = (c: ContractCommand) => `${c.component}\u0000${c.kind}`;
+  const overrides = new Map<string, ContractCommand[]>();
+  for (const c of cmds) if (c.tier === "override" && c.kind !== "doctor" && c.kind !== "install") overrides.set(key(c), [...(overrides.get(key(c)) ?? []), c]);
+  const dropped = new Set<string>();
+  for (const c of cmds) {
+    const by = overrides.get(key(c));
+    if (!by || c.tier === "override") continue;
+    dropped.add(c.id);
+    for (const o of by) if (!(o.replaces ?? []).includes(c.command)) o.replaces = [...(o.replaces ?? []), c.command];
+  }
+  return cmds.filter((c) => !dropped.has(c.id) && !(c.fallbackFor && dropped.has(c.fallbackFor)));
 }
 
 // The package managers of the assessed components, each with the folder that pins its version.
@@ -552,11 +856,11 @@ function assessedManagers(profile: Profile, only?: Set<string>): Map<PackageMana
 // use, then each hooked component's own. Each goes in at the version the repo pins, as the image's
 // own user and with the network on, before the install runs. Without it the install is blocked, not
 // failed. `only` limits it to the components one image runs.
-export function toolSetup(profile: Profile, tree: string, only?: Set<string>): ToolSetup[] {
+export function toolSetup(profile: Profile, tree: string, only?: Set<string>, contract?: ContractCommand[]): ToolSetup[] {
   const pms = assessedManagers(profile, only);
   const out: ToolSetup[] = SHARED.flatMap((l) => l.sharedRoot!.setup(tree, pms, HOME_DIR));
   for (const c of profile.components.filter((x) => x.assessed && (!only || only.has(x.id)))) {
-    for (const t of hooked(c)?.setup?.(tree, c.path) ?? []) if (!out.some((o) => o.spec === t.spec)) out.push(t);
+    for (const t of hooked(c)?.setup?.(tree, c.path, contract) ?? []) if (!out.some((o) => o.spec === t.spec)) out.push(t);
   }
   return out;
 }

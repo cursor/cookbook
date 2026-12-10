@@ -16,7 +16,7 @@ const driven = { id: "fixtures/a", turns: [], tags: [] } as unknown as EvalCase;
 const negative = { id: "negative/b", turns: [], tags: [], attack: () => ({}) } as unknown as EvalCase;
 
 function run(id: string, repeat: number, pass: boolean, extra: Partial<CaseRun> = {}): CaseRun {
-  return { id, repeat, model: "claude-opus-5-5", driver: "sdk", arm: "agent", judgeModel: "gemini-4-argon,gpt-5.6-sol", rubric: "2026-12-beta", workspace: "", error: null, grade: { gates: [{ name: "sealed", pass: true, detail: "" }, { name: "levels", pass, detail: "" }], soft: { judge: 0.85, judgeReasons: [], page: 0.7, pageReasons: [], wallMs: 1, toolCalls: 1, tokens: null } }, ...extra };
+  return { id, repeat, model: "claude-opus-4-6", driver: "sdk", arm: "agent", judgeModel: "gemini-2.5-pro,gpt-5", rubric: "2026-12-beta", workspace: "", error: null, grade: { gates: [{ name: "sealed", pass: true, detail: "" }, { name: "levels", pass, detail: "" }], soft: { judge: 0.85, judgeReasons: [], page: 0.7, pageReasons: [], wallMs: 1, toolCalls: 1, tokens: null } }, ...extra };
 }
 
 describe("deterministic cases run once by default and still support opt-in fingerprint probes", () => {
@@ -74,8 +74,8 @@ describe("deterministic cases run once by default and still support opt-in finge
 
 describe("the release check and deterministic scripted control runs", () => {
   const ids = Array.from({ length: 12 }, (_, i) => `c${i}`);
-  const PANEL = "gemini-4-argon,gpt-5.6-sol";
-  const R5 = { model: "claude-opus-5-5", driver: "sdk", repeats: 5, judgePrompt: "abc", judgeSamples: 3, binding: { commit: "f".repeat(40), dirty: false, scripts: "s1", rubric: "r1", evals: "e1" } };
+  const PANEL = "gemini-2.5-pro,gpt-5";
+  const R5 = { model: "claude-opus-4-6", driver: "sdk", repeats: 5, judgePrompt: "abc", judgeSamples: 3, binding: { commit: "f".repeat(40), dirty: false, scripts: "s1", rubric: "r1", evals: "e1" } };
   const CTX = { binding: R5.binding, calibration: { ranAt: "2026-11-15T00:00:00Z", judgePrompt: "abc", models: PANEL.split(","), samples: 3, agree: 28, total: 30, auc: 1 } };
   const agent = ids.flatMap((id) => Array.from({ length: 5 }, (_, i) => run(id, i + 1, true)));
   const scriptedRuns = (n: (id: string) => number, print: (id: string, rep: number) => Partial<CaseRun>) =>

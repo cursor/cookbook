@@ -17,7 +17,7 @@ import { materialize, readiness } from "../support/tools/fixture.ts";
 import { makeAudit } from "./helpers.ts";
 
 const rubric = loadRubric();
-const CLOUD_VM: VmDetection = { kind: "cursor_cloud_agent", label: "a Cursor Cloud Agent VM", signals: ["/exec-daemon", "CLOUD_AGENT_INJECTED_SECRET_NAMES"] };
+const CLOUD_VM: VmDetection = { kind: "cursor_cloud_agent", label: "a Cursor Cloud Agent VM", signals: ["a cloud agent pod cgroup"] };
 
 const one = (ex: Executor): Executors => ({ groups: [{ ex, components: ["app"], repoWide: true }], forComponent: () => ex, repo: ex, close: () => ex.close() });
 
@@ -65,10 +65,8 @@ describe("proof environments", () => {
 
   test("detected: any one clear sign of a Cursor VM, a container or an ephemeral CI runner, and the detection names it", () => {
     const one: [string, VmDetection["kind"], MachineProbe][] = [
-      ["the agent daemon in /exec-daemon", "cursor_cloud_agent", machine({ files: ["/exec-daemon/exec-daemon", "/exec-daemon/exec_daemon_version"] })],
-      ["CLOUD_AGENT_* secret-list variables", "cursor_cloud_agent", machine({ env: { CLOUD_AGENT_ALL_SECRET_NAMES: "" } })],
-      ["the pod's init as process 1", "cursor_cloud_agent", machine({ texts: { "/proc/1/cmdline": "/tini\0--\0/pod-daemon\0" } })],
-      ["the pod's identity socket at /run/cursor/api.sock", "cursor_cloud_agent", machine({ sockets: ["/run/cursor/api.sock"] })],
+      ["a cloud agent pod cgroup", "cursor_cloud_agent", machine({ env: { CURSOR_AGENT: "1" }, texts: { "/proc/1/cgroup": "0::/pod-abc123\n" } })],
+      ["CURSOR_CLOUD_AGENT environment variable", "cursor_cloud_agent", machine({ env: { CURSOR_CLOUD_AGENT: "1" } })],
       ["/.dockerenv", "container", machine({ files: ["/.dockerenv"] })],
       ["/run/.containerenv", "container", machine({ files: ["/run/.containerenv"] })],
       ["a container runtime's cgroup for process 1", "container", machine({ texts: { "/proc/1/cgroup": "0::/kubepods/besteffort/pod1/abc\n" } })],
@@ -78,9 +76,17 @@ describe("proof environments", () => {
       assert.deepEqual(classifyMachine(m), { outcome: "detected", vm: { kind, label: detectDisposableVm(m)!.label, signals: [sign] } }, sign);
       assert.equal(unclearMachineNote(m), null, sign);
     }
-    assert.equal(detectDisposableVm(machine({ files: ["/exec-daemon/exec-daemon"] })), null, "a daemon binary without its version file isn't the daemon's sign");
-    assert.equal(detectDisposableVm(machine({ texts: { "/proc/1/cmdline": "/bin/sh\0-c\0echo /pod-daemon\0" } })), null, "process 1 must be the pod's init, not mention it");
+    assert.equal(detectDisposableVm(machine({ env: { CURSOR_AGENT: "1" } })), null, "CURSOR_AGENT alone on plain Linux isn't enough");
     assert.equal(detectDisposableVm(machine({ env: { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" } })), null, "a self-hosted runner isn't known to be ephemeral");
+
+    // Docker devcontainer with tini PID 1 + CURSOR_AGENT=1 must stay `container` (never `cursor_cloud_agent` with allowSudo).
+    const devcontainer = machine({ env: { CURSOR_AGENT: "1" }, files: ["/.dockerenv"], texts: { "/proc/1/cmdline": "/usr/bin/tini\0--\0/bin/sh\0", "/proc/1/cgroup": "0::/\n" } });
+    assert.deepEqual(classifyMachine(devcontainer), { outcome: "detected", vm: { kind: "container", label: "a container", signals: ["/.dockerenv"] } }, "Docker devcontainer with tini stays container");
+
+    // Kubernetes/containerd dev workspace with private cgroup namespace, tini PID 1, no /.dockerenv, and CURSOR_AGENT=1 must stay `unclear` (never auto-trusted `cursor_cloud_agent`).
+    const k8sWorkspace = machine({ env: { CURSOR_AGENT: "1" }, texts: { "/proc/1/cmdline": "/usr/bin/tini\0--\0/bin/sh\0", "/proc/1/cgroup": "0::/\n", "/proc/self/cgroup": "0::/\n" } });
+    assert.deepEqual(classifyMachine(k8sWorkspace), { outcome: "unclear", hints: [] }, "Kubernetes dev workspace with tini and private cgroup stays unclear");
+    assert.equal(detectDisposableVm(k8sWorkspace), null, "Kubernetes dev workspace with tini is not auto-trusted as disposable");
   });
 
   test("unclear: a hypervisor flag, WSL or a plain Linux box asks the user once, and a yes is declared by the user", () => {

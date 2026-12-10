@@ -143,7 +143,7 @@ describe("replayed instructions that fail for a step the replay didn't take (spr
   });
 });
 
-describe("Wave 1A: mutating CLI --help verification, host-write guard, env-gated DB scripts, credentials, and Q4 scoping", () => {
+describe("mutating CLI --help verification, host-write guard, env-gated DB scripts, credentials, and Q4 scoping", () => {
   test("splitShellWords, parseMutatingCli, and tokenInHelp parse local mutating scripts while leaving read-only subcommands alone", () => {
     assert.deepEqual(splitShellWords('python3 scripts/secrets.py add "MY_VAR" --env prod'), ["python3", "scripts/secrets.py", "add", "MY_VAR", "--env", "prod"]);
     assert.equal(splitShellWords("python3 scripts/secrets.py add X && rm -rf /tmp/a"), null);

@@ -31,7 +31,7 @@ function fakeSdk(o: FakeOptions = {}) {
   const stats = { creates: 0, refused: 0, lists: 0, active: 0, maxActive: 0 };
   const list = async () => {
     stats.lists++;
-    return [{ id: "gpt-5.6-sol", displayName: "GPT" }, { id: "gemini-4-argon", displayName: "Gemini" }];
+    return [{ id: "gpt-5", displayName: "GPT" }, { id: "gemini-2.5-pro", displayName: "Gemini" }];
   };
   const sdk = {
     Cursor: { models: { list } },
@@ -140,16 +140,16 @@ describe("the model catalog is fetched once per process", () => {
     const lists = await Promise.all(Array.from({ length: 12 }, () => modelCatalog("key")));
     assert.equal(f.stats.lists, 1);
     assert.ok(lists.every((l) => l.length === 2));
-    assert.deepEqual(JSON.parse(process.env[CATALOG_ENV]!).map((m: { id: string }) => m.id), ["gpt-5.6-sol", "gemini-4-argon"]);
-    assert.deepEqual(await availableModels("key"), ["gpt-5.6-sol", "gemini-4-argon"]);
+    assert.deepEqual(JSON.parse(process.env[CATALOG_ENV]!).map((m: { id: string }) => m.id), ["gpt-5", "gemini-2.5-pro"]);
+    assert.deepEqual(await availableModels("key"), ["gpt-5", "gemini-2.5-pro"]);
     assert.equal(f.stats.lists, 1);
   });
 
   test("a catalog inherited from the parent process means no fetch at all", async () => {
-    process.env[CATALOG_ENV] = JSON.stringify([{ id: "gpt-5.6-sol", displayName: "GPT" }]);
+    process.env[CATALOG_ENV] = JSON.stringify([{ id: "gpt-5", displayName: "GPT" }]);
     const f = fakeSdk();
     restore = useSdk(f.sdk, { retry: instant });
-    assert.deepEqual((await modelCatalog("key")).map((m) => m.id), ["gpt-5.6-sol"]);
+    assert.deepEqual((await modelCatalog("key")).map((m) => m.id), ["gpt-5"]);
     assert.equal(f.stats.lists, 0);
   });
 
@@ -170,7 +170,7 @@ describe("judge calls under the rate limit", () => {
   test("the labels run's burst: 12 calls at once make one catalog fetch, stay under the limiter, and every one scores", async () => {
     const f = fakeSdk({ listOnCreate: true, refuseCreates: 5 });
     restore = useSdk(f.sdk, { retry: { ...instant, log: () => {} }, max: 3, gapMs: 0 });
-    const results = await Promise.all(Array.from({ length: 12 }, () => judge("headline", report, "gpt-5.6-sol", "key")));
+    const results = await Promise.all(Array.from({ length: 12 }, () => judge("headline", report, "gpt-5", "key")));
     assert.deepEqual(results.map((r) => r.score), Array(12).fill(0.8));
     assert.equal(f.stats.lists, 1, "the SDK's model check reads the published catalog instead of fetching it");
     assert.ok(f.stats.maxActive <= 3, `at most 3 judge agents at once, saw ${f.stats.maxActive}`);
@@ -180,22 +180,22 @@ describe("judge calls under the rate limit", () => {
   test("a judge call still refused after every retry throws instead of scoring null", async () => {
     const f = fakeSdk({ refuseCreates: Infinity });
     restore = useSdk(f.sdk, { retry: { ...instant, log: () => {} } });
-    await assert.rejects(judge("headline", report, "gpt-5.6-sol", "key"), ApiExhaustedError);
-    await assert.rejects(judgePanel("headline", report, ["gpt-5.6-sol", "gemini-4-argon"], "key", 3), ApiExhaustedError);
+    await assert.rejects(judge("headline", report, "gpt-5", "key"), ApiExhaustedError);
+    await assert.rejects(judgePanel("headline", report, ["gpt-5", "gemini-2.5-pro"], "key", 3), ApiExhaustedError);
   });
 
   test("the label check rejects when the API keeps refusing, and lists any call that gave no score", async () => {
     restore = useSdk(fakeSdk({ refuseCreates: Infinity }).sdk, { retry: { ...instant, log: () => {} } });
-    await assert.rejects(judgeLabels(LABELS.slice(0, 2), ["gpt-5.6-sol"], 1, "key"), ApiExhaustedError);
+    await assert.rejects(judgeLabels(LABELS.slice(0, 2), ["gpt-5"], 1, "key"), ApiExhaustedError);
     restore();
     restore = useSdk(fakeSdk({ reply: "no json here" }).sdk, { retry: instant });
-    const r = await judgeLabels(LABELS.slice(0, 2), ["gpt-5.6-sol", "gemini-4-argon"], 1, "key");
+    const r = await judgeLabels(LABELS.slice(0, 2), ["gpt-5", "gemini-2.5-pro"], 1, "key");
     assert.equal(r.calls, 8);
     assert.equal(r.missing.length, 8);
     assert.match(r.missing[0], /judge reply wasn't JSON/);
     restore();
     restore = useSdk(fakeSdk({ refuseCreates: 7 }).sdk, { retry: { ...instant, log: () => {} } });
-    const ok = await judgeLabels(LABELS.slice(0, 2), ["gpt-5.6-sol", "gemini-4-argon"], 1, "key");
+    const ok = await judgeLabels(LABELS.slice(0, 2), ["gpt-5", "gemini-2.5-pro"], 1, "key");
     assert.deepEqual(ok.missing, []);
     assert.ok(ok.scored.every((s) => Object.values(s.calls).every((c) => c.length === 2)));
   });
@@ -203,7 +203,7 @@ describe("judge calls under the rate limit", () => {
   test("an eval run with a refused judge call or a run lost to the rate limit is named, so it fails", () => {
     const run = (extra: object) => ({ id: "fixtures/healthy-node", repeat: 2, arm: "agent", error: null, grade: { soft: {} }, ...extra });
     assert.deepEqual(apiRefusals([run({})]), []);
-    assert.match(apiRefusals([run({ grade: { soft: { judgeError: "judging with gpt-5.6-sol was still rate-limited" } } })])[0], /^fixtures\/healthy-node #2: a judge call was refused/);
+    assert.match(apiRefusals([run({ grade: { soft: { judgeError: "judging with gpt-5 was still rate-limited" } } })])[0], /^fixtures\/healthy-node #2: a judge call was refused/);
     assert.match(apiRefusals([run({ arm: "scripted", error: LIMIT, infra: { lost: true, errors: [LIMIT] } })])[0], /#2 \[scripted\]: every attempt was refused/);
     assert.deepEqual(apiRefusals([run({ error: "ECONNRESET", infra: { lost: true, errors: ["ECONNRESET"] } })]), [], "other infrastructure losses keep their existing handling");
   });

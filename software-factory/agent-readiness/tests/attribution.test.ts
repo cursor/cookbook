@@ -289,7 +289,7 @@ describe("one fact, one value", () => {
   });
 });
 
-describe("Wave 1A: Origin CI, blocked-install attribution & audit.json status, offline grounds, and lint matching", () => {
+describe("Origin CI, blocked-install attribution & audit.json status, offline grounds, and lint matching", () => {
   test("recognizes Origin CI config (origin.ci.ts) in plan/ci.ts, profile.ciFiles, and signals", () => {
     assert.equal(isCiFile("origin.ci.ts"), true);
     assert.equal(isCiFile("services/api/origin.ci.ts"), true);

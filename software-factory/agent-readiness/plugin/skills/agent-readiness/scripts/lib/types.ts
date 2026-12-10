@@ -42,7 +42,7 @@ export type Level = 0 | 1 | 2 | 3 | 4;
 export type CommandKind = "doctor" | "install" | "build" | "lint" | "typecheck" | "test" | "start";
 export type Where = "static" | "host" | "fresh_copy" | "disposable_vm" | "container";
 export type Result = "pass" | "fail" | "not_run";
-export type EvidenceResult = Result | "blocked";
+export type EvidenceResult = Result | "blocked" | "inconclusive";
 // Every language a file in scripts/lib/languages/ can score. A component's language picks its
 // language file; "other" is a component no language file scores.
 export type Language = "ts" | "js" | "py" | "go" | "rust" | "java" | "kotlin" | "csharp" | "php" | "ruby" | "other";
@@ -98,7 +98,7 @@ export interface Profile {
   components: Component[];
   // Nested manifests deferred as tests, samples or tooling; never components while the repo has others.
   // changeShare is the satellite's own share, of changes no component holds.
-  satellites: { path: string; manifest: string | null; toolchain: string; reason: string; changeShare?: number }[];
+  satellites: { path: string; manifest: string | null; toolchain: string; reason: string; changeShare?: number; excludedApp?: boolean }[];
   // Workspace members built and tested only through another component's commands, such as packages
   // with no test script of their own that the workspace root's test runner covers.
   members?: { path: string; manifest: string; of: string; reason: string }[];
@@ -165,6 +165,8 @@ export interface ContractCommand {
   // language's convention. confidence: declared by the repo, derived from what it declares, or guessed.
   tier?: CommandTier;
   confidence?: "declared" | "derived" | "guessed";
+  // For an override: the commands the scan found for the same component and kind that it replaced.
+  replaces?: string[];
   // Literal variables the repo's CI workflow sets for the step that runs this command's script.
   env?: Record<string, string>;
   // When a convention fallback ran while CI specifies a different task-runner entry point, names it
@@ -182,7 +184,7 @@ export type CommandTier = "override" | "ci" | "environment" | "task_runner" | "m
 // evidence: the rows a ground rests on, by id, once they are recorded; the seal checks each exists.
 export type Ground =
   | { kind: "static_fact"; at: string; rule: string; evidence?: string[] }
-  | { kind: "experiment"; changed: "network" | "tool" | "fault" | "type_error" | "files" | "commit"; control: string; runs?: GroundRun[]; evidence?: string[] }
+  | { kind: "experiment"; changed: "network" | "tool" | "fault" | "type_error" | "lint_violation" | "files" | "commit"; control: string; runs?: GroundRun[]; evidence?: string[] }
   | { kind: "faithful_run"; place: "container" | "disposable_vm" | "host"; toolchain: string; command: CommandTier | "unknown"; signature: string; evidence?: string[] };
 
 // One run of an experiment, in order: whether the network was cut, how it ended, and the cause
@@ -447,7 +449,7 @@ export interface RevertsSnapshot {
 }
 
 export interface OutcomesSnapshot {
-  source: "gh" | "file";
+  source: "gh" | "origin" | "file";
   window: { from: string; to: string; days: number };
   filter: { branchPrefixes: string[]; labels: string[]; authors: string[]; coAuthorTrailers: string[] };
   agent: OutcomeStats;
@@ -497,10 +499,14 @@ export interface Audit {
     // Toolchains copied in from another pinned image beside the image's own, such as a second JDK a
     // Gradle toolchain asks for, why, and whether it could be.
     toolchains?: { spec: string; image: string; reason: string; added: boolean }[];
+    // Standard tools auto-bootstrapped on a bare disposable Cloud Agent VM during online setup.
+    bootstrappedTools?: BootstrappedTool[];
     // The digest the audit's image was pulled at, when the audit pins it.
     imageDigest?: string;
     // The container's CPU, memory and process limits.
     limits?: { cpus: number | null; memoryMb: number; pids: number };
+    // Per-component replay time budget in minutes, when replay ran.
+    budgetComponentMinutes?: number;
     // The user allowed repo commands to run on this machine, outside a container.
     hostMode?: boolean;
     // The user's yes to that, as `readiness allow-host --note` recorded it; null when none was.
@@ -760,7 +766,7 @@ export interface HistoryLine {
   undetermined?: boolean;
   shares: Record<string, number>;
   active: string[];
-  outcomes?: { window: string; agent: OutcomeStats; control: OutcomeStats; byComponent: Record<string, OutcomeStats>; source?: "gh" | "file" } | null;
+  outcomes?: { window: string; agent: OutcomeStats; control: OutcomeStats; byComponent: Record<string, OutcomeStats>; source?: "gh" | "origin" | "file" } | null;
   seedPinned: boolean;
   // SA_READINESS_NOW set the audit's clock: an eval run, like a pinned seed.
   clockPinned?: boolean;
@@ -820,8 +826,9 @@ export interface ReportJson {
     partialCoverage: boolean;
     assessedComponents: number;
     // proven: the level rests on checks that ran. blocked: a limit of this machine stopped the
-    // checks that decide the next level. not_assessed: no component could be assessed.
-    outcome: "proven" | "blocked" | "not_assessed";
+    // checks that decide the next level. undetermined: Level 1 couldn't be decided for a reason in
+    // the audit's setup rather than the repo. not_assessed: no component could be assessed.
+    outcome: "proven" | "blocked" | "undetermined" | "not_assessed";
     // Separate from the level and never raises it.
     confidence: { level: "high" | "medium" | "low"; reasons: string[] };
     // What holds the level where it is: each condition of the next level that isn't met.
@@ -871,11 +878,21 @@ export interface ReportJson {
   waivers?: ReportWaivers | null;
 }
 
+export interface BootstrappedTool {
+  tool: string;
+  reason: string;
+  durationMs: number;
+  setupHint: string;
+  method?: string;
+  components?: string[];
+}
+
 export interface ReportAssumptions {
   components: { id: string; path: string; manifest: string | null; assessed: boolean; note: string | null }[];
   commands: { component: string; kind: CommandKind; command: string; cwd: string; source: string; reason: string; tier?: CommandTier; confidence?: "declared" | "derived" | "guessed" }[];
-  environment: { kind: "container" | "disposable_vm" | "fresh_copy" | "none"; text: string };
+  environment: { kind: "container" | "disposable_vm" | "fresh_copy" | "none"; text: string; budgetComponentMinutes?: number };
   toolchains: { where: string; command: string; versions: string }[];
+  bootstrappedTools?: BootstrappedTool[];
 }
 
 export interface Explanation {
@@ -986,6 +1003,9 @@ export interface ComponentLevel {
   scenarios: { id: ScenarioId; label: string; level: Level | null; couldBe: Level | null; unproven: boolean }[];
   // How many source files the fault check reached out of the component's source files, when recorded.
   faultReach?: FaultReach | null;
+  // What the scan took the component for, from what (policy or the repo's structure), and the signals
+  // it read: a library is exempt from the service checks, a service or app is held to them.
+  archetype?: { kind: AuditArchetypeRecord["archetype"]; source: "policy" | "structural"; exempt: AuditArchetypeRecord["exempt"]; signals: string[] } | null;
 }
 
 export interface ReportAction {

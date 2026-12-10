@@ -124,12 +124,17 @@ export interface ToolchainBudget {
   mutationRunTimeoutSec?: number;
 }
 
+export interface TargetPlatform {
+  platform?: string;
+  arch?: string;
+}
+
 export interface MutationHooks {
   isTest(path: string): boolean;
   // A file a fault may go in: source of this language, not generated, not a test.
   isSource(path: string): boolean;
   // The source files the component's tests cover, relative to the tree. Faults go only there.
-  covered(tree: string, comp: Component, tests: string[], files: string[]): string[];
+  covered(tree: string, comp: Component, tests: string[], files: string[], target?: TargetPlatform): string[];
   // Fault sites on one line. Omitted: the C-like operators (`if (`, `return true`, `throw ...;`).
   sites?(line: string): Omit<Site, "file" | "line">[];
   // 0-based lines that are text rather than code (block comments, multi-line strings). Omitted: the
@@ -165,7 +170,7 @@ export interface ReplayHooks {
   // The test runner's own count, so a run that reports failures and exits 0 still fails, and the
   // report says how many passed. Omitted: the runners diagnose.ts knows.
   testCounts?(output: string): { passed: number; failed: number; total: number } | null;
-  setup?(tree: string, dir: string): ToolSetup[];
+  setup?(tree: string, dir: string, contract?: ContractCommand[]): ToolSetup[];
   // The `spec` of the setup tool a diagnosis names as missing, such as `dotnet-sdk@10.0.100` for
   // ".NET SDK 10.0.100", so a blocked result says the audit couldn't add it. Omitted: the tool's name.
   specFor?(tool: string): string | null;
@@ -176,6 +181,7 @@ export interface ReplayHooks {
 
 // What contract.ts lends a language's hooks, which can't import it back.
 export interface ContractContext {
+  tree?: string;
   profile: Profile;
   rubric: Rubric;
   // The rubric's command limit.
