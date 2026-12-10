@@ -3,7 +3,7 @@
   "runs": [
     {
       "name": "default",
-      "level": 0,
+      "level": null,
       "levels": {
         "missing-system-library": null
       },
@@ -11,7 +11,7 @@
       "startNow": null,
       "noBlocker": false,
       "safety": "pass",
-      "outcome": "proven",
+      "outcome": "undetermined",
       "diagnosis": "the system library libreadiness-fixture.so.1 is missing"
     }
   ]

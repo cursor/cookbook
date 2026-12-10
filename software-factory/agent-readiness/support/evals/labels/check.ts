@@ -156,7 +156,7 @@ async function main(): Promise<void> {
   const key = process.env.CURSOR_API_KEY;
   if (!key) throw new Error("CURSOR_API_KEY isn't set. Use --prompts to judge the labels some other way, then --scores.");
   const baseline = join(HERE, "..", "baseline.json");
-  const driver = typeof flag("driver") === "string" ? (flag("driver") as string) : existsSync(baseline) ? ((JSON.parse(readFileSync(baseline, "utf8")) as { instrument?: { driverModel: string }; model?: string }).instrument?.driverModel ?? (JSON.parse(readFileSync(baseline, "utf8")) as { model?: string }).model ?? "claude-opus-5-5") : "claude-opus-5-5";
+  const driver = typeof flag("driver") === "string" ? (flag("driver") as string) : existsSync(baseline) ? ((JSON.parse(readFileSync(baseline, "utf8")) as { instrument?: { driverModel: string }; model?: string }).instrument?.driverModel ?? (JSON.parse(readFileSync(baseline, "utf8")) as { model?: string }).model ?? "claude-opus-4-6") : "claude-opus-4-6";
   const explicit = typeof flag("judge-model") === "string" ? (flag("judge-model") as string).split(",").filter(Boolean) : [];
   await modelCatalog(key);
   const choices = chooseJudges(driver, explicit.length ? [] : await availableModels(key), explicit);

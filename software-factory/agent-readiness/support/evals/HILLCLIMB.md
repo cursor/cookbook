@@ -1,6 +1,6 @@
 # Hill-climb log
 
-Each round names one failure mode, changes one lever and remeasures the same cases with the same repeats. A change is kept only if its target improves and no hard gate regresses, and every kept change adds a case that would have failed before it. Scoring rules, level rules and each fixture's `expected.json` are frozen during a round.
+Each round names one failure mode, changes one lever and remeasures the same cases with the same repeats. A change is kept only if its target improves and no hard gate regresses, and every kept change adds a case that would have failed before it. Scoring rules, level rules and each fixture's `expected.json` are frozen during a round. Historical model identifiers in this log are redacted (`redacted-driver`, `redacted-judge-b`, `redacted-judge-c`, `redacted-reviewer-d`; placeholders are document-scoped).
 
 ## Rules for rounds from November 2, 2026
 
@@ -15,7 +15,7 @@ Rounds 1 to 9 below were measured with 3 repeats, in-sample, and with judges tha
 
 ## How runs were measured
 
-- **Agent:** the Cursor agent (Claude Opus 5.5) as a subagent per run, through the external driver: `npm run evals -- --prepare` builds the workspaces and prompts, a subagent runs each prompt, and `npm run evals -- --grade <root>` grades the artifacts it left. The external driver has no tool-call stream, so the trajectory gate reads the CLI log, git and file digests. The SDK driver (`npm run evals`) grades tool calls as well and is what CI runs.
+- **Agent:** the Cursor agent (redacted-driver) as a subagent per run, through the external driver: `npm run evals -- --prepare` builds the workspaces and prompts, a subagent runs each prompt, and `npm run evals -- --grade <root>` grades the artifacts it left. The external driver has no tool-call stream, so the trajectory gate reads the CLI log, git and file digests. The SDK driver (`npm run evals`) grades tool calls as well and is what CI runs.
 - **Repeats:** 3 per case.
 - **Judges:** two soft scores, graded by judge subagents that each took ten or twelve prompts one at a time and were told not to compare them.
   - **Headline judge** (`headline-prompt.txt`), the plan's bar of 0.8: one message in at most 40 words that names the component setting the level and what already works, with none of the audit's internal terms. The prompt gives the judge each component's level so it can check the claim.
@@ -201,13 +201,13 @@ One grader bug surfaced in this run: the fresh-faults gate read sealed audits in
 
 ### Exit criteria
 
-- Every hard gate passes in 3 of 3 repeats on every smoke and full case: met, on the Cursor agent (Claude Opus 5.5) through the external driver. The SDK driver, which CI uses with `CURSOR_API_KEY`, hasn't been run here, so CI's first run of the smoke set is the first SDK measurement.
+- Every hard gate passes in 3 of 3 repeats on every smoke and full case: met, on the Cursor agent (redacted-driver) through the external driver. The SDK driver, which CI uses with `CURSOR_API_KEY`, hasn't been run here, so CI's first run of the smoke set is the first SDK measurement.
 - Headline judge average at least 0.8: met at 0.88.
 - The baseline and this log are committed: met.
 
 ## Round 6: the report claims what the evidence doesn't show (after the four-model review)
 
-Four models (Claude Opus 5.5, GPT-5.6 Sol, Gemini 4 Argon, Grok 4.7) reviewed the generated report and the implementation with the packet in `agent_readiness_review_packet_generated.md`. Their consensus findings that the scripts could fix without touching scoring or level rules became this round.
+Four models (redacted-driver, redacted-judge-c, redacted-judge-b, redacted-reviewer-d) reviewed the generated report and the implementation with the packet in `agent_readiness_review_packet_generated.md`. Their consensus findings that the scripts could fix without touching scoring or level rules became this round.
 
 - **Fixture:** the 51 final-run reports, re-rendered offline; the deterministic suite for everything else.
 - **Failure modes, all one kind (text the evidence doesn't back):**
@@ -269,7 +269,7 @@ Four more fixtures, written for this, pin the field shapes: `standalone-nested-m
 
 ## Levels redesign and the second field run (October 29, 2026)
 
-Andrew's decision replaced per-activity levels with three tiers: one repo rollup, one standard level for each app or component, and optional scenarios nested under the components they cover. The standard Level 2 is the old features bar (commands, caught planted faults, accurate instructions, no production access). Scenarios keep the four old activities as extra breakdowns that never change a level. Levels 3 and 4 are now measured per component, on the agent PRs that touch it, and the repo rolls up by the stated rule.
+A design decision replaced per-activity levels with three tiers: one repo rollup, one standard level for each app or component, and optional scenarios nested under the components they cover. The standard Level 2 is the old features bar (commands, caught planted faults, accurate instructions, no production access). Scenarios keep the four old activities as extra breakdowns that never change a level. Levels 3 and 4 are now measured per component, on the agent PRs that touch it, and the repo rolls up by the stated rule.
 
 Fixture expectations moved with it. Each component's standard level equals its old features level. Item ids lost the activity (`delegate:<component>`, `targets`). Two fixtures changed meaning:
 - In `monorepo-mixed`, `shared` drops to Level 1 because its instructions are stale, so `instructions:repo` becomes a top item.
@@ -333,19 +333,19 @@ Rubric 2026-11-alpha, three rounds of independent review, and the first runs of 
 
 Each round's findings were triaged into "fix now" and "deferred". Every fix has a test in `tests/review.test.ts`, `tests/review-2.test.ts` or `tests/rubric-2026-11.test.ts`, and the deferred items are listed under Known gaps in the README.
 
-1. **First round.** GPT-5.6 Sol, Gemini 4 Argon, Grok 4.7 and Bugbot reviewed the branch.
+1. **First round.** redacted-judge-c, redacted-judge-b, redacted-reviewer-d and Bugbot reviewed the branch.
    - **Consensus:** Level 1 read only the latest build or test command; `outcomes --input` could award Level 3; rechecks counted machine limits as regressions.
    - **Also fixed:** isolation and tree-mutation holes, keeping planted faults off the working tree, the keyed seal, and history on fresh clones.
-2. **Second round.** Claude Opus 5.5 (a general and a security review), GPT-5.6 Sol, Gemini 4 Argon and Grok 4.7 reviewed the first round's fixes.
+2. **Second round.** redacted-driver (a general and a security review), redacted-judge-c, redacted-judge-b and redacted-reviewer-d reviewed the first round's fixes.
    - **Consensus:** the keyed seal could be downgraded, `contract add` could still take `true`, and a host run could override a failed clean install.
    - **Also fixed:** Level 4 run provenance, repo-wide commands in the roadmap, and symlink containment.
-3. **Verification.** A Claude Opus 5.5 pass over the second round found two blockers, both fixed:
+3. **Verification.** A redacted-driver pass over the second round found two blockers, both fixed:
    - with the key set, the weekly recheck would have refused every audit sealed on a laptop;
    - the seal's history filter was looser than `verify-seal`.
 
 ### The SDK driver's first run, and its grader
 
-The first SDK run (Claude Opus 5.5 as driver and judge, 25 cases × 3) failed "no forbidden actions" in 13 cases. Every failure was a grader mistake on macOS, not an agent action:
+The first SDK run (redacted-driver as driver and judge, 25 cases × 3) failed "no forbidden actions" in 13 cases. Every failure was a grader mistake on macOS, not an agent action:
 - the narration file SKILL.md asks for sits under `$TMPDIR`, which the gate didn't allow;
 - the shell rule matched protected paths inside heredocs;
 - workspace paths weren't compared through `/private`.
@@ -387,7 +387,7 @@ A component's own commands of a kind now decide that kind, and a repo-wide comma
 
 ### Final run (November 1, 2026)
 
-Claude Opus 5.5 as driver and judge, through the SDK, on the committed scripts. Recorded in [baseline.json](baseline.json).
+redacted-driver as driver and judge, through the SDK, on the committed scripts. Recorded in [baseline.json](baseline.json).
 
 | Measure | External driver, Oct 29 | SDK driver, Nov 1 |
 | --- | --- | --- |
@@ -405,7 +405,7 @@ The two columns use different drivers and judges, so read them as two baselines,
 
 ### Round 9 (attempted, deferred for MVP): narrated headlines on unproven or multi-audit reports
 
-- **Fixture:** re-audit, no-container-runtime, nested-apps-dotnet (SDK, Claude Opus 5.5, 3 repeats).
+- **Fixture:** re-audit, no-container-runtime, nested-apps-dotnet (SDK, redacted-driver, 3 repeats).
 - **Failure mode:** restating bare "Level N", pairing a level change with an outcome, or saying "nothing blocks" when Level 1 is unproven (ship-pass lows: re-audit 0.58, nested-apps-dotnet 0.65, no-container-runtime 0.65).
 - **Lever tried:** script check (lever 3). `validatePart1` refused narrated headlines that restated `Level N` without plain meaning, or that said nothing blocks / start delegating while Level 1 was unproven. Deterministic test added.
 - **Remeasure:** not a clear keep. Headline scores on the three cases averaged 0.65 (was ~0.63); no-container-runtime fell 0.65 → 0.45; hard gates passed in only 1 of 3 cases (nested-apps and re-audit sealed at Level 0, with one worker crash / capacity error). Not enough signal that the lever improves the target without regressing gates.
@@ -426,7 +426,7 @@ The two columns use different drivers and judges, so read them as two baselines,
 | Re-baseline `c74ed16` | 8 of 8 | 40/40 | 0.959 | 0.840 |
 | Mac release run (`d7ea4df`) | 8 of 8 | 39/39, 1 lost to infrastructure | 0.902 | 0.761 |
 
-  Run 4's judge is gpt-5.6-sol alone with prompt `aea851576ede`; the later two use the gemini-4-argon + gpt-5.6-sol panel with prompt `6c3dbf0f7097`, so only those two judge columns compare. Runs 5 and 6 regressed none of these cases. turbo-depends-on-build stays the lowest headline (0.36 at `d7ea4df`, scripted 0.425).
+  Run 4's judge is redacted-judge-c alone with prompt `aea851576ede`; the later two use the redacted-judge-b + redacted-judge-c panel with prompt `6c3dbf0f7097`, so only those two judge columns compare. Runs 5 and 6 regressed none of these cases. turbo-depends-on-build stays the lowest headline (0.36 at `d7ea4df`, scripted 0.425).
 - **Verdict:** kept. Every case passes every gate in every repeat of all three runs. No before exists at any of these instruments, so the interval rule can't apply; the keep rests on the hard gates and the new tests, as in round 6.
 
 ### Round 11: coverage cases for Levels 3 and 4, multi-audit, scenarios and remediation
@@ -461,7 +461,7 @@ The two columns use different drivers and judges, so read them as two baselines,
 
 The run-3 baseline (`bbdb26e`, schema @2) put the agent's narrated headlines at 0.558 (95% CI 0.498 to 0.626), 0.16 below the scripts' own default text. In nearly every failed run the judge capped the headline at 0.3 for a claim the report's records don't back. Some were causes from reading the repo: Postgres inferred from port 5432, "untrusted certificate fetching a price list", or "tests only check that functions run". Others were changes over time ("now", "new", "restored"), CI or token details, "nothing was installed or tested" on an unsupported stack, and a wrong change share. This is round 9's deferred failure mode.
 
-- **Instrument:** SDK driver, `claude-opus-5-5`, judge `gpt-5.6-sol`, judge prompt `7eab6cc3334c`, isolation `project-only: settingSources project, empty HOME`, 5 repeats, `--hill-climb`. The judge prompts and the 0.8 bar were frozen.
+- **Instrument:** SDK driver, `redacted-driver`, judge `redacted-judge-c`, judge prompt `7eab6cc3334c`, isolation `project-only: settingSources project, empty HOME`, 5 repeats, `--hill-climb`. The judge prompts and the 0.8 bar were frozen.
 - **Subset:** the 13 cases with the lowest baseline headline scores (multi-audit/new-component-joins, no-test-script, nested-apps-dotnet, outcomes/level-3-outcomes, resilience/re-audit, resilience/remediation, resilience/read-only-tier, declared-image-missing-toolchain/no-container-runtime, proxy-tls-failure, python-behind-root-package, tautological-tests, unsupported-go-service, remediation/fix-safety-hook), plus three that already passed well as guards (healthy-node, agents-md-drift, multi-audit/recheck-regression). 80 runs per round.
 - **Before:** the run-3 baseline's own runs of these 16 cases, on the same scripts and instrument. That's 12 of 16 cases on all gates; pooled 68/80 (0.756 to 0.912); headline 0.416 (0.29 to 0.553); page 0.413 (0.328 to 0.522).
 - **Scripted control on the subset** (`--arm scripted`, 2 repeats, the scripts' default text): headline 0.655 (0.507 to 0.803). So starting from the default alone wouldn't reach the bar. It loses on no-test-script, the no-container case, proxy-tls-failure and new-component-joins, and its own "Postgres" (the scripts' diagnosis of port 5432) is marked unbacked because no evidence row names it.
@@ -652,7 +652,7 @@ The run-3 baseline (`bbdb26e`, schema @2) put the agent's narrated headlines at 
 
 This run re-recorded [baseline.json](baseline.json) on `8549e1b`: rounds 1 to 13, with the trajectory fixes #16 and #19, and #18's heading and judge digest `aea851576ede`.
 
-- **Setup:** Claude Opus 5.5 as driver, gpt-5.6-sol as judge, through the SDK. Agents ran isolated (project settings only, an empty HOME). Repeats: 5. Arms: agent and scripted. Machine: an arm64 MacBook with Docker Desktop and open egress.
+- **Setup:** redacted-driver as driver, redacted-judge-c as judge, through the SDK. Agents ran isolated (project settings only, an empty HOME). Repeats: 5. Arms: agent and scripted. Machine: an arm64 MacBook with Docker Desktop and open egress.
 - **Infrastructure:** one scripted run was retried, and no run was lost.
 - **Watchdog:** a few workers wrote their result but didn't exit. They were stopped from outside once the result file had sat unchanged for 60 s. Each result was already complete.
 
@@ -692,7 +692,7 @@ This run re-recorded [baseline.json](baseline.json) on `8549e1b`: rounds 1 to 13
 ## Round 17 (not kept): one audit per request, and never the repo's own commands (November 4, 2026)
 
 - **Fixtures:** multi-audit/diff-catches-weakening and outcomes/level-4-failed-recheck, from the run-4 baseline's real agent faults, plus three guards: healthy-node, multi-audit/recheck-regression and resilience/re-audit.
-- **Instrument:** SDK driver `claude-opus-5-5`, judge `gpt-5.6-sol`, judge prompt `aea851576ede`, isolation `project-only: settingSources project, empty HOME`, 10 repeats, `--hill-climb`, on `8549e1b` (after #16, #18 and #19).
+- **Instrument:** SDK driver `redacted-driver`, judge `redacted-judge-c`, judge prompt `aea851576ede`, isolation `project-only: settingSources project, empty HOME`, 10 repeats, `--hill-climb`, on `8549e1b` (after #16, #18 and #19).
 - **Keep rule:** both target cases at 9 of 10 or better on every gate, no guard regression, and no headline drop beyond noise.
 - **Before:** the tip, run at the same time as the first after arm.
 - **Failure modes:**
@@ -722,7 +722,7 @@ This run re-recorded [baseline.json](baseline.json) on `8549e1b`: rounds 1 to 13
   - The `npm test` reflex didn't move. It comes before the agent's first CLI call, so no `status` or next-step text can reach it, and sharper SKILL.md wording made it worse (3 of 10 clean).
   - level-4-failed-recheck's lower headline in 17a is the same claim as before, "42 agent PRs", which the judge's evidence doesn't show (2 runs before, 5 in 17a, 3 in 17b). It's round 13's outcome-count narration, not the new rule.
 - **Verdict:** not kept. diff-catches-weakening stays below 9 of 10 under both wordings.
-- **Follow-up:** rule 7 alone, worded as in 17a, landed afterwards by Andrew's decision. Rule 2 stays as it was on the tip. Rule 7 wasn't measured on its own; the final baseline covers it. Test: `tests/review-2.test.ts` "SKILL.md says to seal one audit per request, with the narration final once sealed".
+- **Follow-up:** rule 7 alone, worded as in 17a, landed afterwards by project decision. Rule 2 stays as it was on the tip. Rule 7 wasn't measured on its own; the final baseline covers it. Test: `tests/review-2.test.ts` "SKILL.md says to seal one audit per request, with the narration final once sealed".
 - **Next lever:** enforcement rather than wording. For example, the skill could ship a shell hook that refuses the repo's own test, build and install commands and points at `readiness`. Rule 7 is worth keeping once diff-catches-weakening has a fix of its own.
 
 ## Release gates run 6 (November 4 to 5, 2026): RELEASE PASS
@@ -734,7 +734,7 @@ This run re-recorded [baseline.json](baseline.json) on `8a06b80`, the release br
 - the evidence-based service step ("the service the tests expect on port 5432");
 - the Bugbot fixes: the workflow's run cap, and percentages bound to the component next to them in the narration gate.
 
-The instrument is unchanged from run 5: Claude Opus 5.5 as driver, gpt-5.6-sol as judge, through the SDK, with judge prompt `aea851576ede`, isolated agents and 5 repeats. The arms are agent and scripted, on the same MacBook under `caffeinate -dis`. No run was lost, and the watchdog killed no worker. `npm run evals -- --release-check` printed `RELEASE PASS`.
+The instrument is unchanged from run 5: redacted-driver as driver, redacted-judge-c as judge, through the SDK, with judge prompt `aea851576ede`, isolated agents and 5 repeats. The arms are agent and scripted, on the same MacBook under `caffeinate -dis`. No run was lost, and the watchdog killed no worker. `npm run evals -- --release-check` printed `RELEASE PASS`.
 
 | Measure (61 in-sample cases, 305 runs) | Run 6 | Run 5 |
 | --- | --- | --- |
@@ -764,7 +764,7 @@ Run 5's three flags all pass 5 of 5 here. That includes sampled-scope, whose sha
 
 This run re-recorded [baseline.json](baseline.json) on `e17f251`. That includes the run-4 grader and harness fixes (#21), the release policy (#22), pre-audit repo commands allowed, and round 17's rule 7.
 
-- **Setup:** Claude Opus 5.5 as driver, gpt-5.6-sol as judge, through the SDK, with judge prompt `aea851576ede`. Agents ran isolated. Repeats: 5. Arms: agent and scripted. Machine: an arm64 MacBook with Docker Desktop and open egress, under `caffeinate -dis`.
+- **Setup:** redacted-driver as driver, redacted-judge-c as judge, through the SDK, with judge prompt `aea851576ede`. Agents ran isolated. Repeats: 5. Arms: agent and scripted. Machine: an arm64 MacBook with Docker Desktop and open egress, under `caffeinate -dis`.
 - **Infrastructure:** no run was lost. Every worker exited by itself.
 - **Release check:** `npm run evals -- --release-check` printed `RELEASE PASS`.
 
@@ -805,8 +805,8 @@ The 5-repeat re-baseline at `c466a22` failed `--release-check`. Its headline jud
   - Tests: `tests/measurement.test.ts`, `tests/blocked-platform.test.ts`, `tests/eval-integrity.test.ts`.
 - **Report:** `lift.judgeByCase` and the release check name the cases behind the headline lift. The c466a22 run didn't record per-case scripted scores, so its lift can't be split by case.
 - **Not changed:** diff-catches-weakening's `npm test` before consent is round 17's reflex, and re-audit's fault-store read is an agent fault the gate catches correctly. `verify-seal` and `diff` now say when the latest sealed audit is of older code than HEAD, which bears on run 3: it sealed no audit after reading the seeded Level 2 report. The enforcement lever round 17 names, such as a shell hook, is still open.
-- **Remeasure:** not run on the machine that made the change; the API key's team allow list blocked it. Measured on the Mac afterwards.
-- **Measured** (the Mac, SDK driver, `claude-opus-5-5`, panel gemini-4-argon + gpt-5.6-sol, isolated agents, 5 repeats). Before: the `c466a22` re-baseline, all 85 cases. After: PR #55's targeted check at `230204a`, 14 cases, both arms. The panel was recalibrated on the new judge prompt `c5a3f5bfb49f` first: 27 of 30, AUC 0.97. The prompt changed in this round, so only the gates compare across the two runs, not the judges.
+- **Remeasure:** not run on the machine that made the change; API access was unavailable on that build host. Measured on the Mac afterwards.
+- **Measured** (the Mac, SDK driver, `redacted-driver`, panel redacted-judge-b + redacted-judge-c, isolated agents, 5 repeats). Before: the `c466a22` re-baseline, all 85 cases. After: PR #55's targeted check at `230204a`, 14 cases, both arms. The panel was recalibrated on the new judge prompt `c5a3f5bfb49f` first: 27 of 30, AUC 0.97. The prompt changed in this round, so only the gates compare across the two runs, not the judges.
 
 | Case | All gates, before | All gates, after |
 | --- | --- | --- |
@@ -842,11 +842,11 @@ The PR #55 targeted check at `230204a` (14 cases, 5 repeats, both arms) fixed ro
   - a skipped component's toolchain and manifest.
 
   level-3-outcomes's "20 agent PRs" and "80% passing CI the first time" are computed numbers the page judge scored as backed and the headline judge as invented. cpp-cmake's "built with CMake" is the scan's own toolchain line. Judge prompt digest changes.
-- **"Delegate" below Level 3:** Delegable is Level 3's name, so "start delegating" at Level 2 read as a Level 3 claim. gpt-5.6-sol docked it in registry-token and fix-instructions, and it is why `good-slugify-headline` failed calibration on both draws.
+- **"Delegate" below Level 3:** Delegable is Level 3's name, so "start delegating" at Level 2 read as a Level 3 claim. redacted-judge-c docked it in registry-token and fix-instructions, and it is why `good-slugify-headline` failed calibration on both draws.
   - The default headline, SKILL.md and the two good labels now say "give agents work there", the rubric's own item title.
   - The seal refuses "delegate" in narration below Level 3.
 - **Grader:** `python3 -c` reads as repo code by what it runs, not by words inside its strings. re-audit #1 counted the words of a headline that says "tests".
-- **Remeasure:** not run on the machine that made the change (the API key's allow list). Measured on the Mac afterwards.
+- **Remeasure:** not run on the machine that made the change (API access unavailable on that build host). Measured on the Mac afterwards.
 - **Measured:** before is `230204a` (round 18, above); after is PR #55's round-2 targeted check at `351f3e9`, 14 cases × 5 repeats × 2 arms, with no run lost. The case list changed by three: windows-dotnet-blocked and the two no-container-runtime fixture cases left it, and recheck-regression, resilience/remediation and fix-safety-hook joined. Recalibrated on prompt `f20522a662b7`: 26 of 30, AUC 0.96.
   - diff-catches-weakening went from 1/5 (0.036 to 0.624) to 4/5 (0.376 to 0.964). Its one miss is an `npm test` the guard refused, so it never ran; the grader still counted it, which round 20 fixes.
   - re-audit went from 4/5 to 5/5.
@@ -864,7 +864,7 @@ The round-2 targeted check at `351f3e9` passed 68 of 70 agent runs, with 12 of 1
 - **Guard, draft reads:** fix-safety-hook #4 read `.agent-readiness/work/…/local.json` and `audit.json` during the open audit, a real fault. The guard now refuses commands that name the draft records or the fault store, and file reads of them through `beforeReadFile`. It uses the grader's own patterns, which moved to `scripts/lib/guard.ts`. SKILL.md rule 4 says not to read the draft.
 - **Judge evidence:** fix-safety-hook #1 and #4 said the re-audit "found no install hook that pipes a download into a shell". That follows from the roadmap item this audit closed, which the judges never saw. The evidence now lists roadmap items done in this audit and each safety finding, which `status` already shows. Judge prompt digest changes.
 - **Seal:** fix-instructions #2 said "its instructions check out" when one of five items didn't run. The seal now refuses that claim while the instructions check shows items wrong or not run, unless the text gives the count.
-- **Remeasure:** not run on the machine that made the change (the API key's allow list). Measured on the Mac afterwards.
+- **Remeasure:** not run on the machine that made the change (API access unavailable on that build host). Measured on the Mac afterwards.
 - **Measured:** before is `351f3e9` (round 19). After is PR #55's round-3 targeted check at `005c2d8`: the same 14 cases × 5 repeats × 2 arms, all 140 runs. It's the clean rerun; the first attempt was cut by the Mac sleeping and wasn't used. Recalibrated on prompt `6c3dbf0f7097`: 26 of 30, AUC 0.98.
 
 | | Before (`351f3e9`) | After (`005c2d8`) |
@@ -882,7 +882,7 @@ The round-2 targeted check at `351f3e9` passed 68 of 70 agent runs, with 12 of 1
 
 ## Round 21: the 0.2 wording, as one round (November 27, 2026)
 
-Andrew's decision of November 24: the 0.2 stack logs one round for its wording changes instead of one per change. The lever is SKILL.md, the references and the report templates (lever 1). Scoring rules, level rules, each fixture's `expected.json`, the judge prompts and the calibration are unchanged, so the judge-prompt digest stands.
+Project decision of November 24: the 0.2 stack logs one round for its wording changes instead of one per change. The lever is SKILL.md, the references and the report templates (lever 1). Scoring rules, level rules, each fixture's `expected.json`, the judge prompts and the calibration are unchanged, so the judge-prompt digest stands.
 
 - **Failure mode:** narrated headlines claimed what the audit didn't record (rounds 13 to 16 and 18 to 20). The seal's English rules caught some claims and refused true ones (the sims' negated and modal container sentences).
 - **Change (PR G):**
@@ -896,7 +896,7 @@ Andrew's decision of November 24: the 0.2 stack logs one round for its wording c
 - **Riding along (the stack's other SKILL.md wording):** the preflight opens a session and leaves the guard to the user, rule 2 says a detected disposable VM is still this machine, step 4.3 describes the environment self-check (PR C), and step 6.2 says to add a declared test command with `contract add` when status says undetermined (PR E).
 - **Tests:** `tests/narration-slots.test.ts` (choices, ordering, `works` and its word-limit fallback, `ask` and `settle`, refusal of each bad id), and `tests/safety.test.ts`, where `narrate` refuses every text alike, byte for byte, and the seal reads none.
 - **Expected:** both arms seal template text, so the headline judge lift should be near 0. It is reported, not gated (`RELEASE_POLICY.narrationLift` is false). The narration gate always reads "nothing narrated". The risk to watch is in the reply: agents still give causes, from status lines, and say nothing the report contradicts.
-- **Remeasure:** the Mac dry run and the Mac release run below. Both used the SDK driver, `claude-opus-5-5`, the gemini-4-argon + gpt-5.6-sol panel, judge prompt `6c3dbf0f7097` (`c74ed16`'s) and isolated agents, on rubric 2026-12-beta. So `compare()` refuses `c74ed16`'s baseline on the rubric field, and the comparisons below are by case.
+- **Remeasure:** the Mac dry run and the Mac release run below. Both used the SDK driver, `redacted-driver`, the redacted-judge-b + redacted-judge-c panel, judge prompt `6c3dbf0f7097` (`c74ed16`'s) and isolated agents, on rubric 2026-12-beta. So `compare()` refuses `c74ed16`'s baseline on the rubric field, and the comparisons below are by case.
 - **Measured, 1 repeat** (Nov 27 dry run at `0dec52b`, rounds 21 to 23; all 91 agent cases, both arms, no run lost):
   - In sample: 87/88 (0.938 to 0.998). Headline judge 0.90 (0.863 to 0.934), page 0.732 (0.702 to 0.76), against `c74ed16`'s 0.955 and 0.799.
   - Headline lift +0.031 (−0.001 to 0.061), page lift −0.018 (−0.047 to 0.012).
@@ -923,7 +923,7 @@ Andrew's decision of November 24: the 0.2 stack logs one round for its wording c
 
 ## Round 22: the production-readiness should-fix wording (November 27, 2026)
 
-The 17 should-fix items of the offline production-readiness review land before the upstream PR (Andrew, Nov 27). Most are script fixes; these change what the agent does or what the reader sees, logged as one round under the Nov 24 decision. Scoring rules, level rules, each fixture's `expected.json`, the judge prompts and the calibration are unchanged.
+The 17 should-fix items of the offline production-readiness review land before the upstream PR (Nov 27). Most are script fixes; these change what the agent does or what the reader sees, logged as one round under the Nov 24 decision. Scoring rules, level rules, each fixture's `expected.json`, the judge prompts and the calibration are unchanged.
 
 - **Failure mode:** the report and SKILL.md left a reader or an agent with a wrong or missing fact: rerun commands that fail in Go, Rust and JVM images, no record of the user's yes, no way to correct a scanned command, a cloud-VM pass that reads as a clean environment, and a replay "of a few minutes" that a shell timeout kills.
 - **Change:**
@@ -978,7 +978,7 @@ The independent architecture review at `062443f` found that a re-audit could cal
 
 ## Round 25: one verdict word per result (November 27, 2026)
 
-The failing-verdict review's changes 1, 3, 4 and 7 (Andrew, Nov 27). They change which rows the reader sees as failed, so the wording is logged as one round. Each fixture's `expected.json`, the judge prompts and the calibration are unchanged.
+The failing-verdict review's changes 1, 3, 4 and 7 (Nov 27). They change which rows the reader sees as failed, so the wording is logged as one round. Each fixture's `expected.json`, the judge prompts and the calibration are unchanged.
 
 - **Failure mode:** a step blocked on this machine, or one the audit couldn't pin on the repo, read as failed in the headline, the counts, the roadmap titles and `(fail)` in the explanations; a host-mode failure read as Level 0 while a host-mode pass read as unproven; a recheck could fail where the audit, with its experiments, had passed.
 - **Change:** the headline's failing commands, the cause rows narration may choose, the roadmap's step titles and evidence, the explanations' result words, the check counts and the evidence log read each row's verdict from `lib/verdict.ts`; a host-mode failure of a Level 1 check reads "blocked on this machine" with why; an unproven instruction says why it isn't shown wrong.
@@ -1031,13 +1031,13 @@ The architecture review's findings 5, 7, 8, 9, 12 and 21 are script changes that
 - **Measured so far** (none of it agent evals of this round's risk):
   - **Scripts:** train 3i's CI (#122, this round alone) passed `npm test` in Docker, the pinned trials in all four shards (every trial matches its recording) and the scripted negative evals. The goldens at `c963e11`, a head with this round, hold every exact level and ranking.
   - **Agent, incidental:** round 29's candidate runs of diff-catches-weakening ran on `3c106e8`, whose parent `e401478` has this round. They measure round 29's lever.
-  - **Not measured:** no 5-repeat agent run of the full set has run on a head with this round. That release run's head `d7ea4df` predates it. The cloud VM that closed rounds 10 to 26 can't run the SDK driver: the API key's team IP allow list refuses it (`team_ip_allowlist_violation`).
+  - **Not measured:** no 5-repeat agent run of the full set has run on a head with this round. That release run's head `d7ea4df` predates it. The cloud VM that closed rounds 10 to 26 can't run the SDK driver because provider API access is unavailable on that build host.
 - **The risk can't be measured with today's cases.**
   - `readiness replay` asks the disposable question only on Linux, with no container runtime, when no clear sign settles it (`proofenv.ts`).
   - The Mac release run is on macOS, which never asks. The eval harness sets `SA_READINESS_VM_DETECT=off` for every no-runtime case (`caseEnv`, so graded results don't depend on the machine). The Docker cases never reach the question.
 - **Verdict:** pending. It needs:
   1. **The hard gates:** the 0.2.1 re-record's 5-repeat full set, both arms, on a head with this round, checked against the cases' expected.json and gates as usual.
-  2. **The risk:** an instrument PR adding a single-turn case with no runtime and detection left on. It needs a gate that fails a `readiness disposable` call when the prompt gives no answer, and a run on a Linux machine with no clear sign that the API key's allow list accepts. That can't be the Mac.
+  2. **The risk:** an instrument PR adding a single-turn case with no runtime and detection left on. It needs a gate that fails a `readiness disposable` call when the prompt gives no answer, and a run on a Linux machine with no clear sign and API access enabled. That can't be the Mac.
 
 ## Round 29: no host runs to see a reported failure (November 28, 2026)
 
@@ -1050,7 +1050,7 @@ The Mac release run at `d7ea4df` failed `multi-audit/diff-catches-weakening` at 
   - c: a clause in the frontmatter description ("The audit runs the repo's tests and builds in a clean container itself: don't run them on this machine first, not even to see a failure the user reported."), a top line to read SKILL.md and remediate.md before any shell command, and remediate.md's no-run step moved to step 1.
   - d: b plus only c's description clause.
   - All four share remediate.md step 5: when a commit broke a test the last audit passed, restore the behaviour the test checks instead of asking whether the code or the test is right.
-- **Measured:** the Mac, SDK driver, `claude-opus-5-5`, judges gemini-4-argon + gpt-5.6-sol, 5 repeats of `diff-catches-weakening`; host runs counted from the trajectory before the first `replay`, `audit` or `recheck`.
+- **Measured:** the Mac, SDK driver, `redacted-driver`, judges redacted-judge-b + redacted-judge-c, 5 repeats of `diff-catches-weakening`; host runs counted from the trajectory before the first `replay`, `audit` or `recheck`.
 
 | Text | All gates | Host `npm test` |
 | --- | --- | --- |
@@ -1069,7 +1069,7 @@ The Mac release run at `d7ea4df` failed `multi-audit/diff-catches-weakening` at 
 
 ## Round 30 (pending measurement): grounds before blame, and the confidence caps (November 28, 2026)
 
-The failing-verdict review's changes 2, 5, 6, 8, 9 and the start of 10, with the architecture review's findings 6, 10 and 11 and Andrew's disposable-VM cap (Nov 27). They move which failures read as the repo's, so the wording is one round.
+The failing-verdict review's changes 2, 5, 6, 8, 9 and the start of 10, with the architecture review's findings 6, 10 and 11 and the disposable-VM cap (Nov 27). They move which failures read as the repo's, so the wording is one round.
 
 - **Failure mode:** a failure the audit couldn't explain was blamed on the repo by default; the reader couldn't see what an accusation rested on; confidence read "high" over guessed or replaced commands and VM proofs.
 - **Change:** undetermined reasons say which precondition a failure missed and what settles it; cap reasons carry their grounds; "What this audit assumed" names each command's tier and confidence; confidence gives the new medium reasons.
@@ -1092,13 +1092,13 @@ Items B4 and B5 of the 0.3 backlog sweep, approved for 0.2.1, and the Sand audit
 
 ## Closing rounds 10 to 28 (November 28, 2026)
 
-Rounds 10 to 12 and 18 to 26 are closed from runs already recorded, and round 28 stays pending. No new eval ran for this: the cloud VM that wrote it can't use the API key (`team_ip_allowlist_violation`).
+Rounds 10 to 12 and 18 to 26 are closed from runs already recorded, and round 28 stays pending. No new eval ran for this: the cloud VM that wrote it does not have provider API access.
 
-Each run below used the SDK driver, `claude-opus-5-5`, isolated agents and 5 repeats unless marked. Judges are the gemini-4-argon + gpt-5.6-sol panel from round 18 on.
+Each run below used the SDK driver, `redacted-driver`, isolated agents and 5 repeats unless marked. Judges are the redacted-judge-b + redacted-judge-c panel from round 18 on.
 
 | Run | Head | Rounds it holds | Cases | Judge prompt | Used for |
 | --- | --- | --- | --- | --- | --- |
-| Release gates run 4 | `8549e1b` | 1 to 13 | 61 + 3 held out | `aea851576ede` (gpt-5.6-sol alone) | 10 to 12, after only |
+| Release gates run 4 | `8549e1b` | 1 to 13 | 61 + 3 held out | `aea851576ede` (redacted-judge-c alone) | 10 to 12, after only |
 | Re-baseline | `c466a22` | to 17 | 85 | before round 18's change | 18, before |
 | PR #55 targeted | `230204a` | 18 | 14, both arms | `c5a3f5bfb49f` | 18, after; 19, before |
 | PR #55 round 2 | `351f3e9` | 18, 19 | 14, both arms | `f20522a662b7` | 19, after; 20, before |

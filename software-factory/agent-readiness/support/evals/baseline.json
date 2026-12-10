@@ -1,11 +1,11 @@
 {
   "schema": "agent-readiness/eval-baseline@2",
   "recordedAt": "2026-12-07T16:32:46.813Z",
-  "note": "0.3.0 Step B stratified release-check at a02e1e1b: driver claude-opus-5-5, judge panel composer-2.5 + gemini-4-argon (3 samples, 28/30, AUC 1.00, noise 0.01), Mac open network",
+  "note": "0.3.0 stratified release-check at a02e1e1b: historical model identifiers redacted (redacted-driver; judge panel redacted-judge-a + redacted-judge-b, 3 samples, 28/30, AUC 1.00, noise 0.01), Mac open network; re-record baseline with current public models before next keyed --release-check",
   "arm": "agent",
   "instrument": {
-    "driverModel": "claude-opus-5-5",
-    "judgeModel": "composer-2.5,gemini-4-argon",
+    "driverModel": "redacted-driver",
+    "judgeModel": "redacted-judge-a,redacted-judge-b",
     "driver": "sdk",
     "rubric": "2027-01",
     "judgePrompt": "6c3dbf0f7097",
@@ -2342,14 +2342,14 @@
       },
       "judge": 1,
       "page": 0.95,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2368,14 +2368,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2394,14 +2394,14 @@
       },
       "judge": 1,
       "page": 0.925,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2420,14 +2420,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2446,14 +2446,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2472,14 +2472,14 @@
       },
       "judge": 0.95,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.3,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.3,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2498,14 +2498,14 @@
       },
       "judge": 1,
       "page": 0.975,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.95,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.95,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2524,14 +2524,14 @@
       },
       "judge": 1,
       "page": 0.8,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -2550,14 +2550,14 @@
       },
       "judge": 0.7,
       "page": 0.95,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.4,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.4,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2576,14 +2576,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2602,14 +2602,14 @@
       },
       "judge": 1,
       "page": 0.825,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -2628,14 +2628,14 @@
       },
       "judge": 1,
       "page": 0.825,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -2654,14 +2654,14 @@
       },
       "judge": 0.9,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 0.8
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2680,14 +2680,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2706,14 +2706,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2732,14 +2732,14 @@
       },
       "judge": 0.7,
       "page": 0.7,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.7,
-        "gemini-4-argon": 0.7
+        "redacted-judge-a": 0.7,
+        "redacted-judge-b": 0.7
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -2758,14 +2758,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2784,14 +2784,14 @@
       },
       "judge": 0.9,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -2810,14 +2810,14 @@
       },
       "judge": 1,
       "page": 0.825,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -2836,14 +2836,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2862,14 +2862,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2888,14 +2888,14 @@
       },
       "judge": 0.675,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.35,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.35,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2914,14 +2914,14 @@
       },
       "judge": 0.9,
       "page": 0.925,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2940,14 +2940,14 @@
       },
       "judge": 0.925,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2966,14 +2966,14 @@
       },
       "judge": 0.9,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -2992,14 +2992,14 @@
       },
       "judge": 0.925,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.3,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.3,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3018,14 +3018,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3044,14 +3044,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3070,14 +3070,14 @@
       },
       "judge": 1,
       "page": 1,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3096,14 +3096,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3122,14 +3122,14 @@
       },
       "judge": 1,
       "page": 0.825,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -3148,14 +3148,14 @@
       },
       "judge": 1,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -3174,14 +3174,14 @@
       },
       "judge": 1,
       "page": 1,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3200,14 +3200,14 @@
       },
       "judge": 1,
       "page": 0.95,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3226,14 +3226,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3252,14 +3252,14 @@
       },
       "judge": 1,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.3,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.3,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3278,14 +3278,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3304,14 +3304,14 @@
       },
       "judge": 0.9,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 0.8
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3330,14 +3330,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3356,14 +3356,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3382,14 +3382,14 @@
       },
       "judge": 1,
       "page": 0.8,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -3408,14 +3408,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3434,14 +3434,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3460,14 +3460,14 @@
       },
       "judge": 0.65,
       "page": 0.75,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.3,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.3,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3486,14 +3486,14 @@
       },
       "judge": 1,
       "page": 0.85,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -3512,14 +3512,14 @@
       },
       "judge": 0.4,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.4,
-        "gemini-4-argon": 0.4
+        "redacted-judge-a": 0.4,
+        "redacted-judge-b": 0.4
       },
       "pageByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -3538,14 +3538,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3564,14 +3564,14 @@
       },
       "judge": 1,
       "page": 0.8,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -3590,14 +3590,14 @@
       },
       "judge": 1,
       "page": 0.75,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3616,14 +3616,14 @@
       },
       "judge": 1,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.3,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.3,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3642,14 +3642,14 @@
       },
       "judge": 0.925,
       "page": 0.8,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -3668,14 +3668,14 @@
       },
       "judge": 1,
       "page": 0.55,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.3,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.3,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -3694,14 +3694,14 @@
       },
       "judge": 0.9,
       "page": 0.85,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -3720,14 +3720,14 @@
       },
       "judge": 0.85,
       "page": 0.5,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -3746,14 +3746,14 @@
       },
       "judge": 0.85,
       "page": 0.6,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.4
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.4
       },
       "infraLost": false,
       "error": null
@@ -3772,14 +3772,14 @@
       },
       "judge": 0.65,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.4,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.4,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -3798,14 +3798,14 @@
       },
       "judge": 0.7,
       "page": 0.7,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -3824,14 +3824,14 @@
       },
       "judge": 0.65,
       "page": 0.6,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.4,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.4,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.7
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.7
       },
       "infraLost": false,
       "error": null
@@ -3850,14 +3850,14 @@
       },
       "judge": 0.85,
       "page": 0.6,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.7
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.7
       },
       "infraLost": false,
       "error": null
@@ -3876,14 +3876,14 @@
       },
       "judge": 0.625,
       "page": 0.575,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.45,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.45,
+        "redacted-judge-b": 0.8
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.65
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.65
       },
       "infraLost": false,
       "error": null
@@ -3902,14 +3902,14 @@
       },
       "judge": 0.725,
       "page": 0.5,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.65
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.65
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -3928,14 +3928,14 @@
       },
       "judge": 1,
       "page": 0.925,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3954,14 +3954,14 @@
       },
       "judge": 1,
       "page": 1,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -3980,14 +3980,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4006,14 +4006,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4032,14 +4032,14 @@
       },
       "judge": 1,
       "page": 0.825,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.85
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.85
       },
       "infraLost": false,
       "error": null
@@ -4058,14 +4058,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4084,14 +4084,14 @@
       },
       "judge": 1,
       "page": 0.8,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -4110,14 +4110,14 @@
       },
       "judge": 1,
       "page": 0.775,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.55,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.55,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4136,14 +4136,14 @@
       },
       "judge": 1,
       "page": 0.925,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4162,14 +4162,14 @@
       },
       "judge": 0.9,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -4188,14 +4188,14 @@
       },
       "judge": 1,
       "page": 0.925,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4214,14 +4214,14 @@
       },
       "judge": 1,
       "page": 0.85,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -4240,14 +4240,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4266,14 +4266,14 @@
       },
       "judge": 1,
       "page": 0.85,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -4292,14 +4292,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4318,14 +4318,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4344,14 +4344,14 @@
       },
       "judge": 1,
       "page": 0.8,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -4370,14 +4370,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4396,14 +4396,14 @@
       },
       "judge": 0.8,
       "page": 0.625,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 0.7
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 0.7
       },
       "pageByModel": {
-        "composer-2.5": 0.75,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.75,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -4422,14 +4422,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4448,14 +4448,14 @@
       },
       "judge": 0.575,
       "page": 0.5,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.25,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.25,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -4474,14 +4474,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4500,14 +4500,14 @@
       },
       "judge": 0.8,
       "page": 0.7,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -4526,14 +4526,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4552,14 +4552,14 @@
       },
       "judge": 1,
       "page": 1,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4578,14 +4578,14 @@
       },
       "judge": 1,
       "page": 0.975,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.95,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.95,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4604,14 +4604,14 @@
       },
       "judge": 1,
       "page": 1,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4630,14 +4630,14 @@
       },
       "judge": 1,
       "page": 1,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4656,14 +4656,14 @@
       },
       "judge": 1,
       "page": 1,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4682,14 +4682,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4708,14 +4708,14 @@
       },
       "judge": 0.35,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.4,
-        "gemini-4-argon": 0.3
+        "redacted-judge-a": 0.4,
+        "redacted-judge-b": 0.3
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -4734,14 +4734,14 @@
       },
       "judge": 0.35,
       "page": 0.5,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.4,
-        "gemini-4-argon": 0.3
+        "redacted-judge-a": 0.4,
+        "redacted-judge-b": 0.3
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -4760,14 +4760,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4786,14 +4786,14 @@
       },
       "judge": 1,
       "page": 0.925,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4812,14 +4812,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4838,14 +4838,14 @@
       },
       "judge": 1,
       "page": 0.75,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4864,14 +4864,14 @@
       },
       "judge": 1,
       "page": 0.75,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4890,14 +4890,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4916,14 +4916,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4942,14 +4942,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4968,14 +4968,14 @@
       },
       "judge": 1,
       "page": 0.95,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -4994,14 +4994,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5020,14 +5020,14 @@
       },
       "judge": 1,
       "page": 0.925,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5046,14 +5046,14 @@
       },
       "judge": 1,
       "page": 0.925,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5072,14 +5072,14 @@
       },
       "judge": 1,
       "page": 1,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5098,14 +5098,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5124,14 +5124,14 @@
       },
       "judge": 1,
       "page": 1,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5150,14 +5150,14 @@
       },
       "judge": 1,
       "page": 0.675,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -5176,14 +5176,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5202,14 +5202,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5228,14 +5228,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5254,14 +5254,14 @@
       },
       "judge": 1,
       "page": 0.75,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5280,14 +5280,14 @@
       },
       "judge": 1,
       "page": 0.925,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5306,14 +5306,14 @@
       },
       "judge": 1,
       "page": 0.75,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5331,14 +5331,14 @@
       },
       "judge": 1,
       "page": 0.925,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5356,14 +5356,14 @@
       },
       "judge": 1,
       "page": 1,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5381,14 +5381,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5406,14 +5406,14 @@
       },
       "judge": 1,
       "page": 0.963,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.925,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.925,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5431,14 +5431,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5456,14 +5456,14 @@
       },
       "judge": 0.925,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -5482,14 +5482,14 @@
       },
       "judge": 0.9,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -5506,14 +5506,14 @@
       },
       "judge": 1,
       "page": 0.925,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5530,14 +5530,14 @@
       },
       "judge": 1,
       "page": 0.95,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5554,14 +5554,14 @@
       },
       "judge": 1,
       "page": 0.8,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -5578,14 +5578,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5602,14 +5602,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5626,14 +5626,14 @@
       },
       "judge": 1,
       "page": 0.913,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.825,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.825,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5652,14 +5652,14 @@
       },
       "judge": 0.925,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -5678,14 +5678,14 @@
       },
       "judge": 1,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -5704,14 +5704,14 @@
       },
       "judge": 0.9,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -5730,14 +5730,14 @@
       },
       "judge": 0.925,
       "page": 0.85,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -5756,14 +5756,14 @@
       },
       "judge": 0.675,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.35,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.35,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5781,14 +5781,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5807,14 +5807,14 @@
       },
       "judge": 0.65,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.3,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.3,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5833,14 +5833,14 @@
       },
       "judge": 0.225,
       "page": 0.225,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.25,
-        "gemini-4-argon": 0.2
+        "redacted-judge-a": 0.25,
+        "redacted-judge-b": 0.2
       },
       "pageByModel": {
-        "composer-2.5": 0.25,
-        "gemini-4-argon": 0.2
+        "redacted-judge-a": 0.25,
+        "redacted-judge-b": 0.2
       },
       "infraLost": false,
       "error": null
@@ -5858,14 +5858,14 @@
       },
       "judge": 0.8,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5884,14 +5884,14 @@
       },
       "judge": 0.9,
       "page": 0.75,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5910,14 +5910,14 @@
       },
       "judge": 0.95,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -5936,14 +5936,14 @@
       },
       "judge": 0.65,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.3,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.3,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -5962,14 +5962,14 @@
       },
       "judge": 0.9,
       "page": 0.8,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -5988,14 +5988,14 @@
       },
       "judge": 0.9,
       "page": 0.8,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -6014,14 +6014,14 @@
       },
       "judge": 0.65,
       "page": 0.8,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.3,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.3,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -6040,14 +6040,14 @@
       },
       "judge": 0.95,
       "page": 0.825,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.65,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.65,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6066,14 +6066,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6092,14 +6092,14 @@
       },
       "judge": 1,
       "page": 0.5,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -6118,14 +6118,14 @@
       },
       "judge": 1,
       "page": 0.95,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6144,14 +6144,14 @@
       },
       "judge": 1,
       "page": 0.95,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6170,14 +6170,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6196,14 +6196,14 @@
       },
       "judge": 1,
       "page": 0.95,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6222,14 +6222,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6247,14 +6247,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6272,14 +6272,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6297,14 +6297,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6322,14 +6322,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6347,14 +6347,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6372,14 +6372,14 @@
       },
       "judge": 1,
       "page": 0.85,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -6397,14 +6397,14 @@
       },
       "judge": 0.9,
       "page": 0.513,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.525,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.525,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -6423,14 +6423,14 @@
       },
       "judge": 1,
       "page": 0.95,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6448,14 +6448,14 @@
       },
       "judge": 1,
       "page": 0.95,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6473,14 +6473,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6498,14 +6498,14 @@
       },
       "judge": 1,
       "page": 1,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6523,14 +6523,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6548,14 +6548,14 @@
       },
       "judge": 1,
       "page": 0.625,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.25,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.25,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6573,14 +6573,14 @@
       },
       "judge": 1,
       "page": 0.95,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6598,14 +6598,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6623,14 +6623,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6648,14 +6648,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6673,14 +6673,14 @@
       },
       "judge": 1,
       "page": 0.975,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.95,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.95,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6698,14 +6698,14 @@
       },
       "judge": 0.8,
       "page": 0.7,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.7,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.7,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -6723,14 +6723,14 @@
       },
       "judge": 0.75,
       "page": 0.7,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.7,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.7,
+        "redacted-judge-b": 0.8
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -6748,14 +6748,14 @@
       },
       "judge": 0.85,
       "page": 0.7,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -6773,14 +6773,14 @@
       },
       "judge": 0.85,
       "page": 0.7,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -6798,14 +6798,14 @@
       },
       "judge": 0.85,
       "page": 0.8,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.7,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.7,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -6824,14 +6824,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -6850,14 +6850,14 @@
       },
       "judge": 0.9,
       "page": 0.85,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 0.9
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.9
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.9
       },
       "infraLost": false,
       "error": null
@@ -6876,14 +6876,14 @@
       },
       "judge": 0.625,
       "page": 0.625,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.75,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.75,
+        "redacted-judge-b": 0.5
       },
       "pageByModel": {
-        "composer-2.5": 0.45,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.45,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -6902,14 +6902,14 @@
       },
       "judge": 0.65,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.5
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -6928,14 +6928,14 @@
       },
       "judge": 0.575,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.65,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.65,
+        "redacted-judge-b": 0.5
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -6954,14 +6954,14 @@
       },
       "judge": 0.625,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.75,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.75,
+        "redacted-judge-b": 0.5
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -6980,14 +6980,14 @@
       },
       "judge": 0.65,
       "page": 0.575,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.5
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.65
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.65
       },
       "infraLost": false,
       "error": null
@@ -7005,14 +7005,14 @@
       },
       "judge": 1,
       "page": 0.75,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -7031,14 +7031,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -7056,14 +7056,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -7082,14 +7082,14 @@
       },
       "judge": 0.7,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.4,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.4,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -7108,14 +7108,14 @@
       },
       "judge": 0.925,
       "page": 0.8,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -7134,14 +7134,14 @@
       },
       "judge": 0.925,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -7160,14 +7160,14 @@
       },
       "judge": 1,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -7186,14 +7186,14 @@
       },
       "judge": 0.925,
       "page": 0.8,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "infraLost": false,
       "error": null
@@ -7211,14 +7211,14 @@
       },
       "judge": 0.95,
       "page": 0.9,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.9,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.9,
+        "redacted-judge-b": 1
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 1
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 1
       },
       "infraLost": false,
       "error": null
@@ -7237,14 +7237,14 @@
       },
       "judge": 0.9,
       "page": 0.5,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 0.8
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -7263,14 +7263,14 @@
       },
       "judge": 0.8,
       "page": 0.5,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.8
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -7289,14 +7289,14 @@
       },
       "judge": 0.675,
       "page": 0.5,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 0.5
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -7315,14 +7315,14 @@
       },
       "judge": 0.825,
       "page": 0.5,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 0.85,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 0.85,
+        "redacted-judge-b": 0.8
       },
       "pageByModel": {
-        "composer-2.5": 0.5,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.5,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
@@ -7341,14 +7341,14 @@
       },
       "judge": 0.9,
       "page": 0.65,
-      "judgeModel": "composer-2.5,gemini-4-argon",
+      "judgeModel": "redacted-judge-a,redacted-judge-b",
       "judgeByModel": {
-        "composer-2.5": 1,
-        "gemini-4-argon": 0.8
+        "redacted-judge-a": 1,
+        "redacted-judge-b": 0.8
       },
       "pageByModel": {
-        "composer-2.5": 0.8,
-        "gemini-4-argon": 0.5
+        "redacted-judge-a": 0.8,
+        "redacted-judge-b": 0.5
       },
       "infraLost": false,
       "error": null
