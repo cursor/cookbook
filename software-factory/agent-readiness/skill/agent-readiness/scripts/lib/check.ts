@@ -35,7 +35,7 @@ import { staticSignals } from "./signals.ts";
 import { COMPOSE_FILES } from "./skill.ts";
 import { instructionItems, safetyScan } from "./static.ts";
 import { onTeardown, tempDir } from "./teardown.ts";
-import type { CommandKind, Component, ContractCommand, Profile, ScanBound } from "./types.ts";
+import type { CommandKind, Component, ContractCommand, Diagnosis, Profile, ScanBound } from "./types.ts";
 import { exists, fail, git, listFiles, ownSkillPath, pinAdvice, pinLocation, readText, sanitizeTopic, shellQuote, today } from "./util.ts";
 import { applyWaivers, loadWaivers, WAIVER_FILE } from "./waivers.ts";
 
@@ -1220,6 +1220,17 @@ export async function runCheck(opts: CheckOptions): Promise<CheckReport> {
             detail,
           });
           if (!ok) {
+            const installFix = missingLocalDepsFix({
+              repo,
+              comp,
+              profile,
+              cmdCwd: safeCmd.cwd,
+              rerunCmd: safeCmd.command,
+              diag,
+              exitCode: out.exitCode,
+              output: redacted,
+              installCmds: pickCmds("install"),
+            });
             findings.push({
               layer: "layer1",
               severity: "fail",
@@ -1227,8 +1238,10 @@ export async function runCheck(opts: CheckOptions): Promise<CheckReport> {
               component: comp.id,
               location: safeCmd.cwd,
               summary: `${comp.id} ${kind} failed (${detail}): \`${safeCmd.command}\``,
-              fix: `Run \`${safeCmd.command}\`${safeCmd.cwd !== "." ? ` in \`${safeCmd.cwd}\`` : ""} and fix the reported ${kind} errors.`,
-              payoff: `Catches static ${kind} defects in seconds before running full test suites or CI.`,
+              fix: installFix ?? `Run \`${safeCmd.command}\`${safeCmd.cwd !== "." ? ` in \`${safeCmd.cwd}\`` : ""} and fix the reported ${kind} errors.`,
+              payoff: installFix
+                ? `Installs missing local dependencies so fast ${kind} checks can run.`
+                : `Catches static ${kind} defects in seconds before running full test suites or CI.`,
             });
           }
         }
@@ -1346,6 +1359,17 @@ export async function runCheck(opts: CheckOptions): Promise<CheckReport> {
         });
 
         if (!testPassed) {
+          const installFix = missingLocalDepsFix({
+            repo,
+            comp,
+            profile,
+            cmdCwd: rawTestCmd.cwd,
+            rerunCmd: narrowed.command,
+            diag,
+            exitCode: testExitCode,
+            output: redacted,
+            installCmds: pickCmds("install"),
+          });
           findings.push({
             layer: "layer1",
             severity: "fail",
@@ -1353,8 +1377,10 @@ export async function runCheck(opts: CheckOptions): Promise<CheckReport> {
             component: comp.id,
             location: rawTestCmd.cwd,
             summary: `${comp.id} tests failed (${detail}): \`${narrowed.command}\``,
-            fix: `Run \`${narrowed.command}\`${rawTestCmd.cwd !== "." ? ` in \`${rawTestCmd.cwd}\`` : ""} and fix the failing assertions.`,
-            payoff: "Fixes broken behavior immediately in the inner loop before committing.",
+            fix: installFix ?? `Run \`${narrowed.command}\`${rawTestCmd.cwd !== "." ? ` in \`${rawTestCmd.cwd}\`` : ""} and fix the failing assertions.`,
+            payoff: installFix
+              ? "Installs missing local dependencies so fast diff-scoped tests can run."
+              : "Fixes broken behavior immediately in the inner loop before committing.",
           });
           continue;
         }
@@ -1468,6 +1494,87 @@ export async function runCheck(opts: CheckOptions): Promise<CheckReport> {
     findings,
     ok,
   };
+}
+
+const NON_PROJECT_DEP_TOOL_RE =
+  /^(?:Docker daemon is not running|Playwright's browsers are not installed|shallow git clone|Python\b)|^(?:node|npm|npx|pnpm|yarn|bun|corepack|python|python3|pip|pip3|uv|poetry|go|cargo|rustc|ruby|gem|bundle|bundler|php|composer|dotnet|java|javac|mvn|gradle|git|make|docker|podman|bash|sh) is not installed$/i;
+
+const MISSING_LOCAL_BIN_OUTPUT_RE =
+  /\bERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL\b|\bCommand ["'`][^"'`\n]+["'`] not found\b|node_modules\/\.bin\/[^\s:]+:\s*(?:No such file or directory|not found)/i;
+
+const JS_PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
+
+function isJsTsComponent(comp: Component, profile: Profile): boolean {
+  const pm = comp.packageManager ?? profile.packageManager ?? "";
+  return comp.language === "ts" || comp.language === "js" || JS_PACKAGE_MANAGERS.has(pm);
+}
+
+function hasNodeModules(repo: string, compPath: string, cmdCwd: string): boolean {
+  const candidates = new Set([join(repo, cmdCwd, "node_modules"), join(repo, compPath, "node_modules"), join(repo, "node_modules")]);
+  for (const dir of candidates) {
+    if (exists(dir)) return true;
+  }
+  return false;
+}
+
+function resolveInstallSuggestion(
+  repo: string,
+  comp: Component,
+  profile: Profile,
+  cmdCwd: string,
+  installCmds: readonly ContractCommand[],
+): { command: string; cwd: string } | null {
+  const primary = installCmds.find((c) => !c.fallbackFor) ?? installCmds[0];
+  if (primary?.command.trim()) return { command: primary.command, cwd: primary.cwd };
+  if (!isJsTsComponent(comp, profile)) return null;
+  const pm = comp.packageManager ?? profile.packageManager ?? "npm";
+  if (pm === "pnpm") return { command: "pnpm install", cwd: comp.path };
+  if (pm === "yarn") return { command: "yarn install", cwd: comp.path };
+  if (pm === "bun") return { command: "bun install", cwd: comp.path };
+  const hasLock =
+    exists(join(repo, cmdCwd, "package-lock.json")) ||
+    exists(join(repo, comp.path, "package-lock.json")) ||
+    exists(join(repo, "package-lock.json")) ||
+    exists(join(repo, cmdCwd, "npm-shrinkwrap.json")) ||
+    exists(join(repo, "npm-shrinkwrap.json"));
+  return { command: hasLock ? "npm ci" : "npm install", cwd: comp.path };
+}
+
+export function missingLocalDepsFix(opts: {
+  repo: string;
+  comp: Component;
+  profile: Profile;
+  cmdCwd: string;
+  rerunCmd: string;
+  diag: Diagnosis | null;
+  exitCode: number | null;
+  output: string;
+  installCmds: readonly ContractCommand[];
+}): string | null {
+  const { repo, comp, profile, cmdCwd, rerunCmd, diag, exitCode, output, installCmds } = opts;
+  const jsTs = isJsTsComponent(comp, profile);
+  const nodeModulesMissing = jsTs && !hasNodeModules(repo, comp.path, cmdCwd);
+
+  const nonProjectTool = diag?.cause === "missing_tool" && NON_PROJECT_DEP_TOOL_RE.test(diag.detail);
+  if (nonProjectTool) return null;
+
+  const missingSignal =
+    diag?.cause === "missing_tool" ||
+    diag?.cause === "missing_module" ||
+    exitCode === 127 ||
+    MISSING_LOCAL_BIN_OUTPUT_RE.test(output) ||
+    (nodeModulesMissing && /(?::\s*(?:command )?not found\b|\bcommand not found\b|Cannot find (?:module|package)\b|\bTS2307\b)/i.test(output));
+
+  if (!missingSignal) return null;
+  const install = resolveInstallSuggestion(repo, comp, profile, cmdCwd, installCmds);
+  if (!install) return null;
+
+  const installIn = install.cwd !== "." ? ` in \`${install.cwd}\`` : "";
+  const rerunIn = cmdCwd !== "." ? ` in \`${cmdCwd}\`` : "";
+  if (nodeModulesMissing) {
+    return `Install dependencies first (\`node_modules/\` is missing — run \`${install.command}\`${installIn}), then re-run \`${rerunCmd}\`${rerunIn}.`;
+  }
+  return `Install dependencies first (run \`${install.command}\`${installIn}), then re-run \`${rerunCmd}\`${rerunIn}.`;
 }
 
 function fmtSec(ms: number): string {

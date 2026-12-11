@@ -1,4 +1,6 @@
 import { execFile, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { BranchProtectionSnapshot } from "./blast-radius.ts";
 import { ghAvailable, summarizeCiAtHead } from "./gh.ts";
 import type { CiAtHeadSnapshot, RawCheckRun } from "./gh.ts";
@@ -197,6 +199,57 @@ export function isOriginRemoteHost(host: string, configuredEndpointHost?: string
   if (h.startsWith("origin.")) return true;
   if (configuredEndpointHost && h === configuredEndpointHost.toLowerCase()) return true;
   return false;
+}
+
+const ORIGIN_LOCAL_FILE_RE = /(?:^|\/)(?:origin\.ci\.ts|ORIGIN_CODEOWNERS)$/;
+
+export function detectLocalForge(
+  repo: string,
+  opts: { remoteUrl?: string | null; files?: readonly string[]; ciFiles?: readonly string[] } = {},
+): "origin" | "github" {
+  const remoteUrl =
+    opts.remoteUrl !== undefined
+      ? opts.remoteUrl
+      : (() => {
+          const r = git(["config", "--get", "remote.origin.url"], repo);
+          return r.ok ? r.stdout.trim() : null;
+        })();
+  const parsedRemote = parseRemoteSlug(remoteUrl);
+  if (parsedRemote && isOriginRemoteHost(parsedRemote.host)) return "origin";
+
+  if (opts.ciFiles !== undefined || opts.files !== undefined) {
+    for (const f of [...(opts.ciFiles ?? []), ...(opts.files ?? [])]) {
+      if (ORIGIN_LOCAL_FILE_RE.test(f)) return "origin";
+    }
+  } else if (existsSync(join(repo, "origin.ci.ts")) || existsSync(join(repo, "ORIGIN_CODEOWNERS"))) {
+    return "origin";
+  }
+
+  if (opts.remoteUrl === undefined && !remoteUrl) {
+    const allRemotes = git(["config", "--get-regexp", "^remote\\..*\\.url$"], repo);
+    if (allRemotes.ok && allRemotes.stdout.trim()) {
+      for (const line of allRemotes.stdout.trim().split("\n")) {
+        const url = line.replace(/^\S+\s+/, "").trim();
+        const parsed = parseRemoteSlug(url);
+        if (parsed && isOriginRemoteHost(parsed.host)) return "origin";
+      }
+    }
+  }
+
+  return "github";
+}
+
+export function scanExternalSystemsHint(agentWork: string, forge: "origin" | "github"): string {
+  switch (forge) {
+    case "origin":
+      return `Agent work in the history (${agentWork}). Offer --tier external-systems so the report can measure agent PRs against other PRs; it reads pull requests through the origin CLI.`;
+    case "github":
+      return `Agent work in the history (${agentWork}). Offer --tier external-systems so the report can measure agent PRs against other PRs; it reads pull requests through gh.`;
+    default: {
+      const _never: never = forge;
+      throw new Error(`unhandled forge: ${String(_never)}`);
+    }
+  }
 }
 
 export function originCmd(args: string[], cwd?: string, timeoutMs = 120000): OriginCmdResult {

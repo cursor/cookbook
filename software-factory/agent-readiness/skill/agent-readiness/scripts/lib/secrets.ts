@@ -332,6 +332,14 @@ function pemHasKey(lines: string[], index: number): boolean {
   return foundLine || (b64Combined.length >= 40 && looksLikePemBase64(b64Combined));
 }
 
+export function hasLiteralPrivateKey(text: string): boolean {
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (PEM_BEGIN_RE.test(lines[i]) && pemHasKey(lines, i)) return true;
+  }
+  return false;
+}
+
 export interface SecretFinding {
   class: SecretClass;
   type: string;

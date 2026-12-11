@@ -1,6 +1,7 @@
 import { isDatabaseMigrationFile } from "./discover/inventory.ts";
 import { isNonProductPath } from "./languages/test-paths.ts";
 import { hasBuildkiteTopLevelSteps } from "./plan/ci.ts";
+import { hasLiteralPrivateKey } from "./secrets.ts";
 import type { Profile, SafetyFinding } from "./types.ts";
 import { listFiles, ownSkillPath, readInTreeRegularFile } from "./util.ts";
 
@@ -1157,10 +1158,20 @@ const ORIGIN_CI_ALLOW_ALL_EGRESS_RE = /\begress\s*:\s*["']allow-all["']|\ballowA
 const BUILDKITE_OIDC_RE = /\b(?:aws-assume-role-with-web-identity|gcp-workload-identity-federation|vault-secrets|oidc)\b/i;
 const BUILDKITE_ISOLATION_RE =
   /\b(?:runAsNonRoot\s*:\s*true|allowPrivilegeEscalation\s*:\s*false|readOnlyRootFilesystem\s*:\s*true|mount-buildkite-agent\s*:\s*false)\b/i;
-const HARDCODED_STATIC_SECRET_RE = /\b(AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|GCP_SA_KEY|GOOGLE_CREDENTIALS|AZURE_CREDENTIALS)\s*[:=]\s*["']?([^"'$\s#]{12,})["']?/g;
+const HARDCODED_STATIC_SECRET_RE =
+  /\b(AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|GCP_SA_KEY|GOOGLE_CREDENTIALS|AZURE_CREDENTIALS)\s*[:=]\s*(["']?)([^"'$\s#,;}\])]{12,})\2/g;
 const LITERAL_AWS_KEY_RE = /\bAKIA[0-9A-Z]{16}\b/;
-const LITERAL_PRIVATE_KEY_RE = /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/;
 const ORIGIN_STATIC_SECRET_REF_RE = /\bsecrets\.(AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|GCP_SA_KEY|GOOGLE_CREDENTIALS|AZURE_CREDENTIALS)\b/g;
+
+function isSecretReferenceValue(value: string, quoted: boolean): boolean {
+  if (LITERAL_AWS_KEY_RE.test(value)) return false;
+  if (/^[A-Z][A-Z0-9_]+$/.test(value)) return true;
+  if (!quoted) {
+    if (/^[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)+$/.test(value)) return true;
+    if (/^[A-Za-z_][\w.]*\([^)]*\)$/.test(value)) return true;
+  }
+  return false;
+}
 
 function stripTsCommentsSimple(text: string): string {
   return text.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
@@ -1172,10 +1183,12 @@ export function auditOriginCiPermissions(file: string, text: string): WorkflowPe
   const usesOidc = ORIGIN_CI_OIDC_RE.test(stripped);
   const hardcodedSecretsSet = new Set<string>();
   const refSecretsSet = new Set<string>();
-  for (const m of stripped.matchAll(HARDCODED_STATIC_SECRET_RE)) hardcodedSecretsSet.add(m[1]);
+  for (const m of stripped.matchAll(HARDCODED_STATIC_SECRET_RE)) {
+    if (!isSecretReferenceValue(m[3], Boolean(m[2]))) hardcodedSecretsSet.add(m[1]);
+  }
   for (const m of stripped.matchAll(ORIGIN_STATIC_SECRET_REF_RE)) refSecretsSet.add(m[1]);
   if (LITERAL_AWS_KEY_RE.test(stripped)) hardcodedSecretsSet.add("AWS_ACCESS_KEY_ID");
-  if (LITERAL_PRIVATE_KEY_RE.test(stripped)) hardcodedSecretsSet.add("PRIVATE_KEY");
+  if (hasLiteralPrivateKey(stripped)) hardcodedSecretsSet.add("PRIVATE_KEY");
   const hardcodedSecrets = [...hardcodedSecretsSet].sort();
   const refOnlySecrets = [...refSecretsSet].filter((s) => !hardcodedSecretsSet.has(s)).sort();
   const staticSecrets = [...new Set([...hardcodedSecretsSet, ...refSecretsSet])].sort();
@@ -1208,9 +1221,11 @@ export function auditBuildkitePermissions(file: string, text: string): WorkflowP
   const usesOidc = BUILDKITE_OIDC_RE.test(stripped);
   const hasExplicitIsolation = usesOidc || BUILDKITE_ISOLATION_RE.test(stripped);
   const staticSecretsSet = new Set<string>();
-  for (const m of stripped.matchAll(HARDCODED_STATIC_SECRET_RE)) staticSecretsSet.add(m[1]);
+  for (const m of stripped.matchAll(HARDCODED_STATIC_SECRET_RE)) {
+    if (!isSecretReferenceValue(m[3], Boolean(m[2]))) staticSecretsSet.add(m[1]);
+  }
   if (LITERAL_AWS_KEY_RE.test(stripped)) staticSecretsSet.add("AWS_ACCESS_KEY_ID");
-  if (LITERAL_PRIVATE_KEY_RE.test(stripped)) staticSecretsSet.add("PRIVATE_KEY");
+  if (hasLiteralPrivateKey(stripped)) staticSecretsSet.add("PRIVATE_KEY");
   const staticSecrets = [...staticSecretsSet].sort();
 
   const issues: string[] = [];

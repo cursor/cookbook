@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,12 +20,14 @@ import {
 import {
   ORIGIN_AUTH_HINT,
   detectForge,
+  detectLocalForge,
   isOriginRemoteHost,
   mapOriginPr,
   parseOriginAuthStatus,
   parseOriginRepoViewResult,
   parseOriginRulesets,
   parseRemoteSlug,
+  scanExternalSystemsHint,
   summarizeOriginCiForCommit,
 } from "../skill/agent-readiness/scripts/lib/origin.ts";
 import type { OriginCheckRun, OriginCmdResult, OriginPrJson, OriginRuleset } from "../skill/agent-readiness/scripts/lib/origin.ts";
@@ -35,6 +38,7 @@ import { renderHtml } from "../skill/agent-readiness/scripts/lib/render-html.ts"
 import { latestRubricVersion, loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { removeTree } from "../skill/agent-readiness/scripts/lib/teardown.ts";
 import { readText } from "../skill/agent-readiness/scripts/lib/util.ts";
+import { commitAll, readiness } from "../support/tools/fixture.ts";
 import { makeAudit, reportFor } from "./helpers.ts";
 
 const rubric = loadRubric(latestRubricVersion());
@@ -1039,5 +1043,145 @@ describe("Origin forge & CI hardening regressions", () => {
     const appPrefixFilter = { authors: ["app/agent-runner"], labels: [], branchPrefixes: ["cursor/"], coAuthorTrailers: [] };
     assert.equal(isBotPr(svcPr, appPrefixFilter), false);
     assert.equal(isAgentPr(svcPr, appPrefixFilter), true);
+  });
+
+  test("scan hint uses origin CLI on Origin-backed repos and keeps gh on GitHub repos", () => {
+    assert.equal(detectLocalForge("/tmp/unused", { remoteUrl: "https://origin.example.com/acme/app.git" }), "origin");
+    assert.equal(detectLocalForge("/tmp/unused", { remoteUrl: "https://github.com/acme/app.git", ciFiles: ["origin.ci.ts"] }), "origin");
+    assert.equal(detectLocalForge("/tmp/unused", { remoteUrl: "https://github.com/acme/app.git", files: ["ORIGIN_CODEOWNERS"] }), "origin");
+    assert.equal(detectLocalForge("/tmp/unused", { remoteUrl: "https://github.com/acme/app.git", files: ["package.json"] }), "github");
+    assert.equal(detectLocalForge("/tmp/unused", { remoteUrl: null, files: ["package.json"] }), "github");
+
+    const originHint = scanExternalSystemsHint("1 agent branch merge", "origin");
+    assert.match(originHint, /through the origin CLI/);
+    assert.doesNotMatch(originHint, /\bgh\b/);
+
+    const githubHint = scanExternalSystemsHint("1 agent branch merge", "github");
+    assert.match(githubHint, /through gh\./);
+
+    const makeScanRepo = (extraFiles: Record<string, string>, remoteUrl?: string): string => {
+      const dir = makeTree({
+        "package.json": JSON.stringify({ name: "hint-demo", scripts: { test: "node --test" } }, null, 2),
+        "index.js": "export const ok = true;\n",
+        ...extraFiles,
+      });
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+      if (remoteUrl) execFileSync("git", ["remote", "add", "origin", remoteUrl], { cwd: dir });
+      commitAll(dir, "initial commit");
+      execFileSync("git", ["checkout", "-q", "-b", "cursor/demo"], { cwd: dir });
+      writeFileSync(join(dir, "index.js"), "export const ok = 2;\n");
+      commitAll(dir, "agent change");
+      execFileSync("git", ["checkout", "-q", "main"], { cwd: dir });
+      execFileSync(
+        "git",
+        ["-c", "user.name=Contributor A", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", "merge", "--no-ff", "cursor/demo", "-m", "Merge pull request #1 from acme/cursor/demo"],
+        { cwd: dir },
+      );
+      return dir;
+    };
+
+    const originRemoteRepo = makeScanRepo({}, "https://origin.example.com/acme/demo.git");
+    const originCiRepo = makeScanRepo({ "origin.ci.ts": 'export default { jobs: [{ name: "test", run: "npm test" }] };\n' });
+    const githubRepo = makeScanRepo({}, "https://github.com/acme/demo.git");
+    try {
+      for (const repo of [originRemoteRepo, originCiRepo]) {
+        assert.equal(readiness(repo, ["init", "--tier", "local-exec"]).code, 0);
+        const scan = readiness(repo, ["scan"]);
+        assert.equal(scan.code, 0, scan.out);
+        assert.match(scan.out, /Offer --tier external-systems.*through the origin CLI\./);
+        assert.doesNotMatch(scan.out, /through gh\b/);
+      }
+
+      assert.equal(readiness(githubRepo, ["init", "--tier", "local-exec"]).code, 0);
+      const ghScan = readiness(githubRepo, ["scan"]);
+      assert.equal(ghScan.code, 0, ghScan.out);
+      assert.match(ghScan.out, /Offer --tier external-systems.*through gh\./);
+    } finally {
+      removeTree(originRemoteRepo);
+      removeTree(originCiRepo);
+      removeTree(githubRepo);
+    }
+  });
+
+  test("auditOriginCiPermissions ignores secrets:[...] key-name refs and bare PEM markers while flagging genuine hardcoded secret literals", () => {
+    const j = (...parts: string[]) => parts.join("");
+    const pemBegin = j("-----BEGIN ", "PRIVATE KEY-----");
+    const pemEnd = j("-----END ", "PRIVATE KEY-----");
+    const sampleBody = j("MIIEowIBAAKCAQEA", "1x8vYq3k2mJ9Zr7Pq0Lw4Nn6Hh2Tt5Uu8Vv1Ww3Xx7Yy9Zz0Aa");
+
+    const secretRefsOnly = auditOriginCiPermissions(
+      "origin.ci.ts",
+      [
+        "export default {",
+        '  egress: { allow: ["registry.npmjs.org"] },',
+        "  jobs: [{",
+        '    name: "deploy",',
+        '    secrets: ["DEPLOY_TOKEN", "API_SECRET", "APP_SIGNING_PRIVATE_KEY"],',
+        "    run: () => {",
+        `      const begin = "${pemBegin}";`,
+        `      const end = "${pemEnd}";`,
+        "      const raw = String(process.env.APP_SIGNING_PRIVATE_KEY || \"\");",
+        "      return raw.startsWith(begin) && raw.includes(end);",
+        "    },",
+        "  }],",
+        "};",
+      ].join("\n"),
+    );
+    assert.equal(secretRefsOnly.hasExplicitMinimalPermissions, true, secretRefsOnly.issues.join("; "));
+    assert.deepEqual(secretRefsOnly.issues, []);
+    assert.deepEqual(secretRefsOnly.staticSecrets, []);
+
+    const envRefNoOidc = auditOriginCiPermissions(
+      "origin.ci.ts",
+      [
+        "export default {",
+        "  env: { AWS_SECRET_ACCESS_KEY: secrets.AWS_SECRET_ACCESS_KEY },",
+        "};",
+      ].join("\n"),
+    );
+    assert.equal(envRefNoOidc.hasExplicitMinimalPermissions, false);
+    assert.ok(envRefNoOidc.issues.some((i) => /uses static long-lived secrets \(AWS_SECRET_ACCESS_KEY\) instead of ephemeral OIDC/.test(i)));
+    assert.ok(!envRefNoOidc.issues.some((i) => /contains hardcoded static long-lived secrets/i.test(i)));
+
+    const keyNameMappingWithOidc = auditOriginCiPermissions(
+      "origin.ci.ts",
+      [
+        'import { gcpAuth } from "@origin/ci";',
+        "export default {",
+        "  auth: gcpAuth({}),",
+        '  env: { AWS_SECRET_ACCESS_KEY: "AWS_SECRET_ACCESS_KEY", GCP_SA_KEY: process.env.PROD_GCP_SA_KEY },',
+        "};",
+      ].join("\n"),
+    );
+    assert.equal(keyNameMappingWithOidc.hasExplicitMinimalPermissions, true, keyNameMappingWithOidc.issues.join("; "));
+    assert.deepEqual(keyNameMappingWithOidc.issues, []);
+
+    const realHardcodedPem = auditOriginCiPermissions(
+      "origin.ci.ts",
+      [
+        'import { gcpAuth } from "@origin/ci";',
+        "export default {",
+        "  auth: gcpAuth({}),",
+        `  key: "${pemBegin}\\n${sampleBody}\\n${pemEnd}",`,
+        "};",
+      ].join("\n"),
+    );
+    assert.equal(realHardcodedPem.hasExplicitMinimalPermissions, false);
+    assert.ok(realHardcodedPem.staticSecrets.includes("PRIVATE_KEY"));
+    assert.ok(realHardcodedPem.issues.some((i) => /contains hardcoded static long-lived secrets \(PRIVATE_KEY\)/.test(i)));
+
+    const realHardcodedAws = auditOriginCiPermissions(
+      "origin.ci.ts",
+      [
+        'import { gcpAuth } from "@origin/ci";',
+        "export default {",
+        "  auth: gcpAuth({}),",
+        `  env: { AWS_ACCESS_KEY_ID: "${j("AKIA", "IOSFODNN7EXAMPLE")}" },`,
+        "};",
+      ].join("\n"),
+    );
+    assert.equal(realHardcodedAws.hasExplicitMinimalPermissions, false);
+    assert.ok(realHardcodedAws.staticSecrets.includes("AWS_ACCESS_KEY_ID"));
+    assert.ok(realHardcodedAws.issues.some((i) => /contains hardcoded static long-lived secrets \(AWS_ACCESS_KEY_ID\)/.test(i)));
   });
 });

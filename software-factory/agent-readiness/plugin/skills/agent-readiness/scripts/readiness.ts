@@ -11,7 +11,7 @@ import { addEvidence, recordObservation } from "./lib/evidence.ts";
 import { levelResult, truncateSummary } from "./lib/format.ts";
 import { evaluateCiAtHeadGround, fetchBranchProtection, fetchCiAtHead, ghAvailable, ghJson, summarizeCiAtHead } from "./lib/gh.ts";
 import type { RawCheckRun, RawCommitStatus } from "./lib/gh.ts";
-import { ORIGIN_AUTH_HINT, collectOriginOutcomesData, detectForge, hydrateOriginAgentPrFiles, originSearchWarnings } from "./lib/origin.ts";
+import { ORIGIN_AUTH_HINT, collectOriginOutcomesData, detectForge, detectLocalForge, hydrateOriginAgentPrFiles, originSearchWarnings, scanExternalSystemsHint } from "./lib/origin.ts";
 import type { OriginCollectionResult } from "./lib/origin.ts";
 import { HOOKS_FILE, guardInstalled, installGuard, probeGuard, uninstallGuard } from "./lib/guard.ts";
 import { loadSealedAudit, pushHistory, readHistory, readRoadmap, writeRoadmap } from "./lib/history.ts";
@@ -483,7 +483,10 @@ function cmdScan(a: Args): void {
   log(`Scanned ${audit.repo.name}${activeScopes.length > 0 ? ` (scope: ${formatScopeList(activeScopes)})` : ""}${activeTopic ? ` [topic: ${activeTopic}]` : ""}: ${profile.repoType}, package manager ${profile.packageManager ?? "none"}.`);
   for (const c of profile.components) log(`  ${c.id.padEnd(14)} ${String(Math.round(c.changeShare * 100)).padStart(3)}% of changes  ${c.assessed ? "assessed" : `not assessed: ${c.notAssessedReason}`}`);
   const agentWork = agentHistory(repo);
-  if (agentWork && audit.tier !== "external-systems") log(`Agent work in the history (${agentWork}). Offer --tier external-systems so the report can measure agent PRs against other PRs; it reads pull requests through gh.`);
+  if (agentWork && audit.tier !== "external-systems") {
+    const localForge = detectLocalForge(repo, { ciFiles: profile.ciFiles, files: scanTel.files });
+    log(scanExternalSystemsHint(agentWork, localForge));
+  }
   log(`Contract: ${audit.contract.length} commands. Instructions: ${audit.instructions.length} items, ${instructionCounts(audit, rubric)}. Safety: ${blocking.length} blocking, ${heldForReview(audit).length} held for review, ${audit.safety.length - blocking.length - heldForReview(audit).length} listed.`);
   if (a.flags.strict) {
     // Only an item that holds a level fails the check; a wrong README or CONTRIBUTING line is listed in the report.
@@ -1474,7 +1477,8 @@ async function cmdAudit(a: Args): Promise<void> {
     try {
       await cmdOutcomes({ positional: a.positional, flags: { ...a.flags, ...(opt(a, "outcomes-input") ? { input: str(a, "outcomes-input") } : {}) } });
     } catch (e) {
-      log(`Agent PR outcomes weren't measured: ${(e as Error).message.split("\n")[0]}. Sealing without them, so the report gives no Level 3 or 4. Run the audit again once GitHub answers.`);
+      const forgeLabel = detectLocalForge(repoOf(a)) === "origin" ? "Origin" : "GitHub";
+      log(`Agent PR outcomes weren't measured: ${(e as Error).message.split("\n")[0]}. Sealing without them, so the report gives no Level 3 or 4. Run the audit again once ${forgeLabel} answers.`);
     }
   }
   if (opt(a, "narration")) cmdNarrate({ positional: a.positional, flags: { ...a.flags, file: str(a, "narration") } });
@@ -1686,12 +1690,12 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
   },
   outcomes: {
     group: "Audit",
-    summary: "Measure agent PR outcomes against non-agent PRs from GitHub or a recorded PR file.",
+    summary: "Measure agent PR outcomes against non-agent PRs from GitHub, Origin, or a recorded PR file.",
     usage: "readiness outcomes [options]",
     options: [
       "--input <prs.json>         Read PRs from a local JSON file (marks audit as eval)",
       "--window-days <N>          Lookback window in days (default: rubric window)",
-      "--repo-slug <owner/repo>   GitHub repository slug (default: detected via gh)",
+      "--repo-slug <owner/repo>   Repository slug (default: detected via gh or origin)",
       "--branch-prefix <a,b>      Comma-separated agent branch prefixes",
       "--label <a,b>              Comma-separated agent PR labels",
       "--author <a,b>             Comma-separated agent PR authors",
@@ -1766,7 +1770,7 @@ const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
       "--no-mutants                                     Skip planted-fault checks",
       "--held-out                                       Run held-out check on recent merged changes (required to score Level 3 Q6 under 2027-01)",
       "--no-instructions                                Skip instruction replay",
-      "--no-outcomes                                    Skip GitHub PR outcomes on external-systems tier",
+      "--no-outcomes                                    Skip PR outcomes on external-systems tier",
       "--outcomes-input <file>                          Load PR outcomes from a recorded JSON file",
       "--narration <file>                               Apply narration choices from a JSON file before sealing",
       "--budget-scan <minutes>                          Scan time bound in minutes",

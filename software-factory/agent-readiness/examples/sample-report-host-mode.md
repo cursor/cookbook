@@ -25,7 +25,7 @@ No level is marked: this audit couldn't give one.
 - **Components:** `.` (package.json).
 - **Commands:** `npm ci` (install; from readiness); `npm run build` (build, healthy-node; from package.json scripts.build; from the manifest, declared); `npm run lint` (lint, healthy-node; from package.json scripts.lint; from the manifest, declared); `npm run test` (test, healthy-node; from package.json scripts.test; from the manifest, declared).
 - **Where they ran:** fresh copy on the host (no container runtime).
-- **Toolchains the doctor found:** this machine: v22.23.5, 10.9.9.
+- **Toolchains the doctor found:** this machine: v22.24.0, 10.9.9.
 - **Reruns:** every step that ran has a command in part 5 that reruns it from a clean checkout of 32729fb.
 
 </details>
@@ -260,7 +260,7 @@ Audited Oct 27, 2026 at 32729fb. Eval run with a pinned seed; not a production r
 - **Permission tier:** local-exec
 - **Seal:** Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** d3131b592cdd
+- **Skill digest:** 49688fc1b87d
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** fresh copy on the host (no container runtime)
 - **Environment self-check:** passed: mount visible, mount writable, run user, git identity

@@ -10,6 +10,7 @@ import {
   CHECK_SCHEMA,
   collectDiff,
   formatCheckReport,
+  missingLocalDepsFix,
   narrowTestCommand,
   parseComposeHostPorts,
   runCheck,
@@ -635,6 +636,126 @@ describe("replay --component budget scoping (scope.ts + replay.ts)", () => {
       assert.equal(apiIns.result, "not_run", "sibling component instruction must not be replayed");
     } finally {
       rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("Layer 1 Fix: recommends installing dependencies when local binaries are missing (node_modules/ absent), while keeping normal lint/test advice otherwise", async () => {
+    const missingBinRepo = makeTempGitRepo({
+      ".nvmrc": "22\n",
+      "package.json": JSON.stringify(
+        {
+          name: "missing-deps-app",
+          scripts: {
+            lint: "nonexistent-local-linter-bin .",
+            typecheck: "nonexistent-local-tsc-bin --noEmit",
+            test: "nonexistent-local-vitest-bin run",
+          },
+        },
+        null,
+        2,
+      ),
+      "package-lock.json": JSON.stringify({ name: "missing-deps-app", lockfileVersion: 3, packages: {} }, null, 2),
+      "src/index.js": "export const value = 1;\n",
+    });
+
+    const pnpmMissingRepo = makeTempGitRepo({
+      ".nvmrc": "22\n",
+      "package.json": JSON.stringify(
+        {
+          name: "pnpm-missing-deps",
+          packageManager: "pnpm@9.0.0",
+          scripts: {
+            lint: "nonexistent-local-linter-bin .",
+            test: "node -e 'process.exit(0)'",
+          },
+        },
+        null,
+        2,
+      ),
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "src/index.js": "export const value = 1;\n",
+    });
+
+    const normalFailRepo = makeTempGitRepo({
+      ".nvmrc": "22\n",
+      "package.json": JSON.stringify(
+        {
+          name: "real-error-app",
+          scripts: {
+            lint: "node -e 'console.error(\"src/index.js:1:1 error unused variable\"); process.exit(1)'",
+            test: "node -e 'console.error(\"AssertionError: expected 1 to equal 2\"); process.exit(1)'",
+          },
+        },
+        null,
+        2,
+      ),
+      "package-lock.json": JSON.stringify({ name: "real-error-app", lockfileVersion: 3, packages: {} }, null, 2),
+      "src/index.js": "export const value = 1;\n",
+    });
+
+    try {
+      const missingReport = await runCheck({ repo: missingBinRepo, layer: "1" });
+      assert.equal(missingReport.ok, false);
+      const lintFinding = missingReport.findings.find((f) => f.id.startsWith("verify.lint:"));
+      const tcFinding = missingReport.findings.find((f) => f.id.startsWith("verify.typecheck:"));
+      const testFinding = missingReport.findings.find((f) => f.id.startsWith("verify.test:"));
+      assert.ok(lintFinding, "expected lint failure finding");
+      assert.ok(tcFinding, "expected typecheck failure finding");
+      assert.ok(testFinding, "expected test failure finding");
+
+      for (const f of [lintFinding, tcFinding, testFinding]) {
+        assert.match(f.fix, /Install dependencies first \(`node_modules\/` is missing — run `npm ci`\)/);
+        assert.doesNotMatch(f.fix, /fix the reported|fix the failing assertions/);
+      }
+      const rendered = formatCheckReport(missingReport);
+      assert.match(rendered, /Fix: Install dependencies first \(`node_modules\/` is missing — run `npm ci`\)/);
+
+      const pnpmReport = await runCheck({ repo: pnpmMissingRepo, layer: "1" });
+      const pnpmLint = pnpmReport.findings.find((f) => f.id.startsWith("verify.lint:"));
+      assert.ok(pnpmLint, "expected pnpm lint failure finding");
+      assert.match(pnpmLint.fix, /Install dependencies first \(`node_modules\/` is missing — run `(?:corepack )?pnpm install --frozen-lockfile`\)/);
+
+      const normalReport = await runCheck({ repo: normalFailRepo, layer: "1" });
+      const normalLint = normalReport.findings.find((f) => f.id.startsWith("verify.lint:"));
+      const normalTest = normalReport.findings.find((f) => f.id.startsWith("verify.test:"));
+      assert.ok(normalLint && normalTest);
+      assert.match(normalLint.fix, /fix the reported lint errors/);
+      assert.match(normalTest.fix, /fix the failing assertions/);
+
+      const fakeComp = { id: "app", path: ".", language: "ts", packageManager: "pnpm" } as Component;
+      const fakeProfile = { packageManager: "pnpm" } as Profile;
+      const pnpmInstallCmds: ContractCommand[] = [
+        { id: "cmd-install", kind: "install", component: "*", cwd: ".", command: "pnpm install --frozen-lockfile", source: "readiness", reason: "", timeoutSec: 60 },
+      ];
+      const pnpmExecMissing = missingLocalDepsFix({
+        repo: pnpmMissingRepo,
+        comp: fakeComp,
+        profile: fakeProfile,
+        cmdCwd: ".",
+        rerunCmd: "pnpm lint",
+        diag: { cause: "unknown", detail: 'Command "eslint" not found' },
+        exitCode: 1,
+        output: 'ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL Command "eslint" not found',
+        installCmds: pnpmInstallCmds,
+      });
+      assert.ok(pnpmExecMissing && /pnpm install --frozen-lockfile/.test(pnpmExecMissing));
+
+      const dockerMissing = missingLocalDepsFix({
+        repo: pnpmMissingRepo,
+        comp: fakeComp,
+        profile: fakeProfile,
+        cmdCwd: ".",
+        rerunCmd: "pnpm test",
+        diag: { cause: "missing_tool", detail: "Docker daemon is not running on this machine" },
+        exitCode: 1,
+        output: "Cannot connect to the Docker daemon",
+        installCmds: pnpmInstallCmds,
+      });
+      assert.equal(dockerMissing, null);
+    } finally {
+      rmSync(missingBinRepo, { recursive: true, force: true });
+      rmSync(pnpmMissingRepo, { recursive: true, force: true });
+      rmSync(normalFailRepo, { recursive: true, force: true });
     }
   });
 });
