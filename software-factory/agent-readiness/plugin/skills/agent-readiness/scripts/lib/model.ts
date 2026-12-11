@@ -457,13 +457,35 @@ function platformBlocked(input: ModelInput): string[] | null {
   return [`${list(named)} ${tail}`, `${one ? "its one component needs" : `all ${skipped.length} components need`} ${all.length === 1 ? all[0] : list(all).replace(/ and /, " or ")} ${tail}`];
 }
 
+function hasNestedRuntimeBlocked(input: ModelInput, causes: string[], comps: string[] | null = null): boolean {
+  if (causes.some((c) => /nested_runtime_unavailable|requires? (?:a )?Docker|no nested Docker runtime/i.test(c))) return true;
+  const mine = (c?: string) => !comps || !c || c === "*" || comps.includes(c);
+  if (
+    input.audit.evidence.some((e) => {
+      if (!mine(e.component)) return false;
+      const b = blockedBy(e);
+      return Boolean(b && b.startsWith("nested_runtime_unavailable"));
+    })
+  ) {
+    return true;
+  }
+  for (const [comp, recs] of Object.entries(input.audit.serviceChecks ?? {})) {
+    if (!mine(comp)) continue;
+    if (recs.some((r) => r.outcome === "blocked" && r.blockedReason === "nested_runtime_unavailable")) return true;
+  }
+  return false;
+}
+
 // What would let a rerun give the level, for the cause this audit hit; null when only support for
 // the stack would, which the part 1 support line covers.
-function rerunAdvice(input: ModelInput, causes: string[], verb: "give one" | "prove it"): string | null {
+export function rerunAdvice(input: ModelInput, causes: string[], verb: "give one" | "prove it", comps: string[] | null = null): string | null {
   if (input.audit.tier === "read-only") return `A local-exec audit can ${verb}.`;
   const trustedVm = input.audit.environment.proofEnv?.kind === "disposable_vm" && input.audit.environment.proofEnv.proves;
   if (!input.audit.environment.containerRuntime && !trustedVm) return `A rerun where Docker is available, such as CI, can ${verb}.`;
   if (causes.some((c) => NOT_SUPPORTED.test(c))) return null;
+  if (trustedVm && !input.audit.environment.containerRuntime && hasNestedRuntimeBlocked(input, causes, comps)) {
+    return `Enable Docker in the Cloud Agent environment or rerun in Docker-enabled CI to ${verb}.`;
+  }
   if (causes.some((c) => / couldn't be pulled| can't be pulled| rate limit/.test(c))) return `A rerun where that image can be pulled, or with another image passed with --image, can ${verb}.`;
   if (causes.some((c) => / hit .*network/.test(c))) return `A rerun with open network access can ${verb}.`;
   if (causes.some((c) => /in the audit's image/.test(c))) return `A rerun with an image that has the tool, passed with --image, can ${verb}.`;
@@ -542,7 +564,7 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
     const networkOn = !readOnly && causes.length === 0 && capReasons(input).some((c) => c.condition === "clean.offline" && c.state === "blocked");
     const trustedVm = input.audit.environment.proofEnv?.kind === "disposable_vm" && input.audit.environment.proofEnv.proves;
     const why = readOnly ? "the read-only tier runs no repo code" : networkOn ? NETWORK_NOT_CUT : !input.audit.environment.containerRuntime && !trustedVm ? list(causes.some((c) => /container runtime/.test(c)) ? causes : ["this machine has no container runtime", ...causes]) : causes.length ? list(causes) : "a check that decides it couldn't run here";
-    const rerun = rerunAdvice(input, causes, "prove it");
+    const rerun = rerunAdvice(input, causes, "prove it", held);
     const tail = rerun ? ` ${rerun}` : "";
     const other = notMachineCause(input);
     if (other) return fit(`Level ${rollup.level + 1} couldn't be proved for ${where}: ${other}.`, `Level ${rollup.level + 1} couldn't be proved for ${where}.`);
@@ -1946,7 +1968,10 @@ export function settleByOf(input: ModelInput, caps: { component: string; state: 
       ? { kind: "declare_env", text: `Install the toolchain ${comp} requires on the disposable VM (or run with Docker and declare its image in .cursor/environment.json), and rerun the audit.` }
       : { kind: "declare_env", text: `Declare the image ${comp} builds in, in .cursor/environment.json or with --image, and rerun the audit.` };
   }
-  if (open.every((c) => c.state === "blocked")) return { kind: "rerun", text: rerunAdvice(input, open.map((c) => c.reason), "prove it") ?? "Rerun the audit where these checks can run." };
+  if (open.every((c) => c.state === "blocked")) {
+    const openComps = [...new Set(open.map((c) => c.component).filter((c) => c !== "*"))];
+    return { kind: "rerun", text: rerunAdvice(input, open.map((c) => c.reason), "prove it", openComps.length ? openComps : null) ?? "Rerun the audit where these checks can run." };
+  }
   if (/0 of 0 tests|no test files|no tests to run/i.test(why)) {
     return { kind: "rerun", text: `Add tests for ${comp} (or confirm the test target runs existing tests) and rerun the audit.` };
   }
@@ -1983,7 +2008,7 @@ function settleBy(input: ModelInput, status: LevelStatus, caps: CapReason[]): Se
       const specific = settleByOf(input, caps);
       if (specific && specific.kind !== "rerun") return specific;
     }
-    const text = rerunAdvice(input, causes, "prove it");
+    const text = rerunAdvice(input, causes, "prove it", held.length ? held : null);
     return text ? { kind: "rerun", text } : null;
   }
   if (noneAssessed(input)) return null;

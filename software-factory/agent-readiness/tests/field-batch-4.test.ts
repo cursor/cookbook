@@ -9,7 +9,7 @@ import { discoverContract } from "../skill/agent-readiness/scripts/lib/contract.
 import { diagnose } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
 import { structuralArtifacts } from "../skill/agent-readiness/scripts/lib/discover/inventory.ts";
 import { workflowRank } from "../skill/agent-readiness/scripts/lib/languages/ci-helpers.ts";
-import { blockedCauses, blocksText } from "../skill/agent-readiness/scripts/lib/model.ts";
+import { blockedCauses, blocksText, rerunAdvice } from "../skill/agent-readiness/scripts/lib/model.ts";
 import { typeCanarySites } from "../skill/agent-readiness/scripts/lib/mutate.ts";
 import {
   buildProfile,
@@ -248,6 +248,94 @@ describe("blockedCauses, settleBy on unproven, toolchain attribution & per-compo
       const rep = reportFor(audit);
       assert.doesNotMatch(rep.executive.headline, new RegExp(`\\b${code}\\b`), `report headline leaked raw code ${code}: ${rep.executive.headline}`);
     }
+  });
+
+  test("rerunAdvice recommends enabling Docker in Cloud Agent environment or Docker-enabled CI when disposable_vm hits nested_runtime_unavailable", () => {
+    const vmProofEnv = {
+      kind: "disposable_vm" as const,
+      id: "cursor_cloud_agent",
+      imageSource: null,
+      detectedBy: ["a cloud agent pod cgroup"],
+      network: "cut" as const,
+      canary: { ok: true, checks: [] },
+      proves: true,
+    };
+    const vmAudit = makeAudit({
+      components: [{ id: "api", share: 1, where: "disposable_vm", test: "pass", faults: "pass" }],
+    });
+    vmAudit.environment.containerRuntime = null;
+    vmAudit.environment.proofEnv = vmProofEnv;
+    vmAudit.archetypes = {
+      api: {
+        component: "api",
+        path: ".",
+        archetype: "service",
+        source: "structural",
+        exempt: null,
+        requiresServiceGates: true,
+        signals: ["http-server"],
+        backingStores: ["postgres"],
+        externalApis: [],
+      },
+    };
+    vmAudit.serviceChecks = {
+      api: [
+        {
+          checkId: "service.emulated_deps",
+          component: "api",
+          outcome: "blocked",
+          blockedReason: "nested_runtime_unavailable",
+          summary: "emulated sidecars (postgres:16) require Docker or native loopback binaries unavailable on this machine",
+        },
+        { checkId: "service.offline_stubs", component: "api", outcome: "pass", summary: "ok" },
+        { checkId: "service.boot_smoke", component: "api", outcome: "pass", summary: "ok" },
+        { checkId: "service.migrations_and_contracts", component: "api", outcome: "pass", summary: "ok" },
+      ],
+    };
+    vmAudit.evidence.push({
+      id: "ev-emu-blocked",
+      kind: "test",
+      component: "api",
+      checkId: "service.emulated_deps",
+      condition: "service.emulated_deps",
+      strength: "executed",
+      where: "disposable_vm",
+      result: "not_run",
+      blocked: "nested_runtime_unavailable",
+      summary: "emulated sidecars (postgres:16) require Docker or native loopback binaries unavailable on this machine",
+      at: "2026-12-11T00:00:00Z",
+    });
+
+    const vmAdvice = rerunAdvice({ audit: vmAudit } as unknown as Parameters<typeof rerunAdvice>[0], [], "prove it", ["api"]);
+    assert.equal(vmAdvice, "Enable Docker in the Cloud Agent environment or rerun in Docker-enabled CI to prove it.");
+
+    const rep = reportFor(vmAudit);
+    assert.match(rep.executive.headline, /Enable Docker in the Cloud Agent environment or rerun in Docker-enabled CI to prove it\./);
+    assert.ok(rep.executive.headline.length <= 400, `headline exceeded 400 chars: ${rep.executive.headline.length}`);
+    assert.doesNotMatch(rep.executive.headline, /nested_runtime_unavailable/);
+    assert.doesNotMatch(rep.executive.headline, /A rerun where these checks can run/);
+
+    // Non-VM host without Docker keeps its existing message.
+    const hostAudit = makeAudit({ components: [{ id: "api", share: 1, where: "fresh_copy", test: "not_run" }] });
+    hostAudit.environment.containerRuntime = null;
+    hostAudit.environment.proofEnv = { kind: "host", id: "host", imageSource: null, network: "on", canary: { ok: true, checks: [] }, proves: false };
+    assert.equal(
+      rerunAdvice({ audit: hostAudit } as unknown as Parameters<typeof rerunAdvice>[0], [], "prove it"),
+      "A rerun where Docker is available, such as CI, can prove it.",
+    );
+
+    // Disposable VM blocked by a non-Docker cause (e.g. time_budget) keeps generic advice, and per-component scoping holds.
+    const budgetAudit = makeAudit({ components: [{ id: "cli", share: 1, where: "disposable_vm", test: "not_run" }] });
+    budgetAudit.environment.containerRuntime = null;
+    budgetAudit.environment.proofEnv = vmProofEnv;
+    assert.equal(
+      rerunAdvice({ audit: budgetAudit } as unknown as Parameters<typeof rerunAdvice>[0], ["the audit time budget ran out"], "prove it", ["cli"]),
+      "A rerun where these checks can run can prove it.",
+    );
+    assert.equal(
+      rerunAdvice({ audit: vmAudit } as unknown as Parameters<typeof rerunAdvice>[0], ["the audit time budget ran out"], "prove it", ["cli"]),
+      "A rerun where these checks can run can prove it.",
+    );
   });
   test("filters internal blocked codes from headline and runs settleByOf for unproven python3-venv runs", () => {
     const audit = makeAudit({

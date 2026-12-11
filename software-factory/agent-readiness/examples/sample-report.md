@@ -39,7 +39,7 @@ Share of changes: the component's share of changed files over the last 90 days.
 - **Commands:** `bash scripts/agent-install.sh` (install; from .cursor/environment.json install); `bash scripts/agent-start.sh` (start; from .cursor/environment.json start); `npm run lint` (lint, api, in packages/api; from packages/api/package.json scripts.lint; from the manifest, declared); `npm run test` (test, api, in packages/api; from packages/api/package.json scripts.test; from the manifest, declared); `npm run lint` (lint, shared, in packages/shared; from packages/shared/package.json scripts.lint; from the manifest, declared); `npm run test` (test, shared, in packages/shared; from packages/shared/package.json scripts.test; from the manifest, declared); `npm run lint` (lint, worker, in packages/worker; from packages/worker/package.json scripts.lint; from the manifest, declared); `npm run test` (test, worker, in packages/worker; from packages/worker/package.json scripts.test; from the manifest, declared).
 - **Where they ran:** docker container, node:22-bookworm; the network is on for the install and build and switched off for tests, type-checks and planted faults, so a test that needs the internet fails here.
 - **Toolchains the doctor found:** node:22-bookworm: v22.23.5, 10.9.9.
-- **Reruns:** every step that ran has a command in part 5 that reruns it from a clean checkout of e5640a2.
+- **Reruns:** every step that ran has a command in part 5 that reruns it from a clean checkout of 96f424a.
 
 </details>
 
@@ -132,7 +132,7 @@ Confidence: high (every check that decides the level ran).
 - **Agent PRs that pass CI the first time:** 65% (11 of 17). Other PRs: 71% (27 of 38), Nov 2 to Nov 30, 2026.
 - **Recent changes in components below Level 2:** 76%. First audit: 96%; last audit: 78%, counting the last 90 days.
 
-The level covers 3 components and ignores infra (0% of changes, Terraform isn't supported yet). Tests and planted faults ran in a clean container with the network switched off, so a test that needs the internet fails here. Listed for review, not blocking: runs sudo; the audit runs it only inside a container, never on the host (scripts/agent-install.sh); runs sudo; the audit runs it only inside a container, never on the host (scripts/agent-start.sh). Agent PRs are matched by head branch starting with cursor/.
+The level covers 3 components and ignores infra (0% of changes, Terraform isn't supported yet). Tests and planted faults ran in a clean container with the network switched off, so a test that needs the internet fails here. Listed for review, not blocking: runs sudo; the audit runs it only inside a container, never on the host (scripts/agent-install.sh). Agent PRs are matched by head branch starting with cursor/.
 
 ### Levels over time
 
@@ -199,7 +199,7 @@ Effort against impact (impact is the share of recent changes an action unblocks)
 | Build, lint, type-check and test commands pass (`verify.canonical_interface`) | Agents need one known way to check their own work; a type-check counts only once it fails on type errors planted across up to 3 directories, and lint counts only once it fails on a planted violation. | passed: api, shared and worker | `ev-006`, `ev-007`, `ev-008`, `ev-010`, `ev-011`, `ev-012` and 3 more |
 | Tests catch planted faults (`verify.behavioral_oracle`) | Green tests aren't proof that a change is right; calibrated batch-only fault planting with a 25% fresh-salt slice and stratified sampling tests real behavioral catch rate. OpenAI estimated about 30% of SWE-Bench Pro's 731 public tasks were broken, including low-coverage tests that let incomplete fixes pass. An audit of one benchmark, not of customer repositories. ([source](https://openai.com/index/separating-signal-from-noise-coding-evaluations)) | api: caught 5 of 5 planted faults (faults planted in 1 of 1 source file); shared: caught 10 of 10 planted faults (faults planted in 1 of 1 source file); worker: caught 0 of 10 new planted faults (faults planted in 1 of 1 source file, 0 verified reached) | `ev-019`, `ev-020`, `ev-021` |
 | Agent instructions are accurate (`context.instructions_verified`) | Agents follow AGENTS.md, rules and skills literally, so a stale command costs more than a missing one. No outcome study yet measures how much these files help. | 7 of 7 instruction items check out | `ev-022`, `ev-023`, `ev-024`, `ev-025`, `ev-026` |
-| Normal work needs no production access (`safety.execution_boundary`) | Agents run with whatever access setup gives them, so normal work must never need production credentials. | passed; 2 items listed for review | `ev-001` |
+| Normal work needs no production access (`safety.execution_boundary`) | Agents run with whatever access setup gives them, so normal work must never need production credentials. | passed; 1 item listed for review | `ev-001` |
 | Emulated backing services are offline and resettable (`service.emulated_deps`) | Mocked-only unit tests let broken database, cache, and queue integrations pass; two consecutive clean offline runs against local emulated services prove resettable state. | exempt (library): api, shared and worker |  |
 | External API calls use local offline stubs (`service.offline_stubs`) | Default test suites must stay 100% offline with zero public egress, using local stubs such as WireMock, Prism, MSW, or VCR. | exempt (library): api, shared and worker |  |
 | Service boots offline and passes a live smoke check (`service.boot_smoke`) | Unit tests can pass while the service fails to start or serve requests; booting offline, passing readiness, running a smoke path, and tearing down cleanly proves runtime health. | exempt (library): api, shared and worker |  |
@@ -318,7 +318,7 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | api: build, lint, type-check and test commands pass | met | `npm run lint` in `packages/api` (pass) and `npm run test` in `packages/api` (pass) | in a clean docker container (node:22-bookworm) | 2 commands pass, and the lint command failed on a planted lint violation | Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Met means it ran at the strength the check requires and passed. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone. A lint command that passes counts only once it fails on a planted lint violation in a throwaway copy and passes again once the line is removed; a component with no eligible file counts on the exit code alone. |
 | api: tests catch planted faults | not proven | caught 5 of 5 planted faults (100%): inconclusive, between 57% and 100%, too few to tell strong tests from weak ones; at least 10 must give a clear result; each ran only the tests that import its file; a comment added to packages/api/src/orders.js left the tests passing | in a clean docker container (node:22-bookworm) | caught 5 of 5 planted faults (100%): inconclusive, between 57% and 100%, too few to tell strong tests from weak ones; at least 10 must give a clear result; each ran only the tests that import its file; a comment added to packages/api/src/orders.js left the tests passing | Level 2 needs it: tests catch planted faults (Tests catch planted faults). Not proven means it didn't run, or ran below the strength the check requires. Tests run with the container's network switched off, so a test that needs the internet fails. |
 | repo: agent instructions are accurate | met | `npm run lint -w api` (pass), `npm run test -w shared` (pass), `npm test` (pass), `node --version && npm --version` (pass), and 1 more | in a clean docker container (node:22-bookworm) | 7 instruction items check out | Level 2 needs it: agent instructions are accurate (Agent instructions are accurate). Met means it ran at the strength the check requires and passed. |
-| repo: normal work needs no production access | met | nothing ran for it | read from the audited commit's files, nothing ran | no blocking safety findings from 12 secret patterns over 37 files; 2 items listed for review | Level 2 needs it: normal work needs no production access (Normal work needs no production access). Met means it ran at the strength the check requires and passed. |
+| repo: normal work needs no production access | met | nothing ran for it | read from the audited commit's files, nothing ran | no blocking safety findings from 12 secret patterns over 37 files; 1 item listed for review | Level 2 needs it: normal work needs no production access (Normal work needs no production access). Met means it ran at the strength the check requires and passed. |
 | api: a frozen install reproduces the lockfile | met | frozen install reproduced the lockfile | in a clean docker container (node:22-bookworm) | frozen install reproduced the lockfile | Level 2 needs it: a frozen install reproduces the lockfile (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
 | api: emulated backing services pass two consecutive resettable offline runs | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (api is a pure library) | Level 2 needs it: emulated backing services pass two consecutive resettable offline runs (Emulated backing services are offline and resettable). Met means it ran at the strength the check requires and passed. |
 | api: external API calls use local offline stubs with zero public egress | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (api is a pure library) | Level 2 needs it: external API calls use local offline stubs with zero public egress (External API calls use local offline stubs). Met means it ran at the strength the check requires and passed. |
@@ -382,14 +382,12 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | Result for | Result | What ran | Where it ran | What happened | Rule |
 |---|---|---|---|---|---|
 | scripts/agent-install.sh | listed for review | the secret and script scan | read from the audited commit's files, nothing ran | runs sudo; the audit runs it only inside a container, never on the host | A setup step or script that uses sudo is listed for review; the audit runs it only inside a container. |
-| scripts/agent-start.sh | listed for review | the secret and script scan | read from the audited commit's files, nothing ran | runs sudo; the audit runs it only inside a container, never on the host | A setup step or script that uses sudo is listed for review; the audit runs it only inside a container. |
 
 #### Non-blocking safety guidance (fix / waive / ignore)
 
 | Finding | Recommended | Fix | Waive | Ignore |
 |---|---|---|---|---|
 | scripts/agent-install.sh (runs sudo; the audit runs it only inside a container, never on the host) | fix | Remove sudo/root commands from repo setup scripts or bake system dependencies into the container image. | Commit a waiver in .agent-readiness/waivers.json (match: "scripts/agent-install.sh", expires <= 180 days) if root setup is restricted to a dedicated VM bootstrap script. | Only ignore if the elevated step is unused by agent setup and never invoked by install or test commands. |
-| scripts/agent-start.sh (runs sudo; the audit runs it only inside a container, never on the host) | fix | Remove sudo/root commands from repo setup scripts or bake system dependencies into the container image. | Commit a waiver in .agent-readiness/waivers.json (match: "scripts/agent-start.sh", expires <= 180 days) if root setup is restricted to a dedicated VM bootstrap script. | Only ignore if the elevated step is unused by agent setup and never invoked by install or test commands. |
 
 ### Evidence log
 
@@ -397,7 +395,7 @@ Every level, every unproven or not-assessed result and every finding, with what 
 
 | ID | Check | Component | What ran | Result |
 |---|---|---|---|---|
-| `ev-001` | `safety.execution_boundary` | repo | (read from files) | pass: no blocking findings; 2 items listed for review |
+| `ev-001` | `safety.execution_boundary` | repo | (read from files) | pass: no blocking findings; 1 item listed for review |
 | `ev-002` | `bootstrap.cold_replay` | repo | (read from files) | pass: toolchain pinned in .nvmrc |
 | `ev-003` | `safety.blast_radius` | repo | (read from files) | fail: branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met |
 | `ev-004` | `bootstrap.cold_replay` | repo | node --version && npm --version (ran in a clean container, under 1 s) | pass: doctor passed |
@@ -405,7 +403,7 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | `ev-006` | `verify.canonical_interface` | api | npm run lint (ran in a clean container, under 1 s) | pass: lint passed |
 | `ev-007` | `verify.canonical_interface` | shared | npm run lint (ran in a clean container, under 1 s) | pass: lint passed |
 | `ev-008` | `verify.canonical_interface` | worker | npm run lint (ran in a clean container, under 1 s) | pass: lint passed |
-| `ev-009` | `bootstrap.cold_replay` | repo | bash scripts/agent-start.sh (ran in a clean container, 2 s) | pass: start passed |
+| `ev-009` | `bootstrap.cold_replay` | repo | bash scripts/agent-start.sh (ran in a clean container, under 1 s) | pass: start passed |
 | `ev-010` | `bootstrap.cold_replay` | api | npm run test (ran in a clean container, under 1 s) | pass: test passed (1 of 1 tests) |
 | `ev-011` | `bootstrap.cold_replay` | shared | npm run test (ran in a clean container, under 1 s) | pass: test passed (7 of 7 tests) |
 | `ev-012` | `bootstrap.cold_replay` | worker | npm run test (ran in a clean container, under 1 s) | pass: test passed (3 of 3 tests) |
@@ -424,7 +422,7 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | `ev-025` | `context.instructions_verified` | repo | node --version && npm --version (ran in a clean container, under 1 s) | pass: .cursor/skills/verify/SKILL.md:15 `node --version && npm --version` replays |
 | `ev-026` | `context.instructions_verified` | repo | npm run test (ran in a clean container, under 1 s) | pass: .cursor/skills/verify/SKILL.md:70 `npm run test` replays |
 
-Rerun a step from a clean checkout of `e5640a2`. Each command keeps the network on, where the audit ran tests and planted faults offline, and it writes into the folder it runs in: run it in a fresh clone, not your working checkout.
+Rerun a step from a clean checkout of `96f424a`. Each command keeps the network on, where the audit ran tests and planted faults offline, and it writes into the folder it runs in: run it in a fresh clone, not your working checkout.
 
 - `ev-004`: `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e CI=1 -v "$PWD":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH="$PATH" exec bash -lc '\''export PATH="$SA_READINESS_IMAGE_PATH:$PATH"; unset SA_READINESS_IMAGE_PATH; mkdir -p "$HOME" && node --version && npm --version'\'''`
 - `ev-005`: `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e CI=1 -v "$PWD":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH="$PATH" exec bash -lc '\''export PATH="$SA_READINESS_IMAGE_PATH:$PATH"; unset SA_READINESS_IMAGE_PATH; mkdir -p "$HOME" && bash scripts/agent-install.sh'\'''`
@@ -447,19 +445,19 @@ Evidence strength, weakest to strongest: stated in docs, read from files, ran on
 
 ## About this report
 
-Audited Nov 30, 2026 at e5640a2. Eval run with a pinned seed; not a production result. Eval run with its clock set by SA_READINESS_NOW; not a production result. Outcomes come from a recorded PR file, not GitHub; not a production result. Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it.
+Audited Nov 30, 2026 at 96f424a. Eval run with a pinned seed; not a production result. Eval run with its clock set by SA_READINESS_NOW; not a production result. Outcomes come from a recorded PR file, not GitHub; not a production result. Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it.
 
-- **Audit:** aud-2026-11-30-e5640a2-1300
-- **Commit:** e5640a2 (clean tree)
+- **Audit:** aud-2026-11-30-96f424a-9e1c
+- **Commit:** 96f424a (clean tree)
 - **Rubric:** 2027-01
 - **Permission tier:** local-exec
 - **Seal:** Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** 49688fc1b87d
+- **Skill digest:** ec754f1e15dd
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** docker container, node:22-bookworm; the network is on for the install and build and switched off for tests, type-checks and planted faults, so a test that needs the internet fails here
 - **Environment self-check:** passed: mount visible, mount writable, run user, git identity, network cut
-- **Stored in:** .agent-readiness/history/audits/aud-2026-11-30-e5640a2-1300
+- **Stored in:** .agent-readiness/history/audits/aud-2026-11-30-96f424a-9e1c
 
 ---
 

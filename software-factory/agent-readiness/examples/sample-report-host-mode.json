@@ -9,7 +9,7 @@
     "dirtyTree": false,
     "rubric": "2027-01",
     "tier": "local-exec",
-    "scriptsDigest": "49688fc1b87d790a208a648b1e92611b9291afa72ec01d0336666e105ead4c43",
+    "scriptsDigest": "ec754f1e15dd57c0a621bad30c2585841542b417a237c8156aa168b341dc8894",
     "seedPinned": true,
     "clockPinned": true,
     "sealStatus": "Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it",
@@ -737,7 +737,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "doctor passed",
-        "durationMs": 84,
+        "durationMs": 98,
         "repro": "bash -lc 'node --version && npm --version'",
         "supersededBy": null
       },
@@ -749,7 +749,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "install passed",
-        "durationMs": 268,
+        "durationMs": 303,
         "repro": "bash -lc 'npm ci'",
         "supersededBy": null
       },
@@ -761,7 +761,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 106,
+        "durationMs": 114,
         "repro": "bash -lc 'npm ci && npm run lint'",
         "supersededBy": null
       },
@@ -773,7 +773,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "build passed",
-        "durationMs": 107,
+        "durationMs": 119,
         "repro": "bash -lc 'npm ci && npm run build'",
         "supersededBy": null
       },
@@ -785,7 +785,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "test passed (5 of 5 tests)",
-        "durationMs": 172,
+        "durationMs": 176,
         "repro": "bash -lc 'npm ci && npm run build && npm run test'",
         "supersededBy": null
       },
@@ -853,7 +853,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "49688fc1b87d"
+        "value": "ec754f1e15dd"
       },
       {
         "label": "Planted faults",

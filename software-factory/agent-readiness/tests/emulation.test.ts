@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -35,6 +36,7 @@ import { componentPolicy, loadPolicy } from "../skill/agent-readiness/scripts/li
 import type { ArchetypeClassification } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { makeExecutors, nativeTestcontainersComponents, newBudget, runServiceChecks } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { Executor, Executors, PhaseResult, PreparedServiceComponent } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import { renderEnvFiles } from "../skill/agent-readiness/scripts/lib/skill.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import {
   checkApiBreakingDiff,
@@ -313,6 +315,90 @@ describe("Docker --internal sidecar args, compose parser, and security guardrail
     assert.match(wrapped, /^exec unshare -n --map-current-user/);
     assert.match(wrapped, /redis-server/);
     assert.match(wrapped, /mailpit/);
+  });
+
+  test("native loopback Postgres and MySQL run unprivileged in user-space without $SUDO and pass bash -n + stub execution", () => {
+    const plan = buildLoopbackServicePlan(["postgres", "mysql"], { isolateNetwork: false });
+    assert.doesNotMatch(plan.startScript, /\$SUDO|\bservice\s+(?:postgresql|mariadb|mysql)\b|pg_ctlcluster/);
+    assert.doesNotMatch(plan.stopScript, /\$SUDO|\bservice\s+(?:postgresql|mariadb|mysql)\b/);
+    assert.match(plan.startScript, /initdb/);
+    assert.match(plan.startScript, /pg_ctl/);
+    assert.match(plan.startScript, /\/usr\/lib\/postgresql\/\*\/bin/);
+    assert.match(plan.startScript, /\/tmp\/readiness-pgdata/);
+    assert.match(plan.startScript, /-k \/tmp\/readiness-pgdata -h 127\.0\.0\.1 -p \$PG_PORT/);
+    assert.match(plan.startScript, /PG_PORT="\$\{PGPORT:-5432\}"/);
+    assert.match(plan.stopScript, /pg_ctl.*-D \/tmp\/readiness-pgdata stop -m fast/);
+    assert.match(plan.startScript, /mariadbd|mysqld/);
+    assert.match(plan.startScript, /--datadir=\/tmp\/readiness-mysql/);
+    assert.match(plan.startScript, /--socket=\/tmp\/readiness-mysql\/mysql\.sock/);
+    assert.match(plan.startScript, /--pid-file=\/tmp\/readiness-mysql\/mysqld\.pid/);
+    assert.match(plan.startScript, /--bind-address=127\.0\.0\.1/);
+    assert.match(plan.startScript, /MYSQL_PORT="\$\{MYSQL_PORT:-3306\}"/);
+    assert.match(plan.startScript, /--port="\$MYSQL_PORT"/);
+    assert.match(plan.startScript, /--skip-grant-tables/);
+    assert.match(plan.stopScript, /mysqladmin --socket=\/tmp\/readiness-mysql\/mysql\.sock shutdown/);
+
+    const wrapped = wrapLoopbackIsolatedCommand(["postgres", "mysql"], "true", false);
+    assert.doesNotMatch(wrapped, /\$SUDO/);
+    const syntaxWrapped = spawnSync("bash", ["-n", "-c", wrapped], { encoding: "utf8" });
+    assert.equal(syntaxWrapped.status, 0, syntaxWrapped.stderr);
+
+    const env = renderEnvFiles(makeAudit({ components: [{ id: "api", share: 1 }] }), ["postgres", "mysql"], { dockerfile: false });
+    const startSh = env.files["scripts/agent-start.sh"];
+    assert.doesNotMatch(startSh, /\$SUDO/);
+    const syntaxStartSh = spawnSync("bash", ["-n"], { input: startSh, encoding: "utf8" });
+    assert.equal(syntaxStartSh.status, 0, syntaxStartSh.stderr);
+
+    // Execute generated loopback wrapper end-to-end with stubbed binaries to prove unprivileged execution under set -e.
+    const binDir = mkdtempSync(join(tmpdir(), "readiness-pg-my-stub-"));
+    const traceFile = join(binDir, "trace.log");
+    const stateDir = join(binDir, "state");
+    mkdirSync(stateDir, { recursive: true });
+    const mkStub = (name: string, body: string) => {
+      const p = join(binDir, name);
+      writeFileSync(p, `#!/usr/bin/env bash\n${body}\n`);
+      chmodSync(p, 0o755);
+    };
+    try {
+      mkStub(
+        "initdb",
+        `echo "initdb $*" >> "${traceFile}"\nmkdir -p /tmp/readiness-pgdata\necho 16 > /tmp/readiness-pgdata/PG_VERSION`,
+      );
+      mkStub(
+        "pg_ctl",
+        `echo "pg_ctl $*" >> "${traceFile}"\ncase "$*" in\n  *start*) echo 99999 > /tmp/readiness-pgdata/postmaster.pid; touch "${stateDir}/pg_up" ;;\n  *stop*) rm -f "${stateDir}/pg_up" /tmp/readiness-pgdata/postmaster.pid ;;\nesac`,
+      );
+      mkStub("pg_isready", `echo "pg_isready $*" >> "${traceFile}"\n[ -f "${stateDir}/pg_up" ]`);
+      mkStub(
+        "mariadb-install-db",
+        `echo "mariadb-install-db $*" >> "${traceFile}"\nmkdir -p /tmp/readiness-mysql/mysql`,
+      );
+      mkStub(
+        "mariadbd",
+        `echo "mariadbd $*" >> "${traceFile}"\ntouch "${stateDir}/my_up"\necho $$ > /tmp/readiness-mysql/mysqld.pid\nsleep 2`,
+      );
+      mkStub(
+        "mysqladmin",
+        `echo "mysqladmin $*" >> "${traceFile}"\ncase "$*" in\n  *ping*) [ -f "${stateDir}/my_up" ] ;;\n  *shutdown*) rm -f "${stateDir}/my_up" /tmp/readiness-mysql/mysqld.pid ;;\nesac`,
+      );
+      const run = spawnSync("bash", ["-c", wrapped], {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+        timeout: 15000,
+      });
+      assert.equal(run.status, 0, run.stderr || run.stdout);
+      const trace = readFileSync(traceFile, "utf8");
+      assert.match(trace, /pg_ctl.*start/);
+      assert.match(trace, /pg_isready -q -h 127\.0\.0\.1 -p 5432/);
+      assert.match(trace, /pg_ctl.*stop -m fast/);
+      assert.match(trace, /mariadbd --no-defaults/);
+      assert.match(trace, /mysqladmin ping -h 127\.0\.0\.1 -P 3306 --silent/);
+      assert.match(trace, /mysqladmin --socket=\/tmp\/readiness-mysql\/mysql\.sock shutdown/);
+    } finally {
+      removeTree(binDir);
+      removeTree("/tmp/readiness-pgdata");
+      removeTree("/tmp/readiness-mysql");
+    }
   });
 });
 

@@ -1089,5 +1089,12 @@ describe("disposable-VM bootstrap hardening & regression tests", () => {
     const skillMd = readFileSync(new URL("../skill/agent-readiness/SKILL.md", import.meta.url), "utf8");
     assert.match(skillMd, /not recorded in the sealed audit's `bootstrappedTools`/);
     assert.match(skillMd, /explicitly disclose every manually installed tool alongside the report/);
+
+    // 8. SKILL.md §2.3 and §4 document disposable Cloud Agent VM dockerd guidance and restrictions.
+    assert.match(skillMd, /## 2\. Preflight[\s\S]*dockerd[\s\S]*## 3\./);
+    assert.match(skillMd, /## 4\. Execute[\s\S]*install and start `dockerd` \(backgrounded without `systemd`\)/);
+    assert.match(skillMd, /writable cgroups/);
+    assert.match(skillMd, /enabling Docker in the Cloud Agent environment \(`\.cursor\/environment\.json`\) as a setup gap/);
+    assert.match(skillMd, /never do this on a developer laptop or unrecognized host/);
   });
 });
