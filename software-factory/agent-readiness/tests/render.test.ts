@@ -286,7 +286,7 @@ describe("part 1 rules", () => {
     assert.equal(ex.nextLine, "Next: Level 1, bootable, once a component can be assessed. No condition has been checked yet.");
     assert.deepEqual(ex.numbers.map((n) => n.value), ["none assessed", "not measured", "100%"]);
     assert.doesNotMatch(JSON.stringify(ex), /Met:|0 of 0/);
-    assert.match(ex.ask, /^Decision needed: which component this audit should cover, since it can't assess services\./);
+    assert.match(ex.ask, /^Decision needed: whether to track services with static checks only until its toolchain is supported/);
     assert.doesNotMatch(scaleLine(r), /\[/);
     const md = renderMarkdown(r, rubric);
     assert.match(md, /No actions can be planned yet: no component could be assessed/);
@@ -305,7 +305,7 @@ describe("part 1 rules", () => {
     const r = reportFor(audit);
     const ex = r.executive;
     assert.deepEqual([r.maturity.outcome, r.maturity.unproven], ["blocked", true]);
-    assert.equal(ex.heading, "Unproven on this machine: no Level 1 check failed, and 3 were blocked here");
+    assert.equal(ex.heading, "Unproven on this machine: no Level 1 check failed, and 2 were blocked here");
     assert.equal(ex.headline, "Level 1 couldn't be proved for buyer-web because this machine has no container runtime and dotnet is not installed on this machine. A rerun where Docker is available, such as CI, can prove it. commerce-core is not assessed.");
     assert.deepEqual([r.actions.length, ex.gaps.length, ex.noBlocker], [0, 0, false]);
     assert.match(ex.ask, /^Decision needed: where to rerun this audit so it can prove Level 1/);

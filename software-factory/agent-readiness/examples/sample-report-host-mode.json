@@ -9,10 +9,10 @@
     "dirtyTree": false,
     "rubric": "2027-01",
     "tier": "local-exec",
-    "scriptsDigest": "320b954ddbeb3720d9a3a7d5398b519924cb0f4c4587b83a3a88a40521925f02",
+    "scriptsDigest": "ec754f1e15dd57c0a621bad30c2585841542b417a237c8156aa168b341dc8894",
     "seedPinned": true,
     "clockPinned": true,
-    "sealStatus": "Scripts match the agent-readiness-v0.3.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it",
+    "sealStatus": "Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it",
     "staleCopy": null,
     "previous": null,
     "storedAt": ".agent-readiness/history/audits/aud-2026-10-27-32729fb-cc66",
@@ -107,13 +107,14 @@
     ],
     "environment": {
       "kind": "fresh_copy",
-      "text": "fresh copy on the host (no container runtime)"
+      "text": "fresh copy on the host (no container runtime)",
+      "budgetComponentMinutes": 15
     },
     "toolchains": [
       {
         "where": "this machine",
         "command": "node --version && npm --version",
-        "versions": "v24.21.0, 11.19.0"
+        "versions": "v22.24.0, 10.9.9"
       }
     ]
   },
@@ -172,7 +173,11 @@
       "level": 1,
       "name": "Bootable",
       "met": [],
-      "unmet": []
+      "unmet": [
+        "installs in a clean environment",
+        "builds in a clean environment",
+        "passes every test in a clean environment"
+      ]
     }
   },
   "components": {
@@ -225,7 +230,16 @@
         "scenarios": [],
         "faultReach": {
           "reached": 1,
+          "planted": 1,
           "total": 3
+        },
+        "archetype": {
+          "kind": "library",
+          "source": "structural",
+          "exempt": "library_component",
+          "signals": [
+            "no server, app, or CLI entry points detected"
+          ]
         }
       }
     ],
@@ -250,13 +264,13 @@
       {
         "label": "Recent changes in components not yet proven at Level 2",
         "value": "100%",
-        "comparison": "Proving Level 1 needs a clean container or a disposable VM; counting the last 90 days"
+        "comparison": "Proving Level 1 needs a clean container or a disposable VM; no commits in the last 90 days (equal-weight share)"
       }
     ],
     "nextLine": "Next: Level 1, bootable. Blocked on this machine: healthy-node installs in a clean environment, healthy-node builds in a clean environment and healthy-node passes every test in a clean environment.",
     "gaps": [],
     "ask": "Decision needed: where to rerun this audit so it can prove Level 1, for example a CI job. Also name an owner for agent readiness.",
-    "coverage": "The level covers 1 component. Level 1 isn't provable on this machine: it has no container runtime, so setup ran in a fresh copy on the host. Listed for review, not blocking: host mode was allowed: the repo's commands ran on this machine as this user, outside a container, with a throwaway home and no account credentials, but they could read this user's local files; it isn't a sandbox, and Level 1 can't be proved there.",
+    "coverage": "The level covers 1 component. No commits touched the repo in the last 90 days, so component shares are weighted equally. Level 1 isn't provable on this machine: it has no container runtime, so setup ran in a fresh copy on the host. Listed for review, not blocking: host mode was allowed: the repo's commands ran on this machine as this user, outside a container, with a throwaway home and no account credentials, but they could read this user's local files; it isn't a sandbox, and Level 1 can't be proved there.",
     "noBlocker": false,
     "unassessed": null
   },
@@ -363,11 +377,11 @@
         },
         "evidence": [
           "ev-002",
-          "ev-003",
           "ev-004",
-          "ev-006",
+          "ev-005",
           "ev-007",
-          "ev-008"
+          "ev-008",
+          "ev-009"
         ]
       },
       {
@@ -385,10 +399,10 @@
           "notRun": 0
         },
         "evidence": [
-          "ev-005",
           "ev-006",
           "ev-007",
-          "ev-009"
+          "ev-008",
+          "ev-010"
         ]
       },
       {
@@ -412,7 +426,7 @@
           "notRun": 0
         },
         "evidence": [
-          "ev-010"
+          "ev-011"
         ]
       },
       {
@@ -451,7 +465,7 @@
         "name": "Emulated backing services are offline and resettable",
         "why": "Mocked-only unit tests let broken database, cache, and queue integrations pass; two consecutive clean offline runs against local emulated services prove resettable state.",
         "sources": [],
-        "result": "passed: healthy-node",
+        "result": "exempt (library): healthy-node",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -467,7 +481,7 @@
         "name": "External API calls use local offline stubs",
         "why": "Default test suites must stay 100% offline with zero public egress, using local stubs such as WireMock, Prism, MSW, or VCR.",
         "sources": [],
-        "result": "passed: healthy-node",
+        "result": "exempt (library): healthy-node",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -483,7 +497,7 @@
         "name": "Service boots offline and passes a live smoke check",
         "why": "Unit tests can pass while the service fails to start or serve requests; booting offline, passing readiness, running a smoke path, and tearing down cleanly proves runtime health.",
         "sources": [],
-        "result": "passed: healthy-node",
+        "result": "exempt (library): healthy-node",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -499,7 +513,7 @@
         "name": "Migrations and API contracts validate cleanly",
         "why": "Applying migrations from an empty emulated database and validating OpenAPI, Protobuf, GraphQL, or JSON Schema specs catches schema drift before merge.",
         "sources": [],
-        "result": "passed: healthy-node",
+        "result": "exempt (library): healthy-node",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -531,7 +545,7 @@
         "name": "External API stubs match pinned upstream contracts",
         "why": "Local stubs drift from real upstream APIs over time; Path A contract-pinned emulation and spec-drift verification keep offline mocks honest.",
         "sources": [],
-        "result": "passed: healthy-node",
+        "result": "exempt (library): healthy-node",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -547,7 +561,7 @@
         "name": "Exposed APIs have no unannounced breaking changes",
         "why": "Autonomous edits can accidentally break API consumers unless OpenAPI, Protobuf, GraphQL, or JSON Schema diffs check backward compatibility.",
         "sources": [],
-        "result": "passed: healthy-node",
+        "result": "exempt (library): healthy-node",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -563,16 +577,18 @@
         "name": "Programmatic blast-radius controls are enforced",
         "why": "Delegated agent PRs require mechanical guardrails: branch protection, CODEOWNERS over sensitive paths, and minimal CI permissions with OIDC.",
         "sources": [],
-        "result": "branch protection unknown; 2 sensitive path(s) uncovered in CODEOWNERS; CI permissions/OIDC not_met",
+        "result": "branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met",
         "ok": false,
         "counts": {
           "passed": 0,
-          "failed": 0,
+          "failed": 1,
           "blocked": 0,
           "undetermined": 0,
           "notRun": 0
         },
-        "evidence": []
+        "evidence": [
+          "ev-003"
+        ]
       },
       {
         "id": "verify.ci_parity",
@@ -703,66 +719,78 @@
       },
       {
         "id": "ev-003",
-        "check": "bootstrap.cold_replay",
+        "check": "safety.blast_radius",
         "component": null,
-        "ran": "node --version && npm --version",
-        "where": "ran on host",
-        "result": "pass",
-        "summary": "doctor passed",
-        "durationMs": 144,
-        "repro": "bash -lc 'node --version && npm --version'",
+        "ran": "branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met",
+        "where": "read from files",
+        "result": "fail",
+        "summary": "branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met",
+        "durationMs": null,
+        "repro": null,
         "supersededBy": null
       },
       {
         "id": "ev-004",
         "check": "bootstrap.cold_replay",
         "component": null,
-        "ran": "npm ci",
+        "ran": "node --version && npm --version",
         "where": "ran on host",
         "result": "pass",
-        "summary": "install passed",
-        "durationMs": 351,
-        "repro": "bash -lc 'npm ci'",
+        "summary": "doctor passed",
+        "durationMs": 98,
+        "repro": "bash -lc 'node --version && npm --version'",
         "supersededBy": null
       },
       {
         "id": "ev-005",
+        "check": "bootstrap.cold_replay",
+        "component": null,
+        "ran": "npm ci",
+        "where": "ran on host",
+        "result": "pass",
+        "summary": "install passed",
+        "durationMs": 303,
+        "repro": "bash -lc 'npm ci'",
+        "supersededBy": null
+      },
+      {
+        "id": "ev-006",
         "check": "verify.canonical_interface",
         "component": "healthy-node",
         "ran": "npm run lint",
         "where": "ran on host",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 165,
+        "durationMs": 114,
         "repro": "bash -lc 'npm ci && npm run lint'",
-        "supersededBy": null
-      },
-      {
-        "id": "ev-006",
-        "check": "bootstrap.cold_replay",
-        "component": "healthy-node",
-        "ran": "npm run build",
-        "where": "ran on host",
-        "result": "pass",
-        "summary": "build passed",
-        "durationMs": 121,
-        "repro": "bash -lc 'npm ci && npm run build'",
         "supersededBy": null
       },
       {
         "id": "ev-007",
         "check": "bootstrap.cold_replay",
         "component": "healthy-node",
-        "ran": "npm run test",
+        "ran": "npm run build",
         "where": "ran on host",
         "result": "pass",
-        "summary": "test passed (5 of 5 tests)",
-        "durationMs": 171,
-        "repro": "bash -lc 'npm ci && npm run build && npm run test'",
+        "summary": "build passed",
+        "durationMs": 119,
+        "repro": "bash -lc 'npm ci && npm run build'",
         "supersededBy": null
       },
       {
         "id": "ev-008",
+        "check": "bootstrap.cold_replay",
+        "component": "healthy-node",
+        "ran": "npm run test",
+        "where": "ran on host",
+        "result": "pass",
+        "summary": "test passed (5 of 5 tests)",
+        "durationMs": 176,
+        "repro": "bash -lc 'npm ci && npm run build && npm run test'",
+        "supersededBy": null
+      },
+      {
+        "id": "ev-009",
         "check": "bootstrap.cold_replay",
         "component": "healthy-node",
         "ran": "frozen install reproduced the lockfile",
@@ -774,7 +802,7 @@
         "supersededBy": null
       },
       {
-        "id": "ev-009",
+        "id": "ev-010",
         "check": "verify.canonical_interface",
         "component": "healthy-node",
         "ran": "npm run lint",
@@ -786,13 +814,13 @@
         "supersededBy": null
       },
       {
-        "id": "ev-010",
+        "id": "ev-011",
         "check": "verify.behavioral_oracle",
         "component": "healthy-node",
-        "ran": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); a comment added to src/pricing.js left the tests passing",
+        "ran": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); each ran only the tests that import its file; a comment added to src/pricing.js left the tests passing",
         "where": "ran on host",
         "result": "pass",
-        "summary": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); a comment added to src/pricing.js left the tests passing",
+        "summary": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); each ran only the tests that import its file; a comment added to src/pricing.js left the tests passing",
         "durationMs": null,
         "repro": null,
         "supersededBy": null
@@ -817,7 +845,7 @@
       },
       {
         "label": "Seal",
-        "value": "Scripts match the agent-readiness-v0.3.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it"
+        "value": "Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it"
       },
       {
         "label": "Integrity",
@@ -825,7 +853,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "320b954ddbeb"
+        "value": "ec754f1e15dd"
       },
       {
         "label": "Planted faults",
@@ -928,9 +956,9 @@
       "kind": "condition",
       "subject": "healthy-node: tests catch planted faults",
       "result": "met",
-      "ran": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); a comment added to src/pricing.js left the tests passing",
+      "ran": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); each ran only the tests that import its file; a comment added to src/pricing.js left the tests passing",
       "where": "in a fresh copy on the host, with no container",
-      "happened": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); a comment added to src/pricing.js left the tests passing",
+      "happened": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip, drop_throw_or_return, negate_condition); each ran only the tests that import its file; a comment added to src/pricing.js left the tests passing",
       "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Met means it ran at the strength the check requires and passed.",
       "cite": "AR-01@0.5 Q3"
     },
@@ -1040,7 +1068,7 @@
       "result": "not met",
       "ran": "safety.blast_radius (not_met)",
       "where": "read from the audited commit's files, nothing ran",
-      "happened": "branch protection unknown; 2 sensitive path(s) uncovered in CODEOWNERS; CI permissions/OIDC not_met",
+      "happened": "branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met",
       "rule": "Level 3 needs it: branch protection, CODEOWNERS, and minimal CI permissions are enforced (Programmatic blast-radius controls are enforced). Not met means it ran and failed, or the repo lacks what it needs.",
       "cite": "AR-01@0.5 Q5"
     },

@@ -156,7 +156,7 @@ export interface ExpectedRun {
   // For a disposable_vm run on a machine that can't cut the tests' network: the fields that differ
   // there, since a check that needs the network cut is then blocked on that machine.
   networkOn?: Partial<ExpectedRun>;
-  outcome?: "proven" | "blocked" | "not_assessed";
+  outcome?: "proven" | "blocked" | "undetermined" | "not_assessed";
   confidence?: "high" | "medium" | "low";
   shares?: Record<string, number>;
   satellites?: string[];

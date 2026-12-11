@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { removeTree } from "./teardown.ts";
 import { fail, nowIso, shellQuote } from "./util.ts";
 import type { Executor } from "./replay.ts";
 import type { Rubric } from "./rubric.ts";
@@ -76,17 +77,15 @@ export const thisMachine = (): MachineProbe => ({
   read: (p) => safe(() => readFileSync(p, "utf8"), ""),
 });
 
-// Whether this machine is disposable, in three outcomes (Andrew, Nov 27). Detected: one clear sign
+// Whether this machine is disposable, in three outcomes. Detected: one clear sign
 // is enough, and the report names it. Unclear: a Linux machine with no clear sign, which the agent
 // asks the user about once (`readiness disposable`). Not a question: another OS, or detection off.
 // Any one sign can be faked by whoever sets one variable or makes one file, which the README says;
 // these lists are the one place to tighten it.
 type Sign = { kind: VmDetection["kind"]; name: string; seen: (m: MachineProbe) => boolean };
 const CLEAR_SIGNS: Sign[] = [
-  { kind: "cursor_cloud_agent", name: "the agent daemon in /exec-daemon", seen: (m) => m.isFile("/exec-daemon/exec-daemon") && m.isFile("/exec-daemon/exec_daemon_version") },
-  { kind: "cursor_cloud_agent", name: "CLOUD_AGENT_* secret-list variables", seen: (m) => ["CLOUD_AGENT_INJECTED_SECRET_NAMES", "CLOUD_AGENT_ALL_SECRET_NAMES"].some((k) => m.env[k] !== undefined) },
-  { kind: "cursor_cloud_agent", name: "the pod's init as process 1", seen: (m) => m.read("/proc/1/cmdline").split("\0").some((a) => a === "/pod-daemon") },
-  { kind: "cursor_cloud_agent", name: "the pod's identity socket at /run/cursor/api.sock", seen: (m) => m.isSocket("/run/cursor/api.sock") },
+  { kind: "cursor_cloud_agent", name: "a cloud agent pod cgroup", seen: (m) => m.env.CURSOR_AGENT === "1" && (/(?:^|\/)pod-[a-z0-9-]+\b/i.test(m.read("/proc/1/cgroup")) || /(?:^|\/)cursor-agent(?:\/|$)/i.test(m.read("/proc/self/cgroup"))) },
+  { kind: "cursor_cloud_agent", name: "CURSOR_CLOUD_AGENT environment variable", seen: (m) => m.env.CURSOR_CLOUD_AGENT === "1" || m.env.CURSOR_CLOUD_AGENT === "true" },
   { kind: "container", name: "/.dockerenv", seen: (m) => m.isFile("/.dockerenv") },
   { kind: "container", name: "/run/.containerenv", seen: (m) => m.isFile("/run/.containerenv") },
   { kind: "container", name: "a container runtime's cgroup for process 1", seen: (m) => /\b(docker|kubepods|containerd|libpod|lxc)\b/.test(m.read("/proc/1/cgroup")) },
@@ -606,7 +605,7 @@ export function checkHostMetadataEgress(timeoutMs = 500): MetadataEgressCheck {
 export function snapshotHomeCaches(homeDir: string, snapshotDir: string): boolean {
   if (!existsSync(homeDir)) return false;
   try {
-    rmSync(snapshotDir, { recursive: true, force: true });
+    removeTree(snapshotDir);
     mkdirSync(snapshotDir, { recursive: true });
     cpSync(homeDir, snapshotDir, { recursive: true, verbatimSymlinks: true });
     return true;
@@ -617,8 +616,10 @@ export function snapshotHomeCaches(homeDir: string, snapshotDir: string): boolea
 
 export function restoreHomeCaches(homeDir: string, snapshotDir: string): boolean {
   if (!existsSync(snapshotDir)) return false;
+  // Go keeps its module cache, and the toolchain GOTOOLCHAIN downloaded during the install, read-only,
+  // which a plain recursive remove stops on halfway; the next step would then find neither.
   try {
-    for (const entry of readdirSync(homeDir)) rmSync(join(homeDir, entry), { recursive: true, force: true });
+    for (const entry of readdirSync(homeDir)) removeTree(join(homeDir, entry));
     cpSync(snapshotDir, homeDir, { recursive: true, verbatimSymlinks: true });
     return true;
   } catch {

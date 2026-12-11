@@ -1,4 +1,4 @@
-import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, baselineMove, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, changeMove, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, levelDefinition, levelText, list, markedLevel, nextMove, notAssessedLine, nowLevelText, pageNumbers, shortReason, signalsNote, stateWord, stepOf, unownedLine, waiverHint } from "./format.ts";
+import { EXPERIMENTAL_NOTE, RERUN_NOTE, archetypeLine, assumptionLines, baselineMove, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, changeMove, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, levelDefinition, levelText, list, markedLevel, nextMove, notAssessedLine, nowLevelText, pageNumbers, recommendedBudgetComponentMinutes, shortReason, signalsNote, stateWord, stepOf, unownedLine, waiverHint } from "./format.ts";
 import type { Level, ReportJson } from "./types.ts";
 
 // report.html: the same sealed report.json as report.md, as one self-contained page. Inline CSS and
@@ -326,7 +326,17 @@ function needle(r: ReportJson): string {
     out.push(`</ul>`);
   }
   const noResults = r.maturity.outcome === "not_assessed";
-  if (r.actions.length === 0) out.push(`<p>${esc(r.maturity.assessedComponents === 0 ? "No actions can be planned yet: no component could be assessed, so nothing was checked." : noResults ? "No actions can be planned yet: this audit has no real check results to plan from." : r.maturity.outcome === "blocked" ? `No actions are open: nothing in the repo blocks Level ${(r.maturity.level ?? 0) + 1}. Proving it needs a rerun where this machine's limits don't apply, such as CI with Docker.` : "No actions are open.")}</p>`);
+  const blockedCaps = r.maturity.capReasons.filter((c) => c.state === "blocked");
+  const unknownCaps = r.maturity.capReasons.filter((c) => c.state === "unknown");
+  const allBlockedAreBudget = r.maturity.outcome === "blocked" && blockedCaps.length > 0 && blockedCaps.every((c) => /time budget|budget/i.test(c.reason));
+  const blockedOnlyBudget = allBlockedAreBudget && r.maturity.capReasons.every((c) => c.state === "blocked");
+  const nextBudget = recommendedBudgetComponentMinutes(r.assumptions?.environment.budgetComponentMinutes);
+  const blockedNoActions = blockedOnlyBudget
+    ? `No actions are open: nothing in the repo blocks Level ${(r.maturity.level ?? 0) + 1}. Proving it needs a rerun with a larger time budget (for example --budget-component ${nextBudget}).`
+    : allBlockedAreBudget && unknownCaps.length > 0
+      ? `No repo actions are open yet, but Level ${(r.maturity.level ?? 0) + 1} still needs a rerun with a larger time budget (for example --budget-component ${nextBudget}) and still has unproven checks: ${unknownCaps.map((c) => `${c.label.toLowerCase()} (${c.reason})`).join("; ")}.`
+      : `No actions are open: nothing in the repo blocks Level ${(r.maturity.level ?? 0) + 1}. Proving it needs a rerun where this machine's limits don't apply, such as CI with Docker.`;
+  if (r.actions.length === 0) out.push(`<p>${esc(r.maturity.assessedComponents === 0 ? "No actions can be planned yet: no component could be assessed, so nothing was checked." : noResults ? "No actions can be planned yet: this audit has no real check results to plan from." : r.maturity.outcome === "undetermined" ? "No actions can be planned yet: Level 1 is undetermined. Part 1 and Part 5 say what would settle it." : r.maturity.outcome === "blocked" ? blockedNoActions : "No actions are open.")}</p>`);
   out.push(`</section>`);
   return out.join("");
 }
@@ -346,7 +356,7 @@ function roadmap(r: ReportJson): string {
       const items = groupedSteps(r.roadmap.items.filter((i) => i.level === L));
       out.push(`<div class="lvl ${state}"><div class="tag">${state}${isExperimental(L, r) ? '<br><span class="exp" style="margin:0">experimental</span>' : ""}</div><div><h3>Level ${L}, ${esc(s.plain)}</h3><div class="small muted">${esc(needs)}.${L >= 3 && r.details.levelRules.levels3and4 ? ` ${esc(r.details.levelRules.levels3and4)}.` : ""}</div>`);
       if (items.length) out.push(`<ul>${items.map((g) => `<li><strong>Step ${g.orders.length > 1 ? `${g.orders[0]} to ${g.orders[g.orders.length - 1]}` : g.orders[0]}${g.done ? ", done" : ""}:</strong> ${inline(g.title)} <span class="status">· unlocks ${inline(g.unlocks)} · ${esc(g.statusText)}</span></li>`).join("")}</ul>`);
-      else if (state !== "reached") out.push(`<p class="small muted" style="margin:var(--s-1) 0 0">${state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached."}</p>`);
+      else if (state !== "reached") out.push(`<p class="small muted" style="margin:var(--s-1) 0 0">${L === 1 ? "Steps appear once a component can be assessed." : state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached."}</p>`);
       out.push(`</div></div>`);
     }
     const every = groupedSteps(r.roadmap.items.filter((i) => i.level === null || i.level === undefined));
@@ -419,12 +429,14 @@ function details(r: ReportJson): string {
   }
   out.push(`<h3>Everything we checked, and why</h3><table><thead><tr><th style="width:24%">Check</th><th style="width:38%">Why we check it</th><th style="width:24%">Result</th><th>Evidence</th></tr></thead><tbody>`);
   for (const c of r.details.checks) {
-    // A pass over zero items is nothing to check, not a green result.
-    const empty = c.counts.passed + c.counts.failed + (c.counts.blocked ?? 0) + (c.counts.undetermined ?? 0) + c.counts.notRun + (c.counts.skipped ?? 0) === 0 && /\b0 of 0\b/.test(c.result);
-    const cls = empty ? "none" : c.ok === true ? "ok" : c.ok === false ? "bad" : "warn";
-    const word = empty ? "nothing to check" : c.ok === true ? "passed" : c.ok === false ? "failed" : "not proven";
+    // A pass over zero items is nothing to check, not a green result; unassessed checks never show a green pass badge.
+    const totalCounts = c.counts.passed + c.counts.failed + (c.counts.blocked ?? 0) + (c.counts.undetermined ?? 0) + c.counts.notRun + (c.counts.skipped ?? 0);
+    const unassessed = c.result === "" || c.result === "not assessed";
+    const empty = totalCounts === 0 && /\b0 of 0\b/.test(c.result);
+    const cls = empty || unassessed ? "none" : c.ok === true ? "ok" : c.ok === false ? "bad" : "warn";
+    const word = empty ? "nothing to check" : unassessed ? "not assessed" : c.ok === true ? "passed" : c.ok === false ? "failed" : "not proven";
     const src = c.sources.map((s) => ` ${esc(s.claim)} ${esc(s.caveat)} (<a href="${esc(s.url)}">source</a>)`).join("");
-    out.push(`<tr><td>${esc(c.name)}<br><code class="id">${esc(c.id)}</code></td><td>${esc(c.why)}<span class="small muted">${src}</span></td><td><span class="${cls}"><strong>${word}</strong></span>${empty ? "" : `: ${esc(c.result)}`}</td><td>${evLinks(c.evidence)}</td></tr>`);
+    out.push(`<tr><td>${esc(c.name)}<br><code class="id">${esc(c.id)}</code></td><td>${esc(c.why)}<span class="small muted">${src}</span></td><td><span class="${cls}"><strong>${word}</strong></span>${empty || unassessed ? "" : `: ${esc(c.result)}`}</td><td>${evLinks(c.evidence)}</td></tr>`);
   }
   out.push(`</tbody></table><p class="small muted">${esc(notAssessedLine(r))}</p>`);
   const comps = r.components;
@@ -439,9 +451,11 @@ function details(r: ReportJson): string {
   out.push(`</tbody></table><p class="small">Repo level: ${esc(levelResult({ level: noResults ? null : r.maturity.level, couldBe: null, unproven: r.maturity.unproven, status: r.maturity.status }, (l) => `${l} ${r.scale[l].name}`))}. ${esc(r.maturity.rule)}</p>`);
   const unowned = unownedLine(r);
   if (unowned) out.push(`<p class="small"><strong>Unowned code share:</strong> ${esc(unowned)}.</p>`);
+  const kinds = archetypeLine(r);
+  if (kinds) out.push(`<p class="small">${esc(kinds)}</p>`);
   const reach = faultReachLine(r);
   if (reach) out.push(`<p class="small">${esc(reach)}</p>`);
-  if (r.maturity.capReasons.length) out.push(`<p class="small">${esc(r.maturity.unproven ? "What keeps Level 1 unproven on this machine:" : `What holds the repo at Level ${r.maturity.level ?? 0}:`)}</p><ul class="small">${r.maturity.capReasons.map((c) => `<li>${c.component === "*" ? "Repo" : `<code>${esc(c.component)}</code>`}: ${esc(c.label)}, ${esc(stateWord(c.state))} (${esc(c.reason)}).</li>`).join("")}</ul>`);
+  if (r.maturity.capReasons.length) out.push(`<p class="small">${esc(r.maturity.status === "undetermined" ? "What keeps Level 1 undetermined:" : r.maturity.unproven ? "What keeps Level 1 unproven on this machine:" : `What holds the repo at Level ${r.maturity.level ?? 0}:`)}</p><ul class="small">${r.maturity.capReasons.map((c) => `<li>${c.component === "*" ? "Repo" : `<code>${esc(c.component)}</code>`}: ${esc(c.label)}, ${esc(stateWord(c.state))} (${esc(c.reason)}).</li>`).join("")}</ul>`);
   out.push(`<p class="small"><strong>Standard level:</strong> ${esc(r.details.levelRules.level1)}. ${esc(r.details.levelRules.level2)}.${r.details.levelRules.scenarios.map((s) => ` <strong>${esc(s.label)} scenario:</strong> ${esc(s.bar)}.`).join("")}</p>`);
   const oc = r.details.outcomes;
   out.push(`<h3>Agent PR outcomes</h3>`);
@@ -475,7 +489,7 @@ function details(r: ReportJson): string {
     const where = `${e.where}${typeof e.durationMs === "number" ? `, ${fmtDuration(e.durationMs)}` : ""}`;
     const rerun = e.repro && current ? `<details class="small"><summary>Rerun it</summary><code>${esc(e.repro)}</code></details>` : "";
     const ran = e.ran === e.summary ? `<span class="muted">${esc(where)}</span>` : `<code>${esc(e.ran)}</code><br><span class="small muted">${esc(where)}</span>${rerun}`;
-    const result = `<span class="${cls}"><strong>${esc(e.result)}</strong></span>: ${esc(e.summary)}`;
+    const result = `<span class="${cls}"><strong>${esc(e.result)}</strong></span>: ${inline(e.summary)}`;
     out.push(`<tr id="${esc(e.id)}"${current ? "" : ' class="muted"'}><td><code class="id">${esc(e.id)}</code></td><td><code class="id">${esc(e.check)}</code></td><td>${esc(e.component ?? "repo")}</td><td>${ran}</td><td>${current ? result : `superseded by <a href="#${esc(e.supersededBy!)}"><code class="id">${esc(e.supersededBy!)}</code></a>; was ${result}`}</td></tr>`);
   }
   out.push(`</tbody></table><p class="small muted">Evidence strength, weakest to strongest: stated in docs, read from files, ran on host, ran in a clean container or on a disposable VM, confirmed by outcomes. A check passes only at its required strength.${evidenceLog(r).some(({ row, current }) => row.repro && current) ? ` ${esc(RERUN_NOTE)}` : ""}</p></section>`);
@@ -484,7 +498,7 @@ function details(r: ReportJson): string {
 
 // Provenance, integrity and eval-mode notes: complete, but nothing here asks the reader to act.
 function about(r: ReportJson): string {
-  const fromFile = r.details.outcomes !== null && r.details.outcomes.source !== "GitHub through gh";
+  const fromFile = r.details.outcomes !== null && r.details.outcomes.source === "a recorded PR file";
   const lines: string[] = [];
   if (r.audit.seedPinned) lines.push("Eval run with a pinned seed; not a production result.");
   if (r.audit.clockPinned) lines.push("Eval run with its clock set by SA_READINESS_NOW; not a production result.");

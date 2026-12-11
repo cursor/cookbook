@@ -134,7 +134,7 @@ export interface LedgerEntry {
   ciAtHeadVerified?: boolean;
   outcomes?: {
     window: string;
-    source?: "gh" | "file";
+    source?: "gh" | "origin" | "file";
     agent?: { opened: number; merged: number };
     control?: { opened: number; merged: number };
     byComponent?: Record<string, { opened: number; merged: number }>;

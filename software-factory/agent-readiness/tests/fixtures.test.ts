@@ -24,7 +24,7 @@ function loadAuditAndReport(repo: string): { audit: Audit; report: ReportJson } 
   return { audit, report };
 }
 
-describe("Wave 4B field-test regression and fast-mode check parity fixtures", () => {
+describe("field-test regression and fast-mode check parity fixtures", () => {
   test("mutating-cli-help verifies mutating CLI snippets safely via cli-help-verified without executing writes", () => {
     const repo = materialize("mutating-cli-help");
     try {

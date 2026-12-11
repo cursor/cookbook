@@ -15,8 +15,8 @@ Level ladder: 0 Not bootable → 1 Bootable → 2 Verifiable → 3 Delegable →
 No level is marked: this audit couldn't give one.
 
 - **Components ready for agents:** 0 of 1. Level 2 needs 1 of 1.
-- **Agent PRs that pass CI the first time:** not measured. Not measured yet: give the audit read access to pull requests, then rerun it to measure this.
-- **Recent changes in components not yet proven at Level 2:** 100%. Proving Level 1 needs a clean container or a disposable VM; counting the last 90 days.
+- **Agent PRs that pass CI the first time:** not measured. Give the audit read access to pull requests, then rerun it to measure this.
+- **Recent changes in components not yet proven at Level 2:** 100%. Proving Level 1 needs a clean container or a disposable VM; no commits in the last 90 days (equal-weight share).
 
 <details><summary>What this audit assumed</summary>
 
@@ -46,7 +46,7 @@ No actions are open: nothing in the repo blocks Level 1. Proving it needs a reru
 
 Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment.
 
-Its steps are added once the level below it is reached.
+Steps appear once a component can be assessed.
 
 ### Level 2, verifiable (later)
 
@@ -62,7 +62,7 @@ Level 3 means: level 2 plus scored held-out real-change verification (Q6, >= 10 
 
 ### Level 4, scalable (later)
 
-Level 4 means: level 3 held across two contiguous 28-day ci-attested ledger windows with weekly rechecks while agent PR volume at least doubled with Newcombe-Wilson control-group parity, review-capacity and revert guards, worktree/port isolation, and any optional sealed team targets met. Level 3 is scored on held-out Q6 (>= 10 tasks), Path A API fidelity, breaking-change diffs, blast-radius controls, CI-at-HEAD parity, a ci-attested seal, a recorded owner and 14-day revert rate <= 5%; Level 4 adds two contiguous 28-day ci-attested ledger windows with weekly rechecks, >= 2x agent PR volume and Newcombe-Wilson control-group parity; agent PRs are the ones the outcomes step's filter matches (`readiness outcomes`).
+Level 4 means: level 3 held across two contiguous 28-day ci-attested ledger windows with weekly rechecks while agent PR volume at least doubled with Newcombe-Wilson control-group parity, review-capacity and revert guards, worktree/port isolation, and any optional sealed team targets met.
 
 Its steps are added once the level below it is reached.
 
@@ -78,9 +78,9 @@ Confidence: low (a check that decides Level 1 was blocked on this machine).
 
 - **Components ready for agents:** 0 of 1. Level 2 needs 1 of 1.
 - **Agent PRs that pass CI the first time:** not measured. The audit needs read access to pull requests to compare agent PRs with other PRs.
-- **Recent changes in components not yet proven at Level 2:** 100%. Proving Level 1 needs a clean container or a disposable VM; counting the last 90 days.
+- **Recent changes in components not yet proven at Level 2:** 100%. Proving Level 1 needs a clean container or a disposable VM; no commits in the last 90 days (equal-weight share).
 
-The level covers 1 component.
+The level covers 1 component. No commits touched the repo in the last 90 days, so component shares are weighted equally.
 
 ### Everything we checked, and why
 
@@ -88,19 +88,19 @@ The level covers 1 component.
 |---|---|---|---|
 | Components and where changes land (`scope.profile`) | Levels follow the work, so the audit finds each package, its archetype, and its share of recent changes. | 1 component found, 1 assessed |  |
 | Agent assets in the repo (`scope.agent_assets`) | Shows what agent setup already exists and who maintains it. Not scored. | 1 asset, 1 author |  |
-| Setup works from a clean checkout (`bootstrap.cold_replay`) | Every agent starts from a clean checkout, so setup that only works on a prepared machine breaks every agent run. In the BootstrapAgent study, a reusable, verified setup cut later agents' token use by 25.9% and build time by 22.3%. Measured on the study's benchmark repositories. ([source](https://arxiv.org/abs/2605.15815)) | blocked on this machine: healthy-node | `ev-002`, `ev-003`, `ev-004`, `ev-006`, `ev-007`, `ev-008` |
-| Build, lint, type-check and test commands pass (`verify.canonical_interface`) | Agents need one known way to check their own work; a type-check counts only once it fails on type errors planted across up to 3 directories, and lint counts only once it fails on a planted violation. | blocked on this machine: healthy-node | `ev-005`, `ev-006`, `ev-007` |
-| Tests catch planted faults (`verify.behavioral_oracle`) | Green tests aren't proof that a change is right; calibrated batch-only fault planting with a 25% fresh-salt slice and stratified sampling tests real behavioral catch rate. OpenAI estimated about 30% of SWE-Bench Pro's 731 public tasks were broken, including low-coverage tests that let incomplete fixes pass. An audit of one benchmark, not of customer repositories. ([source](https://openai.com/index/separating-signal-from-noise-coding-evaluations)) | healthy-node: tests must pass cleanly before faults can be planted | `ev-009` |
+| Setup works from a clean checkout (`bootstrap.cold_replay`) | Every agent starts from a clean checkout, so setup that only works on a prepared machine breaks every agent run. In the BootstrapAgent study, a reusable, verified setup cut later agents' token use by 25.9% and build time by 22.3%. Measured on the study's benchmark repositories. ([source](https://arxiv.org/abs/2605.15815)) | blocked on this machine: healthy-node | `ev-002`, `ev-004`, `ev-005`, `ev-007`, `ev-008`, `ev-009` |
+| Build, lint, type-check and test commands pass (`verify.canonical_interface`) | Agents need one known way to check their own work; a type-check counts only once it fails on type errors planted across up to 3 directories, and lint counts only once it fails on a planted violation. | blocked on this machine: healthy-node | `ev-006`, `ev-007`, `ev-008` |
+| Tests catch planted faults (`verify.behavioral_oracle`) | Green tests aren't proof that a change is right; calibrated batch-only fault planting with a 25% fresh-salt slice and stratified sampling tests real behavioral catch rate. OpenAI estimated about 30% of SWE-Bench Pro's 731 public tasks were broken, including low-coverage tests that let incomplete fixes pass. An audit of one benchmark, not of customer repositories. ([source](https://openai.com/index/separating-signal-from-noise-coding-evaluations)) | healthy-node: tests must pass cleanly before faults can be planted | `ev-010` |
 | Agent instructions are accurate (`context.instructions_verified`) | Agents follow AGENTS.md, rules and skills literally, so a stale command costs more than a missing one. No outcome study yet measures how much these files help. | 2 of 5 instruction items check out, 3 not run |  |
 | Normal work needs no production access (`safety.execution_boundary`) | Agents run with whatever access setup gives them, so normal work must never need production credentials. | passed | `ev-001` |
-| Emulated backing services are offline and resettable (`service.emulated_deps`) | Mocked-only unit tests let broken database, cache, and queue integrations pass; two consecutive clean offline runs against local emulated services prove resettable state. | passed: healthy-node |  |
-| External API calls use local offline stubs (`service.offline_stubs`) | Default test suites must stay 100% offline with zero public egress, using local stubs such as WireMock, Prism, MSW, or VCR. | passed: healthy-node |  |
-| Service boots offline and passes a live smoke check (`service.boot_smoke`) | Unit tests can pass while the service fails to start or serve requests; booting offline, passing readiness, running a smoke path, and tearing down cleanly proves runtime health. | passed: healthy-node |  |
-| Migrations and API contracts validate cleanly (`service.migrations_and_contracts`) | Applying migrations from an empty emulated database and validating OpenAPI, Protobuf, GraphQL, or JSON Schema specs catches schema drift before merge. | passed: healthy-node |  |
+| Emulated backing services are offline and resettable (`service.emulated_deps`) | Mocked-only unit tests let broken database, cache, and queue integrations pass; two consecutive clean offline runs against local emulated services prove resettable state. | exempt (library): healthy-node |  |
+| External API calls use local offline stubs (`service.offline_stubs`) | Default test suites must stay 100% offline with zero public egress, using local stubs such as WireMock, Prism, MSW, or VCR. | exempt (library): healthy-node |  |
+| Service boots offline and passes a live smoke check (`service.boot_smoke`) | Unit tests can pass while the service fails to start or serve requests; booting offline, passing readiness, running a smoke path, and tearing down cleanly proves runtime health. | exempt (library): healthy-node |  |
+| Migrations and API contracts validate cleanly (`service.migrations_and_contracts`) | Applying migrations from an empty emulated database and validating OpenAPI, Protobuf, GraphQL, or JSON Schema specs catches schema drift before merge. | exempt (library): healthy-node |  |
 | Tests catch faults on recent real changes (Q6) (`verify.held_out_changes`) | Synthetic faults alone cannot verify real-world change coverage; scored held-out Q6 checks at least 10 recent production changes with change-level bootstrap bounds and 5 clean HEAD runs. | not yet measured: healthy-node |  |
-| External API stubs match pinned upstream contracts (`api.external_fidelity`) | Local stubs drift from real upstream APIs over time; Path A contract-pinned emulation and spec-drift verification keep offline mocks honest. | passed: healthy-node |  |
-| Exposed APIs have no unannounced breaking changes (`api.breaking_diff`) | Autonomous edits can accidentally break API consumers unless OpenAPI, Protobuf, GraphQL, or JSON Schema diffs check backward compatibility. | passed: healthy-node |  |
-| Programmatic blast-radius controls are enforced (`safety.blast_radius`) | Delegated agent PRs require mechanical guardrails: branch protection, CODEOWNERS over sensitive paths, and minimal CI permissions with OIDC. | branch protection unknown; 2 sensitive path(s) uncovered in CODEOWNERS; CI permissions/OIDC not_met |  |
+| External API stubs match pinned upstream contracts (`api.external_fidelity`) | Local stubs drift from real upstream APIs over time; Path A contract-pinned emulation and spec-drift verification keep offline mocks honest. | exempt (library): healthy-node |  |
+| Exposed APIs have no unannounced breaking changes (`api.breaking_diff`) | Autonomous edits can accidentally break API consumers unless OpenAPI, Protobuf, GraphQL, or JSON Schema diffs check backward compatibility. | exempt (library): healthy-node |  |
+| Programmatic blast-radius controls are enforced (`safety.blast_radius`) | Delegated agent PRs require mechanical guardrails: branch protection, CODEOWNERS over sensitive paths, and minimal CI permissions with OIDC. | branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met | `ev-003` |
 | Local checks match GitHub CI at HEAD (`verify.ci_parity`) | When local checks pass while CI at HEAD fails (or vice versa), agents cannot trust their local signal before opening a PR. | CI-at-HEAD parity hasn't been verified |  |
 
 Not assessed by this rubric version, which is different from unknown: the quality of error messages, how easily code can be found and controlled external-sandbox egress proxy for live third-party vendor APIs (planned for 0.4).
@@ -114,6 +114,8 @@ Repo shape: single. Each component gets one standard level; scenarios someone ad
 | `healthy-node` | `.` | Node | `package.json` | `package-lock.json` | 100% | Unproven on this machine (could be 1) |
 
 Repo level: Unproven on this machine (could be 1). The repo level is the lowest level among active components, the assessed components with at least 10% of changes over 90 days; a component joins or leaves that set only after two audits on the same side of the line, except that one the last audit didn't have joins at once; when no assessed component reaches 10%, the largest sets it; and components the audit can't assess never set it.
+
+Archetypes: healthy-node: library, exempt from the service checks (from the repo's structure: no server, app, or CLI entry points detected). Set components.<id>.archetype in .agent-readiness/policy.json to correct one.
 
 What keeps Level 1 unproven on this machine:
 
@@ -179,7 +181,7 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | healthy-node: tests catch faults on recent real changes (Q6) | not yet measured | nothing ran for it | not run | held-out Q6 real-change verification hasn't been measured | Level 3 needs it: tests catch faults on recent real changes (Q6) (Tests catch faults on recent real changes (Q6)). Not yet measured means the audit lacked an input the condition is measured from; that never counts against the repo. |
 | healthy-node: external API stubs match pinned upstream contracts (Path A) | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (healthy-node is a pure library) | Level 3 needs it: external API stubs match pinned upstream contracts (Path A) (External API stubs match pinned upstream contracts). Met means it ran at the strength the check requires and passed. |
 | healthy-node: exposed API specs pass breaking-change diff checks | met | archetype classification (library) | read from the audited commit's files, nothing ran | exempt: library_component (healthy-node is a pure library) | Level 3 needs it: exposed API specs pass breaking-change diff checks (Exposed APIs have no unannounced breaking changes). Met means it ran at the strength the check requires and passed. |
-| repo: branch protection, CODEOWNERS, and minimal CI permissions are enforced | not met | safety.blast_radius (not_met) | read from the audited commit's files, nothing ran | branch protection unknown; 2 sensitive path(s) uncovered in CODEOWNERS; CI permissions/OIDC not_met | Level 3 needs it: branch protection, CODEOWNERS, and minimal CI permissions are enforced (Programmatic blast-radius controls are enforced). Not met means it ran and failed, or the repo lacks what it needs. |
+| repo: branch protection, CODEOWNERS, and minimal CI permissions are enforced | not met | safety.blast_radius (not_met) | read from the audited commit's files, nothing ran | branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met | Level 3 needs it: branch protection, CODEOWNERS, and minimal CI permissions are enforced (Programmatic blast-radius controls are enforced). Not met means it ran and failed, or the repo lacks what it needs. |
 | repo: local checks agree with CI at HEAD | not yet measured | nothing ran for it | read from the audited commit's files, nothing ran | CI-at-HEAD parity hasn't been verified | Level 3 needs it: local checks agree with CI at HEAD (Local checks match GitHub CI at HEAD). Not yet measured means the audit lacked an input the condition is measured from; that never counts against the repo. |
 | repo: 14-day agent PR revert rate stays within ceiling | not yet measured | nothing ran for it | read from the audited commit's files, nothing ran | 14-day agent PR revert rate hasn't been measured | Level 3 needs it: 14-day agent PR revert rate stays within ceiling (Programmatic blast-radius controls are enforced). Not yet measured means the audit lacked an input the condition is measured from; that never counts against the repo. |
 | repo: worktree and port isolation holds under concurrent runs | met | worktree and port isolation scan | read from the audited commit's files, nothing ran | no fixed ports or machine-specific absolute paths in the setup and scripts | Level 4 needs it: worktree and port isolation holds under concurrent runs (Programmatic blast-radius controls are enforced). Met means it ran at the strength the check requires and passed. |
@@ -207,13 +209,14 @@ Every level, every unproven or not-assessed result and every finding, with what 
 |---|---|---|---|---|
 | `ev-001` | `safety.execution_boundary` | repo | (read from files) | pass: no blocking findings; 0 items listed for review |
 | `ev-002` | `bootstrap.cold_replay` | repo | (read from files) | pass: toolchain pinned in .nvmrc |
-| `ev-003` | `bootstrap.cold_replay` | repo | node --version && npm --version (not run) | blocked: doctor not run: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't  |
-| `ev-004` | `bootstrap.cold_replay` | repo | npm ci (not run) | blocked: install not run: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't |
-| `ev-005` | `verify.canonical_interface` | healthy-node | npm run lint (not run) | blocked: lint not run: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't al |
-| `ev-006` | `bootstrap.cold_replay` | healthy-node | npm run build (not run) | blocked: build not run: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't a |
-| `ev-007` | `bootstrap.cold_replay` | healthy-node | npm run test (not run) | blocked: test not run: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't al |
-| `ev-008` | `bootstrap.cold_replay` | healthy-node | the frozen install couldn't run on this machine (not run) | blocked: the frozen install couldn't run on this machine; blocked: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READ |
-| `ev-009` | `verify.behavioral_oracle` | healthy-node | (not run) | not_run: tests must pass cleanly before faults can be planted |
+| `ev-003` | `safety.blast_radius` | repo | (read from files) | fail: branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met |
+| `ev-004` | `bootstrap.cold_replay` | repo | node --version && npm --version (not run) | blocked: doctor not run: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container |
+| `ev-005` | `bootstrap.cold_replay` | repo | npm ci (not run) | blocked: install not run: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container |
+| `ev-006` | `verify.canonical_interface` | healthy-node | npm run lint (not run) | blocked: lint not run: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container |
+| `ev-007` | `bootstrap.cold_replay` | healthy-node | npm run build (not run) | blocked: build not run: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container |
+| `ev-008` | `bootstrap.cold_replay` | healthy-node | npm run test (not run) | blocked: test not run: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container |
+| `ev-009` | `bootstrap.cold_replay` | healthy-node | the frozen install couldn't run on this machine (not run) | blocked: the frozen install couldn't run on this machine; blocked: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo… |
+| `ev-010` | `verify.behavioral_oracle` | healthy-node | (not run) | not_run: tests must pass cleanly before faults can be planted |
 
 </details>
 
@@ -221,15 +224,15 @@ Evidence strength, weakest to strongest: stated in docs, read from files, ran on
 
 ## About this report
 
-Audited Oct 27, 2026 at 32729fb. Eval run with a pinned seed; not a production result. Eval run with its clock set by SA_READINESS_NOW; not a production result. Scripts match the agent-readiness-v0.3.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it.
+Audited Oct 27, 2026 at 32729fb. Eval run with a pinned seed; not a production result. Eval run with its clock set by SA_READINESS_NOW; not a production result. Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it.
 
 - **Audit:** aud-2026-10-27-32729fb-cc66
 - **Commit:** 32729fb (clean tree)
 - **Rubric:** 2027-01
 - **Permission tier:** local-exec
-- **Seal:** Scripts match the agent-readiness-v0.3.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it
+- **Seal:** Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** 320b954ddbeb
+- **Skill digest:** ec754f1e15dd
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** none: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container
 - **Stored in:** .agent-readiness/history/audits/aud-2026-10-27-32729fb-cc66

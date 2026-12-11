@@ -9,10 +9,10 @@
     "dirtyTree": false,
     "rubric": "2027-01",
     "tier": "local-exec",
-    "scriptsDigest": "320b954ddbeb3720d9a3a7d5398b519924cb0f4c4587b83a3a88a40521925f02",
+    "scriptsDigest": "ec754f1e15dd57c0a621bad30c2585841542b417a237c8156aa168b341dc8894",
     "seedPinned": true,
     "clockPinned": true,
-    "sealStatus": "Scripts match the agent-readiness-v0.3.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it",
+    "sealStatus": "Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it",
     "staleCopy": null,
     "previous": null,
     "storedAt": ".agent-readiness/history/audits/aud-2026-10-27-b246b91-3534",
@@ -158,7 +158,8 @@
     ],
     "environment": {
       "kind": "container",
-      "text": "docker container, node:22-bookworm; the network is on for the install and build and switched off for tests, type-checks and planted faults, so a test that needs the internet fails here"
+      "text": "docker container, node:22-bookworm; the network is on for the install and build and switched off for tests, type-checks and planted faults, so a test that needs the internet fails here",
+      "budgetComponentMinutes": 15
     },
     "toolchains": [
       {
@@ -198,7 +199,7 @@
           {
             "kind": "faithful_run",
             "place": "container",
-            "toolchain": "the audit's image, with no toolchain check",
+            "toolchain": "the toolchain check (`node --version && npm --version`) passed",
             "command": "manifest",
             "signature": "connection refused on port 5432 in a test run",
             "evidence": [
@@ -212,11 +213,6 @@
             "runs": [
               {
                 "network": "cut",
-                "result": "fail",
-                "cause": "service"
-              },
-              {
-                "network": "on",
                 "result": "fail",
                 "cause": "service"
               },
@@ -240,8 +236,13 @@
     "next": {
       "level": 1,
       "name": "Bootable",
-      "met": [],
-      "unmet": []
+      "met": [
+        "installs in a clean environment",
+        "builds in a clean environment"
+      ],
+      "unmet": [
+        "passes every test in a clean environment"
+      ]
     }
   },
   "components": {
@@ -274,7 +275,7 @@
               {
                 "kind": "faithful_run",
                 "place": "container",
-                "toolchain": "the audit's image, with no toolchain check",
+                "toolchain": "the toolchain check (`node --version && npm --version`) passed",
                 "command": "manifest",
                 "signature": "connection refused on port 5432 in a test run",
                 "evidence": [
@@ -295,11 +296,6 @@
                     "network": "on",
                     "result": "fail",
                     "cause": "service"
-                  },
-                  {
-                    "network": "on",
-                    "result": "fail",
-                    "cause": "service"
                   }
                 ],
                 "evidence": [
@@ -309,7 +305,15 @@
             ]
           }
         ],
-        "scenarios": []
+        "scenarios": [],
+        "archetype": {
+          "kind": "library",
+          "source": "structural",
+          "exempt": "library_component",
+          "signals": [
+            "no server, app, or CLI entry points detected"
+          ]
+        }
       },
       {
         "id": "shared",
@@ -356,7 +360,16 @@
         "scenarios": [],
         "faultReach": {
           "reached": 1,
+          "planted": 1,
           "total": 1
+        },
+        "archetype": {
+          "kind": "library",
+          "source": "structural",
+          "exempt": "library_component",
+          "signals": [
+            "no server, app, or CLI entry points detected"
+          ]
         }
       },
       {
@@ -380,7 +393,7 @@
             "condition": "faults",
             "label": "tests catch planted faults",
             "state": "not_met",
-            "reason": "caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2",
+            "reason": "caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; each ran only the tests that import its file; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2",
             "cite": "AR-01@0.5 Q3",
             "grounds": [
               {
@@ -422,7 +435,16 @@
         "scenarios": [],
         "faultReach": {
           "reached": 0,
+          "planted": 1,
           "total": 1
+        },
+        "archetype": {
+          "kind": "library",
+          "source": "structural",
+          "exempt": "library_component",
+          "signals": [
+            "no server, app, or CLI entry points detected"
+          ]
         }
       }
     ],
@@ -535,6 +557,8 @@
       "impact": 0.147,
       "effort": "small",
       "evidence": [
+        "ev-001",
+        "ev-002",
         "ev-003"
       ],
       "risk": {
@@ -548,14 +572,14 @@
       "title": "Make worker's tests catch wrong behavior",
       "startNow": false,
       "why": "The audit planted 10 faults in worker in a throwaway copy, and the tests caught 0.",
-      "movesTheNeedle": "Takes shared to Level 2, worker to Level 2 together with Fix the stale agent instructions. Changes in worker get a real pass-or-fail signal, so reviewers catch less by hand.",
+      "movesTheNeedle": "Takes shared to Level 2, worker to Level 2 together with Fix the stale agent instructions, covering 27% of recent changes. Changes in worker get a real pass-or-fail signal, so reviewers catch less by hand.",
       "watch": "Share of agent PRs touching worker where a reviewer requested changes. Now: 2 of 3 (too few for a rate), Sep 29 to Oct 27, 2026.",
       "research": "OpenAI estimated about 30% of SWE-Bench Pro's 731 public tasks were broken, including low-coverage tests that let incomplete fixes pass. An audit of one benchmark, not of customer repositories. https://openai.com/index/separating-signal-from-noise-coding-evaluations",
       "effortAndOwner": "Medium: tests in worker only. Component owner.",
       "decision": "What the untested behavior in packages/worker/src/retry.js should be",
-      "doneWhen": "An audit after the change rates worker's tests strong: at least 60% of planted faults caught, over enough faults to be sure.",
+      "doneWhen": "An audit after the change rates worker's tests strong: at least 65% of planted faults caught, over enough faults to be sure.",
       "dependsOn": [],
-      "impact": 0,
+      "impact": 0.265,
       "effort": "medium",
       "evidence": [
         "ev-024"
@@ -594,7 +618,7 @@
         "label": "3. Make worker's tests catch wrong behavior",
         "x": 0.49,
         "y": 0.75,
-        "impact": 0,
+        "impact": 0.265,
         "quadrant": "Do first",
         "itemId": "faults:worker"
       }
@@ -648,36 +672,8 @@
         }
       },
       {
-        "id": "safety.blast_radius:repo",
-        "order": 4,
-        "title": "Enforce branch protection, CODEOWNERS, and minimal CI permissions",
-        "status": "waiting",
-        "statusText": "waiting on step 2, 3 and 6",
-        "unlocks": "nothing on its own; first needs Set up the service the tests expect on port 5432 for agents in api and Fix the stale agent instructions and Make worker's tests catch wrong behavior",
-        "decision": null,
-        "level": 3,
-        "risk": {
-          "level": "high",
-          "rationale": "Missing branch protection, CODEOWNERS coverage, or minimal CI permissions expands the blast radius of delegated agent PRs."
-        }
-      },
-      {
-        "id": "faults:api",
-        "order": 5,
-        "title": "Check api's tests with planted faults",
-        "status": "waiting",
-        "statusText": "waiting on step 2",
-        "unlocks": "nothing on its own; first needs Set up the service the tests expect on port 5432 for agents in api",
-        "decision": "What the untested behavior in packages/api should be",
-        "level": 2,
-        "risk": {
-          "level": "high",
-          "rationale": "Weak fault detection (55% of recent changes) lets regressions pass green CI without catching them."
-        }
-      },
-      {
         "id": "faults:worker",
-        "order": 6,
+        "order": 4,
         "title": "Make worker's tests catch wrong behavior",
         "status": "next",
         "statusText": "next, alongside step 1",
@@ -690,11 +686,39 @@
         }
       },
       {
+        "id": "faults:api",
+        "order": 5,
+        "title": "Check api's tests with planted faults",
+        "status": "waiting",
+        "statusText": "waiting on step 2",
+        "unlocks": "nothing on its own; first needs Set up the service the tests expect on port 5432 for agents in api",
+        "decision": "What the untested behavior in packages/api should be",
+        "level": 2,
+        "risk": {
+          "level": "medium",
+          "rationale": "Behavioral fault verification has not run yet (55% of recent changes) because the test suite must pass cleanly first."
+        }
+      },
+      {
+        "id": "safety.blast_radius:repo",
+        "order": 6,
+        "title": "Enforce branch protection, CODEOWNERS, and minimal CI permissions",
+        "status": "waiting",
+        "statusText": "waiting on step 2, 3 and 4",
+        "unlocks": "nothing on its own; first needs Set up the service the tests expect on port 5432 for agents in api and Fix the stale agent instructions and Make worker's tests catch wrong behavior",
+        "decision": null,
+        "level": 3,
+        "risk": {
+          "level": "high",
+          "rationale": "Missing branch protection, CODEOWNERS coverage, or minimal CI permissions expands the blast radius of delegated agent PRs."
+        }
+      },
+      {
         "id": "revert_rate:repo",
         "order": 7,
         "title": "Bring agent PR 14-day revert rate within the Level 3 ceiling",
         "status": "waiting",
-        "statusText": "waiting on step 2, 3 and 6",
+        "statusText": "waiting on step 2, 3 and 4",
         "unlocks": "nothing on its own; first needs Set up the service the tests expect on port 5432 for agents in api and Fix the stale agent instructions and Make worker's tests catch wrong behavior",
         "decision": null,
         "level": 3,
@@ -830,10 +854,10 @@
         },
         "evidence": [
           "ev-005",
-          "ev-006",
           "ev-007",
-          "ev-012",
+          "ev-008",
           "ev-013",
+          "ev-014",
           "ev-015",
           "ev-016",
           "ev-017",
@@ -855,11 +879,11 @@
           "notRun": 0
         },
         "evidence": [
-          "ev-008",
           "ev-009",
           "ev-010",
-          "ev-012",
+          "ev-011",
           "ev-013",
+          "ev-014",
           "ev-015",
           "ev-019",
           "ev-020",
@@ -877,7 +901,7 @@
             "url": "https://openai.com/index/separating-signal-from-noise-coding-evaluations"
           }
         ],
-        "result": "api: tests must pass cleanly before faults can be planted; shared: caught 10 of 10 planted faults (faults planted in 1 of 1 source files); worker: caught 0 of 10 planted faults (faults planted in 0 of 1 source files)",
+        "result": "api: tests must pass cleanly before faults can be planted; shared: caught 10 of 10 planted faults (faults planted in 1 of 1 source file); worker: caught 0 of 10 planted faults (faults planted in 1 of 1 source file, 0 verified reached)",
         "ok": false,
         "counts": {
           "passed": 1,
@@ -906,6 +930,8 @@
           "skipped": 0
         },
         "evidence": [
+          "ev-001",
+          "ev-002",
           "ev-003",
           "ev-025",
           "ev-026"
@@ -932,7 +958,7 @@
         "name": "Emulated backing services are offline and resettable",
         "why": "Mocked-only unit tests let broken database, cache, and queue integrations pass; two consecutive clean offline runs against local emulated services prove resettable state.",
         "sources": [],
-        "result": "passed: api, shared and worker",
+        "result": "exempt (library): api, shared and worker",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -948,7 +974,7 @@
         "name": "External API calls use local offline stubs",
         "why": "Default test suites must stay 100% offline with zero public egress, using local stubs such as WireMock, Prism, MSW, or VCR.",
         "sources": [],
-        "result": "passed: api, shared and worker",
+        "result": "exempt (library): api, shared and worker",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -964,7 +990,7 @@
         "name": "Service boots offline and passes a live smoke check",
         "why": "Unit tests can pass while the service fails to start or serve requests; booting offline, passing readiness, running a smoke path, and tearing down cleanly proves runtime health.",
         "sources": [],
-        "result": "passed: api, shared and worker",
+        "result": "exempt (library): api, shared and worker",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -980,7 +1006,7 @@
         "name": "Migrations and API contracts validate cleanly",
         "why": "Applying migrations from an empty emulated database and validating OpenAPI, Protobuf, GraphQL, or JSON Schema specs catches schema drift before merge.",
         "sources": [],
-        "result": "passed: api, shared and worker",
+        "result": "exempt (library): api, shared and worker",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -1012,7 +1038,7 @@
         "name": "External API stubs match pinned upstream contracts",
         "why": "Local stubs drift from real upstream APIs over time; Path A contract-pinned emulation and spec-drift verification keep offline mocks honest.",
         "sources": [],
-        "result": "passed: api, shared and worker",
+        "result": "exempt (library): api, shared and worker",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -1028,7 +1054,7 @@
         "name": "Exposed APIs have no unannounced breaking changes",
         "why": "Autonomous edits can accidentally break API consumers unless OpenAPI, Protobuf, GraphQL, or JSON Schema diffs check backward compatibility.",
         "sources": [],
-        "result": "passed: api, shared and worker",
+        "result": "exempt (library): api, shared and worker",
         "ok": true,
         "counts": {
           "passed": 0,
@@ -1044,16 +1070,18 @@
         "name": "Programmatic blast-radius controls are enforced",
         "why": "Delegated agent PRs require mechanical guardrails: branch protection, CODEOWNERS over sensitive paths, and minimal CI permissions with OIDC.",
         "sources": [],
-        "result": "branch protection unknown; 3 sensitive path(s) uncovered in CODEOWNERS; CI permissions/OIDC not_met",
+        "result": "branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met",
         "ok": false,
         "counts": {
           "passed": 0,
-          "failed": 0,
+          "failed": 1,
           "blocked": 0,
           "undetermined": 0,
           "notRun": 0
         },
-        "evidence": []
+        "evidence": [
+          "ev-006"
+        ]
       },
       {
         "id": "verify.ci_parity",
@@ -1308,33 +1336,33 @@
         "id": "ev-001",
         "check": "context.instructions_verified",
         "component": null,
-        "ran": "AGENTS.md:7 `pnpm test`: uses pnpm, but the repo uses npm",
+        "ran": "AGENTS.md:7 pnpm test",
         "where": "read from files",
-        "result": "undetermined",
+        "result": "fail",
         "summary": "AGENTS.md:7 `pnpm test`: uses pnpm, but the repo uses npm",
         "durationMs": null,
         "repro": null,
-        "supersededBy": "ev-002"
+        "supersededBy": null
       },
       {
         "id": "ev-002",
         "check": "context.instructions_verified",
         "component": null,
-        "ran": "AGENTS.md:8 `docs/architecture.md`: docs/architecture.md doesn't exist",
+        "ran": "AGENTS.md:8 docs/architecture.md",
         "where": "read from files",
-        "result": "undetermined",
+        "result": "fail",
         "summary": "AGENTS.md:8 `docs/architecture.md`: docs/architecture.md doesn't exist",
         "durationMs": null,
         "repro": null,
-        "supersededBy": "ev-003"
+        "supersededBy": null
       },
       {
         "id": "ev-003",
         "check": "context.instructions_verified",
         "component": null,
-        "ran": ".cursor/skills/release-notes/SKILL.md:8 `npm run changelog`: no \"changelog\" script in package.json",
+        "ran": ".cursor/skills/release-notes/SKILL.md:8 npm run changelog",
         "where": "read from files",
-        "result": "undetermined",
+        "result": "fail",
         "summary": ".cursor/skills/release-notes/SKILL.md:8 `npm run changelog`: no \"changelog\" script in package.json",
         "durationMs": null,
         "repro": null,
@@ -1366,111 +1394,111 @@
       },
       {
         "id": "ev-006",
-        "check": "bootstrap.cold_replay",
+        "check": "safety.blast_radius",
         "component": null,
-        "ran": "node --version && npm --version",
-        "where": "ran in a clean container",
-        "result": "pass",
-        "summary": "doctor passed",
-        "durationMs": 96,
-        "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && node --version && npm --version'\\'''",
+        "ran": "branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met",
+        "where": "read from files",
+        "result": "fail",
+        "summary": "branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met",
+        "durationMs": null,
+        "repro": null,
         "supersededBy": null
       },
       {
         "id": "ev-007",
         "check": "bootstrap.cold_replay",
         "component": null,
-        "ran": "npm ci",
+        "ran": "node --version && npm --version",
         "where": "ran in a clean container",
         "result": "pass",
-        "summary": "install passed",
-        "durationMs": 317,
-        "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci'\\'''",
+        "summary": "doctor passed",
+        "durationMs": 151,
+        "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && node --version && npm --version'\\'''",
         "supersededBy": null
       },
       {
         "id": "ev-008",
+        "check": "bootstrap.cold_replay",
+        "component": null,
+        "ran": "npm ci",
+        "where": "ran in a clean container",
+        "result": "pass",
+        "summary": "install passed",
+        "durationMs": 506,
+        "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci'\\'''",
+        "supersededBy": null
+      },
+      {
+        "id": "ev-009",
         "check": "verify.canonical_interface",
         "component": "api",
         "ran": "npm run lint",
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 143,
+        "durationMs": 220,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run lint)'\\'''",
         "supersededBy": null
       },
       {
-        "id": "ev-009",
+        "id": "ev-010",
         "check": "verify.canonical_interface",
         "component": "shared",
         "ran": "npm run lint",
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 151,
+        "durationMs": 241,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/shared && npm run lint)'\\'''",
         "supersededBy": null
       },
       {
-        "id": "ev-010",
+        "id": "ev-011",
         "check": "verify.canonical_interface",
         "component": "worker",
         "ran": "npm run lint",
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 145,
+        "durationMs": 237,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/worker && npm run lint)'\\'''",
         "supersededBy": null
       },
       {
-        "id": "ev-011",
+        "id": "ev-012",
         "check": "bootstrap.cold_replay",
         "component": "api",
         "ran": "npm run test",
         "where": "ran in a clean container",
         "result": "fail",
         "summary": "test failed: connection refused on port 5432 (1 of 1 tests failed)",
-        "durationMs": 180,
+        "durationMs": 386,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run test)'\\'''",
-        "supersededBy": "ev-014"
+        "supersededBy": "ev-015"
       },
       {
-        "id": "ev-012",
+        "id": "ev-013",
         "check": "bootstrap.cold_replay",
         "component": "shared",
         "ran": "npm run test",
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "test passed (7 of 7 tests)",
-        "durationMs": 179,
+        "durationMs": 379,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/shared && npm run test)'\\'''",
         "supersededBy": null
       },
       {
-        "id": "ev-013",
+        "id": "ev-014",
         "check": "bootstrap.cold_replay",
         "component": "worker",
         "ran": "npm run test",
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "test passed (3 of 3 tests)",
-        "durationMs": 166,
+        "durationMs": 341,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/worker && npm run test)'\\'''",
         "supersededBy": null
-      },
-      {
-        "id": "ev-014",
-        "check": "bootstrap.cold_replay",
-        "component": "api",
-        "ran": "npm run test",
-        "where": "ran in a clean container",
-        "result": "fail",
-        "summary": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on",
-        "durationMs": 173,
-        "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run test)'\\'''",
-        "supersededBy": "ev-015"
       },
       {
         "id": "ev-015",
@@ -1480,7 +1508,7 @@
         "where": "ran in a clean container",
         "result": "fail",
         "summary": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on",
-        "durationMs": 178,
+        "durationMs": 362,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run test)'\\'''",
         "supersededBy": null
       },
@@ -1572,10 +1600,10 @@
         "id": "ev-023",
         "check": "verify.behavioral_oracle",
         "component": "shared",
-        "ran": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); a comment added to packages/shared/src/money.js left the tests passing",
+        "ran": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); each ran only the tests that import its file; a comment added to packages/shared/src/money.js left the tests passing",
         "where": "ran in a clean container",
         "result": "pass",
-        "summary": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); a comment added to packages/shared/src/money.js left the tests passing",
+        "summary": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); each ran only the tests that import its file; a comment added to packages/shared/src/money.js left the tests passing",
         "durationMs": null,
         "repro": null,
         "supersededBy": null
@@ -1584,10 +1612,10 @@
         "id": "ev-024",
         "check": "verify.behavioral_oracle",
         "component": "worker",
-        "ran": "caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2",
+        "ran": "caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; each ran only the tests that import its file; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2",
         "where": "ran in a clean container",
         "result": "fail",
-        "summary": "caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2",
+        "summary": "caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; each ran only the tests that import its file; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2",
         "durationMs": null,
         "repro": null,
         "supersededBy": null
@@ -1600,7 +1628,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": ".cursor/rules/style.mdc:6 `npm run lint -w api` replays",
-        "durationMs": 128,
+        "durationMs": 240,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && npm run lint -w api'\\'''",
         "supersededBy": null
       },
@@ -1612,7 +1640,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "AGENTS.md:6 `npm run test -w shared` replays",
-        "durationMs": 162,
+        "durationMs": 347,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && npm run test -w shared'\\'''",
         "supersededBy": null
       }
@@ -1636,7 +1664,7 @@
       },
       {
         "label": "Seal",
-        "value": "Scripts match the agent-readiness-v0.3.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it"
+        "value": "Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it"
       },
       {
         "label": "Integrity",
@@ -1644,7 +1672,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "320b954ddbeb"
+        "value": "ec754f1e15dd"
       },
       {
         "label": "Planted faults",
@@ -1700,7 +1728,7 @@
       "result": "Level 1",
       "ran": "`node --version && npm --version` (pass), `npm ci` (pass), `npm run lint` in `packages/worker` (pass) and `npm run test` in `packages/worker` (pass)",
       "where": "in a clean docker container (node:22-bookworm)",
-      "happened": "Held at Level 1 by tests catch planted faults: not met (caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2) and agent instructions are accurate: not met (3 of 7 instruction items are wrong)",
+      "happened": "Held at Level 1 by tests catch planted faults: not met (caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; each ran only the tests that import its file; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2) and agent instructions are accurate: not met (3 of 7 instruction items are wrong)",
       "rule": "Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate, normal work needs no production access, a frozen install reproduces the lockfile, emulated backing services pass two consecutive resettable offline runs, external API calls use local offline stubs with zero public egress, the service boots offline, passes readiness, runs a smoke path, and exits cleanly and database migrations apply cleanly and API specs validate with zero drift. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets."
     },
     {
@@ -1776,7 +1804,7 @@
       "kind": "condition",
       "subject": "repo: agent instructions are accurate",
       "result": "not met",
-      "ran": ".cursor/skills/release-notes/SKILL.md:8 `npm run changelog`: no \"changelog\" script in package.json, `npm run lint -w api` (pass) and `npm run test -w shared` (pass)",
+      "ran": "`AGENTS.md:7 pnpm test` (fail), `AGENTS.md:8 docs/architecture.md` (fail), `.cursor/skills/release-notes/SKILL.md:8 npm run changelog` (fail), `npm run lint -w api` (pass), and 1 more",
       "where": "read from the audited commit's files, nothing ran and in a clean docker container (node:22-bookworm)",
       "happened": "3 of 7 instruction items are wrong",
       "rule": "Level 2 needs it: agent instructions are accurate (Agent instructions are accurate). Not met means it ran and failed, or the repo lacks what it needs.",
@@ -1878,7 +1906,7 @@
       "result": "not met",
       "ran": "safety.blast_radius (not_met)",
       "where": "read from the audited commit's files, nothing ran",
-      "happened": "branch protection unknown; 3 sensitive path(s) uncovered in CODEOWNERS; CI permissions/OIDC not_met",
+      "happened": "branch protection unknown; no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml); CI permissions/OIDC not met",
       "rule": "Level 3 needs it: branch protection, CODEOWNERS, and minimal CI permissions are enforced (Programmatic blast-radius controls are enforced). Not met means it ran and failed, or the repo lacks what it needs.",
       "cite": "AR-01@0.5 Q5"
     },
@@ -1976,9 +2004,9 @@
       "kind": "condition",
       "subject": "shared: tests catch planted faults",
       "result": "met",
-      "ran": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); a comment added to packages/shared/src/money.js left the tests passing",
+      "ran": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); each ran only the tests that import its file; a comment added to packages/shared/src/money.js left the tests passing",
       "where": "in a clean docker container (node:22-bookworm)",
-      "happened": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); a comment added to packages/shared/src/money.js left the tests passing",
+      "happened": "caught 10 of 10 planted faults (100%): strong, at least 72% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); each ran only the tests that import its file; a comment added to packages/shared/src/money.js left the tests passing",
       "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails.",
       "cite": "AR-01@0.5 Q3"
     },
@@ -2116,9 +2144,9 @@
       "kind": "condition",
       "subject": "worker: tests catch planted faults",
       "result": "not met",
-      "ran": "caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2",
+      "ran": "caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; each ran only the tests that import its file; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2",
       "where": "in a clean docker container (node:22-bookworm)",
-      "happened": "caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2",
+      "happened": "caught 0 of 10 planted faults (0%): weak, at most 28% with 97.5% confidence; each ran only the tests that import its file; a comment added to packages/worker/src/retry.js left the tests passing; missed: change_constant at packages/worker/src/retry.js:43, change_constant at packages/worker/src/retry.js:32, change_constant at packages/worker/src/retry.js:16, negate_condition at packages/worker/src/retry.js:26, boundary_flip at packages/worker/src/retry.js:9, change_constant at packages/worker/src/retry.js:44, boundary_flip at packages/worker/src/retry.js:26, change_constant at packages/worker/src/retry.js:53, change_constant at packages/worker/src/retry.js:54, boundary_flip at packages/worker/src/retry.js:2",
       "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Not met means it ran and failed, or the repo lacks what it needs. Tests run with the container's network switched off, so a test that needs the internet fails.",
       "cite": "AR-01@0.5 Q3"
     },

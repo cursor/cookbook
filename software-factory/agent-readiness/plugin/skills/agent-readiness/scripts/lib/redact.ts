@@ -61,7 +61,19 @@ export const EXAMPLE_KEYS = new Set([
   "je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY",
 ]);
 
-export const ASSIGNMENT = /\b(api[_-]?key|secret|token|password|passwd)\b\s*[:=]\s*["']([^"'\s]{12,})["']/gi;
+// Match key = "val", key: "val", or "key": "val" with matching value quotes, without letting a
+// closing quote on a UI label (e.g. minified JS `"Password:"),h?E.a.createElement("`) span into code.
+export const ASSIGNMENT = /(?<![A-Za-z0-9_])(?:(["'])(api[_-]?key|secret|token|password|passwd)\1|(?<!["'])(api[_-]?key|secret|token|password|passwd)\b)\s*[:=]\s*(["'])([^"'\s]{12,})\4/gi;
+// Minified JS/TS code sitting between a closing label quote and the next string literal
+// (e.g. `"Enter Password:"),h?E.a.createElement("input"` -> `),h?E.a.createElement(`).
+const CLOSING_QUOTE_CODE = /^[)\]}][,;:)?.+\-*/&|!]|^[),;].*\(/;
+
+export function assignmentMatch(m: RegExpExecArray): { key: string; value: string } | null {
+  const key = m[2] ?? m[3];
+  const value = m[5];
+  if (!key || !value || CLOSING_QUOTE_CODE.test(value)) return null;
+  return { key, value };
+}
 // A .env line, shell export or Compose environment entry: `API_KEY=abc...`, `export DB_PASSWORD=...`,
 // `JWT_SECRET="..."`, `- SECRET_KEY=...`, `JWT_SECRET: "..."`. None puts spaces around `=`; code and
 // Terraform (`X_API_KEY = local.arn`) do. A leading `#` covers a commented line and the TAP output of
@@ -115,8 +127,34 @@ export function describesItself(value: string): boolean {
   return words.some((w) => SELF_DESC_WORD.test(w.toLowerCase()));
 }
 
+// A value a template or the shell fills in when it runs, so not a literal at all: a Go, Jinja or
+// Handlebars expression (`{{.Env.MACOS_SIGN_PASSWORD}}`), a closed command substitution, or a path
+// built from an environment variable (`$KEY_DIR/private-key.pem`). Anchored to the whole value so a
+// literal secret that merely contains `{{...}}` or starts with `$p:` is still flagged and redacted.
+export const RUNTIME_VALUE = /^(?:\s*\{\{\s*[^}\s][^}]*\}\}\s*|\$\([^()\n]+\)|\$(?:\{[A-Za-z_]\w*\}|[A-Z_][A-Z0-9_]+)(?:\/[\w./${}-]+)?)$/;
+
+// URL route paths (e.g. '/login/forgot_password/', '/auth/reset-password/:token', '/api/v1/auth')
+// are application routes, not credentials. Require pure lowercase word/version/param segments so
+// mixed-case or random alphanumeric secrets starting with `/` are never exempted.
+const ROUTE_PATH = /^\/(?:[a-z][a-z_-]*|v\d+|:[a-z][a-z0-9_]*)(?:\/(?:[a-z][a-z_-]*|v\d+|:[a-z][a-z0-9_]*))+\/?$/;
+
+// JSON Schema / API schema type descriptors (e.g. "non-empty-string", "nullable-string") that name
+// a field's value type rather than holding a literal credential.
+const SCHEMA_TYPE_DESCRIPTOR = /^(?:(?:non[-_]?empty|nullable|optional|trimmed|lowercase|uppercase|hex|base64|uuid|ascii|utf8|secret)[-_])?(?:string|boolean|integer|number|object|array)$/i;
+
+// UI theme / CSS transition token identifiers assigned to `token` (e.g. `token: "userMessageText"`,
+// `token = "movement-drawer"`) and non-ASCII localized UI labels (e.g. `apiKey: "API-Schlüssel"`).
+function isUiTokenOrLabel(name: string, value: string): boolean {
+  if (/[^\x00-\x7F]/.test(value) && !/\d/.test(value) && value.length <= 40) return true;
+  if (name.toLowerCase() === "token" && value.length <= 32) {
+    if (/^[a-z]{2,}(?:[A-Z][a-z]{1,})+$/.test(value)) return true;
+    if (/^[a-z]{2,}(?:-[a-z]{2,})+$/.test(value)) return true;
+  }
+  return false;
+}
+
 export function placeholderValue(name: string, value: string): boolean {
-  return PLACEHOLDER.test(value) || REDACTED.test(value) || STYLE_DESCRIPTOR.test(value) || namesItself(name, value);
+  return PLACEHOLDER.test(value) || RUNTIME_VALUE.test(value) || REDACTED.test(value) || STYLE_DESCRIPTOR.test(value) || SCHEMA_TYPE_DESCRIPTOR.test(value) || ROUTE_PATH.test(value) || namesItself(name, value) || isUiTokenOrLabel(name, value);
 }
 
 export function isSecretEnvAssignmentName(name: string): boolean {
@@ -149,7 +187,11 @@ export function redact(text: string, extraValues: string[] = []): string {
     if (value && value.length >= 4) out = out.split(value).join("[redacted:env]");
   }
   for (const p of PATTERNS) out = out.replace(p.re, (whole) => (!p.keyShaped || p.keyShaped(whole) ? `[redacted:${p.type}]` : whole));
-  out = out.replace(ASSIGNMENT, (whole, key: string, value: string) => (placeholderValue(key, value) ? whole : whole.replace(value, "[redacted:secret]")));
+  out = out.replace(ASSIGNMENT, (whole, _kq: string | undefined, k1: string | undefined, k2: string | undefined, _vq: string, value: string) => {
+    const key = k1 ?? k2 ?? "";
+    if (!key || CLOSING_QUOTE_CODE.test(value) || placeholderValue(key, value)) return whole;
+    return whole.replace(value, "[redacted:secret]");
+  });
   out = out.replace(ENV_IN_OUTPUT, (whole, head: string, name: string, quote: string | undefined, quoted: string | undefined, _bare: string, bare: string | undefined) => {
     const value = quoted ?? bare ?? "";
     return envSecret(name, value) ? `${head}${quote ?? ""}[redacted:secret]${quote ?? ""}` : whole;
@@ -173,6 +215,57 @@ export function proxyPasswords(env: Record<string, string | undefined>, names: s
   });
 }
 
+// Extracts Go `--- FAIL:` failure blocks (header + indented assertion lines) so trailing passing
+// output in verbose `go test -v` runs never pushes the actual failure assertions out of `tail()`.
+function extractGoFailBlocks(text: string, maxBudget: number): string {
+  const lines = text.split("\n");
+  const blocks: string[] = [];
+  let used = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s*)--- FAIL: (\S+)/);
+    if (!m) continue;
+    const indent = m[1].length;
+    const testName = m[2];
+    const pre: string[] = [];
+    for (let k = i - 1; k >= Math.max(0, i - 12); k--) {
+      const prev = lines[k];
+      if (/^\s*--- (?:PASS|FAIL|SKIP)/.test(prev)) break;
+      if (/^\s*=== (?:RUN|PAUSE|CONT|NAME)/.test(prev)) {
+        if (prev.includes(testName)) pre.unshift(prev);
+        break;
+      }
+      if (!prev.trim() || (prev.match(/^\s*/)?.[0].length ?? 0) > indent) {
+        pre.unshift(prev);
+      } else {
+        break;
+      }
+    }
+    const chunk: string[] = [...pre, lines[i]];
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j];
+      if (/^\s*(?:=== (?:RUN|PAUSE|CONT|NAME)|--- (?:PASS|FAIL|SKIP))/.test(l)) break;
+      if (l.trim() && (l.match(/^\s*/)?.[0].length ?? 0) <= indent && !/^\s*FAIL\b/.test(l)) break;
+      chunk.push(l);
+      if (chunk.length >= 25) break;
+    }
+    const block = chunk.join("\n");
+    if (used + block.length + 1 > maxBudget) break;
+    blocks.push(block);
+    used += block.length + 1;
+  }
+  return blocks.join("\n");
+}
+
 export function tail(text: string, maxChars = 4000): string {
-  return text.length <= maxChars ? text : "…" + text.slice(text.length - maxChars);
+  if (text.length <= maxChars) return text;
+  if (/^\s*--- FAIL: /m.test(text)) {
+    const failBudget = Math.floor(maxChars * 0.6);
+    const failBlocks = extractGoFailBlocks(text, failBudget);
+    const tailSlice = text.slice(text.length - maxChars);
+    if (failBlocks && !tailSlice.includes(failBlocks.split("\n")[0])) {
+      const rem = Math.max(0, maxChars - failBlocks.length - 6);
+      return rem > 0 ? `${failBlocks}\n…\n${text.slice(text.length - rem)}` : failBlocks.slice(0, maxChars);
+    }
+  }
+  return "…" + text.slice(text.length - maxChars);
 }

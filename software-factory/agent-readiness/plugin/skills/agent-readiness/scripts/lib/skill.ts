@@ -113,13 +113,84 @@ export interface ServiceDef {
   port: number;
 }
 
+const PG_RESOLVE_BIN = [
+  'PG_BIN="${PG_BIN:-}"',
+  'if [ -z "$PG_BIN" ]; then',
+  '  if command -v pg_ctl >/dev/null 2>&1; then',
+  '    PG_BIN="$(dirname "$(command -v pg_ctl)")"',
+  "  else",
+  "    for _pgd in /usr/lib/postgresql/*/bin; do",
+  '      if [ -x "$_pgd/pg_ctl" ]; then PG_BIN="$_pgd"; fi',
+  "    done",
+  "  fi",
+  "fi",
+].join("\n");
+
+const POSTGRES_START = [
+  PG_RESOLVE_BIN,
+  '[ -n "$PG_BIN" ] || { echo "Postgres binaries (initdb/pg_ctl) not found on PATH or /usr/lib/postgresql/*/bin" >&2; exit 1; }',
+  'PG_PORT="${PGPORT:-5432}"',
+  "mkdir -p /tmp/readiness-pgdata",
+  'if [ "$(id -u)" = "0" ] && id postgres >/dev/null 2>&1; then',
+  "  chown -R postgres:postgres /tmp/readiness-pgdata",
+  "  if [ ! -s /tmp/readiness-pgdata/PG_VERSION ]; then",
+  "    su -s /bin/sh postgres -c \"'$PG_BIN/initdb' -D /tmp/readiness-pgdata -U postgres -A trust >/dev/null\"",
+  "  fi",
+  '  if ! "$PG_BIN/pg_isready" -q -h 127.0.0.1 -p "$PG_PORT" >/dev/null 2>&1; then',
+  "    su -s /bin/sh postgres -c \"'$PG_BIN/pg_ctl' -D /tmp/readiness-pgdata -l /tmp/readiness-pgdata/postgres.log -o '-k /tmp/readiness-pgdata -h 127.0.0.1 -p $PG_PORT' start >/dev/null\"",
+  "  fi",
+  "else",
+  "  if [ ! -s /tmp/readiness-pgdata/PG_VERSION ]; then",
+  '    "$PG_BIN/initdb" -D /tmp/readiness-pgdata -U postgres -A trust >/dev/null',
+  "  fi",
+  '  if ! "$PG_BIN/pg_isready" -q -h 127.0.0.1 -p "$PG_PORT" >/dev/null 2>&1; then',
+  '    "$PG_BIN/pg_ctl" -D /tmp/readiness-pgdata -l /tmp/readiness-pgdata/postgres.log -o "-k /tmp/readiness-pgdata -h 127.0.0.1 -p $PG_PORT" start >/dev/null',
+  "  fi",
+  "fi",
+].join("\n");
+
+const POSTGRES_STOP = [
+  PG_RESOLVE_BIN,
+  'if [ -n "$PG_BIN" ] && [ -f /tmp/readiness-pgdata/postmaster.pid ]; then',
+  '  if [ "$(id -u)" = "0" ] && id postgres >/dev/null 2>&1; then',
+  "    su -s /bin/sh postgres -c \"'$PG_BIN/pg_ctl' -D /tmp/readiness-pgdata stop -m fast >/dev/null 2>&1\" || true",
+  "  else",
+  '    "$PG_BIN/pg_ctl" -D /tmp/readiness-pgdata stop -m fast >/dev/null 2>&1 || true',
+  "  fi",
+  "fi",
+].join("\n");
+
+const MYSQL_START = [
+  'MYSQLD="$(command -v mariadbd 2>/dev/null || command -v mysqld 2>/dev/null || { [ -x /usr/sbin/mariadbd ] && echo /usr/sbin/mariadbd; } || { [ -x /usr/sbin/mysqld ] && echo /usr/sbin/mysqld; } || true)"',
+  '[ -n "$MYSQLD" ] || { echo "MySQL/MariaDB server binary (mariadbd/mysqld) not found" >&2; exit 1; }',
+  'MYSQL_PORT="${MYSQL_PORT:-3306}"',
+  'MY_USER_FLAG=""',
+  'if [ "$(id -u)" = "0" ]; then MY_USER_FLAG="--user=root"; fi',
+  "mkdir -p /tmp/readiness-mysql",
+  "if [ ! -d /tmp/readiness-mysql/mysql ]; then",
+  "  if command -v mariadb-install-db >/dev/null 2>&1; then",
+  "    mariadb-install-db --no-defaults $MY_USER_FLAG --datadir=/tmp/readiness-mysql >/dev/null 2>&1",
+  "  elif command -v mysql_install_db >/dev/null 2>&1; then",
+  "    mysql_install_db --no-defaults $MY_USER_FLAG --datadir=/tmp/readiness-mysql >/dev/null 2>&1",
+  "  else",
+  '    "$MYSQLD" --no-defaults $MY_USER_FLAG --initialize-insecure --datadir=/tmp/readiness-mysql >/dev/null 2>&1',
+  "  fi",
+  "fi",
+  'if ! mysqladmin ping -h 127.0.0.1 -P "$MYSQL_PORT" --silent >/dev/null 2>&1 && ! mariadb-admin ping -h 127.0.0.1 -P "$MYSQL_PORT" --silent >/dev/null 2>&1; then',
+  '  nohup "$MYSQLD" --no-defaults $MY_USER_FLAG --datadir=/tmp/readiness-mysql --socket=/tmp/readiness-mysql/mysql.sock --pid-file=/tmp/readiness-mysql/mysqld.pid --bind-address=127.0.0.1 --port="$MYSQL_PORT" --skip-grant-tables >/tmp/readiness-mysql/mysqld.log 2>&1 &',
+  "fi",
+].join("\n");
+
+const MYSQL_STOP =
+  'mysqladmin --socket=/tmp/readiness-mysql/mysql.sock shutdown >/dev/null 2>&1 || mariadb-admin --socket=/tmp/readiness-mysql/mysql.sock shutdown >/dev/null 2>&1 || { [ -f /tmp/readiness-mysql/mysqld.pid ] && kill "$(cat /tmp/readiness-mysql/mysqld.pid)" >/dev/null 2>&1; } || true';
+
 const SERVICES: Record<string, ServiceDef> = {
   postgres: {
     key: "postgres",
     apt: "postgresql",
-    start: '$SUDO service postgresql start >/dev/null 2>&1 || $SUDO bash -c "pg_ctlcluster $(ls /etc/postgresql) main start"',
-    ready: "pg_isready -q -h 127.0.0.1",
-    stop: "$SUDO service postgresql stop >/dev/null 2>&1 || true",
+    start: POSTGRES_START,
+    ready: '"${PG_BIN:+$PG_BIN/}pg_isready" -q -h 127.0.0.1 -p "${PG_PORT:-${PGPORT:-5432}}"',
+    stop: POSTGRES_STOP,
     label: "Postgres",
     port: 5432,
   },
@@ -135,9 +206,9 @@ const SERVICES: Record<string, ServiceDef> = {
   mysql: {
     key: "mysql",
     apt: "default-mysql-server",
-    start: "$SUDO service mariadb start >/dev/null 2>&1 || $SUDO service mysql start >/dev/null 2>&1",
-    ready: "mysqladmin ping -h 127.0.0.1 --silent >/dev/null 2>&1",
-    stop: "$SUDO service mariadb stop >/dev/null 2>&1 || $SUDO service mysql stop >/dev/null 2>&1 || true",
+    start: MYSQL_START,
+    ready: 'mysqladmin ping -h 127.0.0.1 -P "${MYSQL_PORT:-3306}" --silent >/dev/null 2>&1 || mariadb-admin ping -h 127.0.0.1 -P "${MYSQL_PORT:-3306}" --silent >/dev/null 2>&1',
+    stop: MYSQL_STOP,
     label: "MySQL",
     port: 3306,
   },
@@ -248,7 +319,7 @@ export function renderEnvFiles(audit: Audit, services: string[], opts: { dockerf
   const envLine = opts.envExample ? "[ -f .env ] || cp .env.example .env\n" : "";
   const installSh = `#!/usr/bin/env bash\n# Installs what agents need to build and test this repo. Safe to rerun.\nset -euo pipefail\n${sudo}\n${aptLine}${extraBlock}${envLine}${installLines}\n`;
   const startLines = svc.map((s) => `${s.start}\nfor i in $(seq 1 30); do\n  if ${s.ready}; then break; fi\n  sleep 1\n  if [ "$i" = 30 ]; then echo "${s.label} didn't become ready" >&2; exit 1; fi\ndone`).join("\n");
-  const startSh = `#!/usr/bin/env bash\n# Starts the local services tests need and waits until they are ready. Safe to rerun.\nset -euo pipefail\n${sudo}\n${startLines || "true"}\n`;
+  const startSh = `#!/usr/bin/env bash\n# Starts the local services tests need and waits until they are ready. Safe to rerun.\nset -euo pipefail\n${startLines || "true"}\n`;
   const env: Record<string, unknown> = { name: `${audit.repo.name} agents`, install: "bash scripts/agent-install.sh", start: "bash scripts/agent-start.sh" };
   const files: Record<string, string> = { "scripts/agent-install.sh": installSh, "scripts/agent-start.sh": startSh };
   if (opts.dockerfile && aptPkgs.length) {

@@ -70,7 +70,7 @@ export const SIDECAR_SERVICE_KEYS: readonly SidecarServiceKey[] = [
 ];
 
 // Default pinned sidecar images and ephemeral tmpfs configurations for host-orchestrated
-// Docker --internal local emulation (Wave 3B).
+// Docker --internal local emulation.
 export const SIDECAR_IMAGES: Record<SidecarServiceKey, SidecarImageSpec> = {
   postgres: {
     key: "postgres",

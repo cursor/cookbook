@@ -84,7 +84,7 @@ writeFileSync(join(out, "sample-snapshots.json"), JSON.stringify({ generatedFrom
 process.stdout.write(`Wrote examples/sample-report.md, sample-report.html, sample-report.json, sample-report-first.md, sample-report-first.html, sample-report-first.json and sample-snapshots.json\n`);
 
 // The results most first-time users get: no Docker, host mode on a laptop, and a cloud agent's VM.
-const CLOUD_VM: VmDetection = { kind: "cursor_cloud_agent", label: "a Cursor Cloud Agent VM", signals: ["/exec-daemon", "CLOUD_AGENT_INJECTED_SECRET_NAMES"] };
+const CLOUD_VM: VmDetection = { kind: "cursor_cloud_agent", label: "a Cursor Cloud Agent VM", signals: ["a cloud agent pod cgroup"] };
 const firstRuns: { name: string; run: (dir: string, env: Record<string, string>) => Promise<void> }[] = [
   { name: "no-docker", run: async (dir, env) => void must(readiness(dir, ["audit", "--tier", "local-exec", "--runtime", "none"], env)) },
   {

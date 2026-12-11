@@ -113,11 +113,11 @@ describe("clean temp-folder naming and canonical repo slug", () => {
   test("canonicalRepoSlug and cleanTempComponentNames prevent root components from inheriting temp clone folder names", () => {
     const base = mkdtempSync(join(tmpdir(), "ar-clone-"));
     try {
-      const origin = makeGitRepo({ "package.json": '{"name":"everysphere"}\n' }, join(base, "everysphere"));
-      const tempClone = join(base, "es-full");
+      const origin = makeGitRepo({ "package.json": '{"name":"acme-monorepo"}\n' }, join(base, "acme-monorepo"));
+      const tempClone = join(base, "clone-full");
       execFileSync("git", ["clone", "-q", "--shared", origin, tempClone]);
 
-      assert.equal(canonicalRepoSlug(tempClone), "everysphere");
+      assert.equal(canonicalRepoSlug(tempClone), "acme-monorepo");
 
       const profile: Profile = {
         repoType: "monorepo",
@@ -129,15 +129,15 @@ describe("clean temp-folder naming and canonical repo slug", () => {
         toolchain: { pinned: true, files: [".nvmrc"], missing: [] },
         environmentJson: null,
         components: [
-          { id: "everysphere", path: ".", language: "ts", manifest: "package.json", scripts: {}, changes: 1, changeShare: 0.5, assessed: true, stack: "pnpm" },
-          { id: "es-full", path: ".", language: "rust", manifest: "Cargo.toml", scripts: {}, changes: 1, changeShare: 0.5, assessed: true, stack: "rust" },
+          { id: "acme-monorepo", path: ".", language: "ts", manifest: "package.json", scripts: {}, changes: 1, changeShare: 0.5, assessed: true, stack: "pnpm" },
+          { id: "clone-full", path: ".", language: "rust", manifest: "Cargo.toml", scripts: {}, changes: 1, changeShare: 0.5, assessed: true, stack: "rust" },
         ],
         satellites: [],
         historyDays: 90,
         totalChanges: 2,
       };
       cleanTempComponentNames(profile, tempClone);
-      assert.deepEqual(profile.components.map((c) => c.id), ["everysphere", "everysphere-rust"]);
+      assert.deepEqual(profile.components.map((c) => c.id), ["acme-monorepo", "acme-monorepo-rust"]);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
@@ -282,7 +282,7 @@ describe("replay --component Level 0 isolation and per-component --resume", () =
         instructions: false,
         runtime: "none",
         allowHost: true,
-        vm: { kind: "cursor_cloud_agent", label: "Cursor Cloud Agent VM", signals: ["/exec-daemon"] },
+        vm: { kind: "cursor_cloud_agent", label: "Cursor Cloud Agent VM", signals: ["a cloud agent pod cgroup"] },
         budgetComponentMinutes: 5,
         budgetTotalMinutes: 10,
         log: () => {},

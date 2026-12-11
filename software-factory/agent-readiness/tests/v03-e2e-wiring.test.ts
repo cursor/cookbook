@@ -96,7 +96,7 @@ function loadDraftAudit(repo: string): Audit {
   return JSON.parse(readFileSync(join(workDir, id, "audit.json"), "utf8")) as Audit;
 }
 
-describe("Wave 5C-1 real-entry-point E2E wiring", () => {
+describe("real-entry-point E2E wiring (core checks)", () => {
   test("service-mocked-only populates audit.archetypes & audit.serviceChecks and caps at Level 1 on real CLI audit", () => {
     const repo = materialize("service-mocked-only");
     try {
@@ -819,7 +819,7 @@ function makeParityPrDataset(opts: {
   };
 }
 
-describe("Wave 5C-2 real-entry-point E2E wiring (Gaps 3 & 4 + Seams A–J)", () => {
+describe("real-entry-point E2E wiring (extended seams)", () => {
   test("Gap 3 + Seams B/C/F: real CLI earns Level 3 with --held-out, Path A, breaking diff, blast radius, CI-at-HEAD, policy.owner, and ci-attested seal (and unkeyed stays Level 2)", async () => {
     const port = await getFreePort();
     const repo = makeHeldOutHistoryRepo("l3-service", {

@@ -6,7 +6,7 @@ import type { Rubric } from "./rubric.ts";
 import { provingPlace } from "./rubric.ts";
 import { agentFacing } from "./profile.ts";
 import { SECRET_PATTERN_COUNT } from "./secrets.ts";
-import type { Audit, AuditServiceCheckRecord, CondId, CondState, Evidence, Ground, Profile } from "./types.ts";
+import type { Audit, AuditServiceCheckRecord, CondId, CondState, Evidence, Ground, Language, Profile } from "./types.ts";
 import { UNDETERMINED, belowProof, blockedBy, countVerdicts, judge, judgeServiceCheck, verdictOf } from "./verdict.ts";
 
 export { UNDETERMINED, blockedBy, hostToolMissing } from "./verdict.ts";
@@ -65,12 +65,44 @@ function latest(evs: Evidence[]): Evidence | undefined {
 
 const replayed = (e: Evidence) => e.where === "container" || e.where === "fresh_copy" || e.where === "disposable_vm";
 
+export type CommandLanguage = Exclude<Language, "ts" | "js" | "java" | "kotlin" | "other"> | "js_ts" | "jvm";
+
+// Language family implied by a repo-wide (`component: "*"`) command, or null when language-neutral
+// (such as `make`, `just`, or a custom shell script). Prevents a language-specific root command
+// (e.g. `ruff`, `mypy`, `golangci-lint`, `cargo clippy`) from blocking an unrelated language component.
+export function commandLanguage(command: string): CommandLanguage | null {
+  const s = command
+    .trim()
+    .replace(/^export\s+[^;]+;\s*/i, "")
+    .replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)+/, "")
+    .trim();
+  if (/^(?:(?:\.\.\/)*(?:\.venv|\.readiness-venv)\/bin\/)?(?:python(?:3(?:\.\d+)?)?|pytest|ruff|mypy|pyright|basedpyright|flake8|pylint|black|isort|tox|nox|uv|poetry|pdm|pipenv|hatch)\b/.test(s)) return "py";
+  if (/^(?:go\s+|golangci-lint|staticcheck|govulncheck)\b/.test(s)) return "go";
+  if (/^cargo\b/.test(s)) return "rust";
+  if (/^(?:(?:npx|pnpx|bunx|corepack)\s+)?(?:eslint|biome|oxlint|tsc|vitest|jest|mocha|npm|pnpm|yarn|bun|node)\b/.test(s)) return "js_ts";
+  if (/^(?:bundle|rubocop|rspec|rake)\b/.test(s)) return "ruby";
+  if (/^(?:composer|phpunit|phpstan|psalm)\b/.test(s)) return "php";
+  if (/^(?:\.\/)?(?:mvn|mvnw|gradle|gradlew)\b/.test(s)) return "jvm";
+  if (/^dotnet\b/.test(s)) return "csharp";
+  return null;
+}
+
+export function repoCommandAppliesToLanguage(command: string, compLang: string | undefined): boolean {
+  if (!compLang) return true;
+  const cmdLang = commandLanguage(command);
+  if (!cmdLang) return true;
+  if (cmdLang === "js_ts") return compLang === "js" || compLang === "ts";
+  if (cmdLang === "jvm") return compLang === "java" || compLang === "kotlin";
+  return cmdLang === compLang;
+}
+
 // A component's own commands of a kind decide it. A repo-wide command fills in only where the
-// component has none of that kind: a root `npm test` that fails in one workspace can't be pinned
-// on the others, and a component with no test of its own still gets the repo's.
-export function commandsFor(contract: Audit["contract"], componentId: string, kind: string): Audit["contract"] {
+// component has none of that kind and the command is compatible with the component's language:
+// a root `npm test` that fails in one workspace can't be pinned on the others, and a Python-only
+// root `ruff check` can't block a TypeScript frontend component.
+export function commandsFor(contract: Audit["contract"], componentId: string, kind: string, compLang?: string): Audit["contract"] {
   const own = contract.filter((c) => c.component === componentId && c.kind === kind);
-  return own.length ? own : contract.filter((c) => c.component === "*" && c.kind === kind);
+  return own.length ? own : contract.filter((c) => c.component === "*" && c.kind === kind && repoCommandAppliesToLanguage(c.command, compLang));
 }
 
 // A replay result for a command outranks a later diagnostic run of it on the host, so
@@ -132,6 +164,7 @@ function fromEvidence(rubric: Rubric, ev: Evidence | undefined, check: string, m
     case "blocked":
       return { state: "blocked", reason: j.reason, evidence: [ev.id] };
     case "undetermined":
+    case "inconclusive":
     case "not_run":
       return { state: "unknown", reason: j.reason, evidence: [ev.id] };
     case "repo_fault":
@@ -302,6 +335,8 @@ function offlinePart(audit: Audit, rubric: Rubric, evs: Evidence[], cmd: Audit["
   if (from) return { state: "unknown", reason: `${UNDETERMINED}the test run fetched a dependency or plugin from ${from} with the network cut, which is a gap in the install rather than tests that need the network; an install that fetches everything the tests use would settle it`, evidence: ids(first, ev) };
   const conf = latest(audit.evidence.filter((e) => e.condition === "clean.offline" && e.component === cmd.component && e.command === cmd.command && e.cwd === cmd.cwd));
   const cv = conf ? verdictOf(conf, rubric) : null;
+  const confFrom = conf && conf.result !== "pass" ? conf.diagnosis?.fetchFrom : undefined;
+  if (confFrom) return { state: "unknown", reason: `${UNDETERMINED}the second run with the network cut tried to fetch a dependency, plugin or toolchain from ${confFrom}, which is a gap in what the install left in place rather than tests that need the network; an install that fetches everything the tests use would settle it`, evidence: ids(first, ev, conf) };
   if (conf && cv === "repo_fault") {
     const fromConf = conf.attribution?.grounds?.find((g): g is Extract<Ground, { kind: "experiment" }> => g.kind === "experiment" && g.changed === "network" && Boolean(g.runs?.length));
     const runs = fromConf?.runs ?? [
@@ -329,22 +364,57 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
   const evs = currentEvidence(audit);
   const contract = audit.contract;
   const states = {} as CompStates;
-  const preferReplay = (list: Evidence[]) => latest(list.filter(replayed)) ?? latest(list);
-  const repoInstall = preferReplay(evs.filter((e) => e.kind === "install" && (e.component === "*" || !e.component)));
-  const ownInstall = preferReplay(evs.filter((e) => e.kind === "install" && e.component === componentId));
-  // A repo-wide install this machine blocked, such as another language's registry, doesn't hold a
-  // component whose own install passed; one that failed in the repo still does.
-  const repoBlocked = Boolean(repoInstall && (repoInstall.result === "blocked" || blockedBy(repoInstall)));
-  const ownPassed = ownInstall?.result === "pass" && repoBlocked;
-  const install = ownInstall && (ownPassed || !(repoInstall && repoInstall.result !== "pass")) ? ownInstall : (repoInstall ?? ownInstall);
+  const installVerdict = (e: Evidence) => verdictOf(e, rubric, "bootstrap.cold_replay");
+  const isRealFail = (e: Evidence | undefined) => {
+    if (!e) return false;
+    const v = installVerdict(e);
+    return v === "repo_fault" || v === "undetermined";
+  };
+  const isCleanPass = (e: Evidence | undefined) => Boolean(e && installVerdict(e) === "pass");
+  // Pick the decisive install evidence within one scope (repo-wide or component-owned):
+  // real failures always fail clean.install (preserving K2), whereas a passing install is never
+  // demoted by a sibling `not_run`/`blocked` install entry (e.g. a blocked declared install
+  // rescued by a passing fallback frozen install).
+  const selectInstall = (list: Evidence[]) => {
+    const replayPool = list.filter(replayed);
+    const pool = replayPool.length > 0 ? replayPool : list;
+    if (pool.length === 0) return undefined;
+    const latestByCmd = new Map<string, Evidence>();
+    for (const e of pool) latestByCmd.set(e.contractId ?? e.id, e);
+    const effective = [...latestByCmd.values()];
+    const realFail = latest(effective.filter((e) => isRealFail(e)));
+    if (realFail) return realFail;
+    const passing = latest(effective.filter((e) => isCleanPass(e)));
+    if (passing) return passing;
+    return latest(effective);
+  };
+  const repoInstall = selectInstall(evs.filter((e) => e.kind === "install" && (e.component === "*" || !e.component)));
+  const ownInstall = selectInstall(evs.filter((e) => e.kind === "install" && e.component === componentId));
+  // Components with their own direct (non-fallback) install are judged solely on their own install
+  // so an unrelated repo-wide `*` install (passing or failing for another ecosystem) neither masks
+  // nor shadows them. Otherwise, real repo-wide or own failures hold (preserving K2), while a
+  // passing install (own or repo-wide fallback) is never demoted by a sibling blocked/not_run row.
+  const hasDirectOwnInstall = contract.some((c) => c.kind === "install" && c.component === componentId && !c.fallbackFor);
+  const install = hasDirectOwnInstall
+    ? ownInstall
+    : isRealFail(repoInstall)
+      ? repoInstall
+      : isRealFail(ownInstall)
+        ? ownInstall
+        : isCleanPass(ownInstall)
+          ? ownInstall
+          : isCleanPass(repoInstall)
+            ? repoInstall
+            : (ownInstall ?? repoInstall);
   states["clean.install"] = fromEvidence(rubric, install, "bootstrap.cold_replay", "the clean install hasn't run");
-  const builds = commandsFor(contract, componentId, "build");
+  const compLang = audit.profile?.components.find((c) => c.id === componentId)?.language;
+  const builds = commandsFor(contract, componentId, "build", compLang);
   if (builds.length === 0) {
     states["clean.build"] = { ...states["clean.install"], reason: "no build step; follows the install" };
   } else {
     states["clean.build"] = allPass(builds.map((c) => fromEvidence(rubric, commandEvidence(evs, c.id, true), "bootstrap.cold_replay", "the clean build hasn't run", componentId)), `${builds.length} build commands pass`);
   }
-  const tests = commandsFor(contract, componentId, "test");
+  const tests = commandsFor(contract, componentId, "test", compLang);
   if (tests.length === 0) {
     states["clean.test"] = noTestCommand(audit, rubric, componentId);
   } else {
@@ -352,9 +422,23 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
   }
   states["clean.offline"] = offlineState(audit, rubric, evs, componentId, states["clean.test"]);
   const cmdKinds = ["build", "lint", "typecheck", "test"] as const;
-  const discovered = cmdKinds.flatMap((k) => commandsFor(contract, componentId, k));
+  const discovered = cmdKinds.flatMap((k) => commandsFor(contract, componentId, k, compLang));
   if (!discovered.some((c) => c.kind === "test")) {
-    states.commands = noTestCommand(audit, rubric, componentId);
+    const base = noTestCommand(audit, rubric, componentId);
+    const otherParts = discovered.map((c) => fromEvidence(rubric, commandEvidence(evs, c.id, false), "verify.canonical_interface", `${c.kind} hasn't run`, componentId));
+    const otherEv = [...new Set(otherParts.flatMap((p) => p.evidence))];
+    const otherFailed = otherParts.filter((p) => p.state === "not_met");
+    if (otherFailed.length > 0) {
+      const f = otherFailed[0];
+      states.commands = {
+        ...f,
+        reason: [base.reason, ...otherFailed.map((p) => p.reason)].filter(Boolean).join("; "),
+        evidence: [...new Set([...base.evidence, ...otherEv])],
+        grounds: [...(base.grounds ?? []), ...otherFailed.flatMap((p) => p.grounds ?? [])] as Grounds,
+      };
+    } else {
+      states.commands = { ...base, evidence: [...new Set([...base.evidence, ...otherEv])] };
+    }
   } else {
     const parts = discovered.map((c) => fromEvidence(rubric, commandEvidence(evs, c.id, false), "verify.canonical_interface", `${c.kind} hasn't run`, componentId));
     // Canaries are asked of a type-check or lint command only once it passed; a failing or blocked one decides alone.
@@ -365,7 +449,7 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
     const lintCanary = rubricCanary?.lint && lintsMet.length && lintsMet.every((p) => p.state === "met") ? canaryPart(rubric, evs, componentId, "lint") : null;
     const canaries = [typeCanary, lintCanary].filter((c): c is CondDetail & { exempt?: boolean } => c !== null);
     const caught = (typeCanary ? canaryMetPhrase("typecheck", typeCanary) : "") + (lintCanary ? canaryMetPhrase("lint", lintCanary) : "");
-    states.commands = allPass([...parts, ...canaries], `${discovered.length} commands pass${caught}`, true);
+    states.commands = allPass([...parts, ...canaries], `${discovered.length} ${discovered.length === 1 ? "command passes" : "commands pass"}${caught}`, true);
   }
   states.faults = faultsState(rubric, evs, componentId, states["clean.test"]);
   states.lockfile = lockfileState(audit, rubric, componentId);
@@ -403,28 +487,30 @@ function serviceCheckState(
   isLevel2: boolean,
 ): CondDetail {
   const ev = latest(evs.filter((e) => (e.condition === checkId || e.checkId === checkId) && e.component === componentId));
-  if (ev) {
-    if (ev.exempt) return { state: "met", reason: ev.summary || `exempt: ${ev.exempt}`, evidence: [ev.id] };
-    return fromEvidence(rubric, ev, checkId, `${checkId} hasn't run`, componentId);
-  }
   const structured = audit.serviceChecks?.[componentId]?.find((r) => r.checkId === checkId);
   if (structured) {
     const j = judgeServiceCheck(structured);
+    const evIds = ev ? [ev.id] : [];
     switch (j.verdict) {
       case "pass":
-        return { state: "met", reason: j.reason, evidence: [] };
+        return { state: "met", reason: j.reason, evidence: evIds };
       case "repo_fault":
-        return failCond(j.reason, [], staticGround(componentId, checkId));
+        return failCond(j.reason, evIds, staticGround(componentId, checkId));
       case "blocked":
-        return { state: "blocked", reason: j.reason, evidence: [] };
+        return { state: "blocked", reason: j.reason, evidence: evIds };
       case "undetermined":
+      case "inconclusive":
       case "not_run":
-        return { state: "unknown", reason: j.reason, evidence: [] };
+        return { state: "unknown", reason: j.reason, evidence: evIds };
       default: {
         const never: never = j.verdict;
         throw new Error(`unknown verdict ${String(never)}`);
       }
     }
+  }
+  if (ev) {
+    if (ev.exempt) return { state: "met", reason: ev.summary || `exempt: ${ev.exempt}`, evidence: [ev.id] };
+    return fromEvidence(rubric, ev, checkId, `${checkId} hasn't run`, componentId);
   }
   const archetype = archetypeOf(audit, componentId);
   if (!archetype) {
@@ -512,12 +598,26 @@ function lockfileState(audit: Audit, rubric: Rubric, componentId: string): CondD
 // Says what was checked and what wasn't run, so a list of skipped commands never reads as verified.
 function instructionsMetReason(items: Audit["instructions"]): string {
   if (items.length === 0) return "no agent instructions to check";
-  const skipped = items.filter((i) => i.result === "not_run" && i.category === "skipped").length;
-  const notRun = items.filter((i) => i.result === "not_run").length - skipped;
-  const checked = items.length - notRun - skipped;
-  if (notRun + skipped === 0) return `${items.length} instruction items check out`;
-  const why = [notRun ? `${notRun} weren't run because they need access, run long or are risky` : "", skipped ? `${skipped} ${skipped === 1 ? "was" : "were"} skipped as vendored-skill, placeholder, interactive or package-adding commands` : ""].filter(Boolean).join("; ");
-  return `${checked} of ${items.length} instruction items check out; ${why}`;
+  const skippedItems = items.filter((i) => i.result === "not_run" && i.category === "skipped");
+  const skippedNoAssessed = skippedItems.filter((i) => i.rule === "no-assessed-component").length;
+  const skippedOther = skippedItems.length - skippedNoAssessed;
+  const notRunItems = items.filter((i) => i.result === "not_run" && i.category !== "skipped");
+  const notRunInstall = notRunItems.filter((i) => i.rule === "replay-install").length;
+  const notRunBudget = notRunItems.filter((i) => i.rule === "replay-budget").length;
+  const notRunNoAssessed = notRunItems.filter((i) => i.rule === "no-assessed-component").length + skippedNoAssessed;
+  const notRunInconclusive = notRunItems.filter((i) => i.category === "replay" && i.rule !== "replay-install" && i.rule !== "replay-budget" && i.rule !== "no-assessed-component").length;
+  const notRunAccessOrRisky = notRunItems.length - notRunInstall - notRunBudget - (notRunNoAssessed - skippedNoAssessed) - notRunInconclusive;
+  const checked = items.filter((i) => i.result === "pass").length;
+  if (notRunItems.length + skippedItems.length === 0 && checked === items.length) return `${items.length} instruction items check out`;
+  const why = [
+    notRunInstall ? `${notRunInstall} ${notRunInstall === 1 ? "wasn't" : "weren't"} run because the install didn't finish` : "",
+    notRunBudget ? `${notRunBudget} ${notRunBudget === 1 ? "wasn't" : "weren't"} run because the time budget ran out` : "",
+    notRunNoAssessed ? `${notRunNoAssessed} ${notRunNoAssessed === 1 ? "wasn't" : "weren't"} run because no component could be assessed` : "",
+    notRunInconclusive ? `${notRunInconclusive} ${notRunInconclusive === 1 ? "ran" : "ran"} with an inconclusive or non-passing result` : "",
+    notRunAccessOrRisky ? `${notRunAccessOrRisky} ${notRunAccessOrRisky === 1 ? "wasn't run because it needs access, runs long or is risky" : "weren't run because they need access, run long or are risky"}` : "",
+    skippedOther ? `${skippedOther} ${skippedOther === 1 ? "was" : "were"} skipped as vendored-skill, placeholder, interactive or package-adding commands` : "",
+  ].filter(Boolean).join("; ");
+  return why ? `${checked} of ${items.length} instruction items check out; ${why}` : `${checked} of ${items.length} instruction items check out`;
 }
 
 // Secret-like values in shipped code a reviewer must fix or waive. They hold Level 2 but never
@@ -638,6 +738,8 @@ export function repoStates(
   const failed = gating.filter((i) => i.result === "fail");
   const listed = items.filter((i) => i.result === "fail" && !gatingInstruction(rubric, i, audit.profile));
   const pending = gating.filter((i) => i.result === "not_run" && i.category === "replay");
+  const installSkipped = items.filter((i) => i.result === "not_run" && i.rule === "replay-install");
+  const replayedCmdPassed = items.some((i) => i.kind === "command" && i.result === "pass" && i.rule !== "install-static");
   const insEvidence = items.map((i) => i.evidenceId).filter((x): x is string => Boolean(x));
   const noun = failed.some((i) => i.kind === "path") ? (failed.length === 1 ? "item is" : "items are") : failed.length === 1 ? "command is" : "commands are";
   const listedWhere = pathsGate(rubric) ? "the README or contributor guide" : "the README, contributor guide or a path";
@@ -648,7 +750,11 @@ export function repoStates(
         ? { state: "blocked", reason: `${pending.length} instruction commands couldn't be replayed: ${pending[0].blocked}`, evidence: insEvidence }
         : pending.length > 0
           ? { state: "unknown", reason: unprovenInstruction(pending) ?? `${pending.length} instruction commands haven't been run`, evidence: insEvidence }
-          : { state: "met", reason: instructionsMetReason(items) + (listed.length ? `; ${listed.length} wrong ${listed.length === 1 ? "item" : "items"} in ${listedWhere} ${listed.length === 1 ? "is" : "are"} listed and ${listed.length === 1 ? "doesn't" : "don't"} gate` : ""), evidence: insEvidence };
+          : installSkipped.length > 0 && !replayedCmdPassed
+            ? installSkipped.every((i) => i.blocked)
+              ? { state: "blocked", reason: `${installSkipped.length} instruction ${installSkipped.length === 1 ? "command" : "commands"} couldn't be replayed: ${installSkipped[0].blocked}`, evidence: insEvidence }
+              : { state: "unknown", reason: `0 of ${installSkipped.length} runnable instruction ${installSkipped.length === 1 ? "command" : "commands"} replayed because the install failed`, evidence: insEvidence }
+            : { state: "met", reason: instructionsMetReason(items) + (listed.length ? `; ${listed.length} wrong ${listed.length === 1 ? "item" : "items"} in ${listedWhere} ${listed.length === 1 ? "is" : "are"} listed and ${listed.length === 1 ? "doesn't" : "don't"} gate` : ""), evidence: insEvidence };
   const blocking = audit.safety.filter((s) => s.blocking);
   const held = heldForReview(audit);
   const short = secretScanShort(audit);
@@ -764,7 +870,60 @@ export function checkCounts(audit: Audit, rubric: Rubric, checkId: string): Chec
   }
   const latestByKey = new Map<string, Evidence>();
   for (const e of currentEvidence(audit).filter((x) => x.checkId === checkId)) latestByKey.set(`${e.contractId ?? e.condition ?? e.id}:${e.component ?? ""}`, e);
-  return countVerdicts([...latestByKey.values()], rubric);
+  if (latestByKey.size > 0) {
+    const rows = [...latestByKey.values()];
+    const skipped = rows.filter((e) => Boolean(e.exempt)).length;
+    const base = countVerdicts(rows.filter((e) => !e.exempt), rubric);
+    return skipped > 0 ? { ...base, skipped } : base;
+  }
+  // Fallback for 2027-01 checks whose structured records live on audit.serviceChecks /
+  // audit.blastRadius / audit.ciParity / audit.heldOut even when no per-check Evidence row exists.
+  if (checkId === "safety.blast_radius" && audit.blastRadius) {
+    const o = audit.blastRadius.outcome;
+    return { passed: o === "pass" ? 1 : 0, failed: o === "not_met" ? 1 : 0, notRun: o === "unknown" ? 1 : 0 };
+  }
+  if (checkId === "verify.ci_parity") {
+    const ciEvs = currentEvidence(audit).filter((x) => x.checkId === "verify.ci_parity" || x.condition === "ci_at_head");
+    if (ciEvs.length > 0) return countVerdicts(ciEvs, rubric);
+  }
+  if (checkId === "verify.held_out_changes" && audit.heldOut) {
+    const comps = audit.heldOut.components ?? [];
+    if (comps.length > 0) {
+      let passed = 0;
+      let failed = 0;
+      let notRun = 0;
+      for (const h of comps) {
+        if (h.q6?.verdict === "met" || (!h.q6 && h.state === "measured")) passed++;
+        else if (h.q6?.verdict === "not_met") failed++;
+        else notRun++;
+      }
+      return { passed, failed, notRun };
+    }
+  }
+  if (
+    checkId === "service.emulated_deps" ||
+    checkId === "service.offline_stubs" ||
+    checkId === "service.boot_smoke" ||
+    checkId === "service.migrations_and_contracts" ||
+    checkId === "api.external_fidelity" ||
+    checkId === "api.breaking_diff"
+  ) {
+    const assessed = (audit.profile?.components ?? []).filter((c) => c.assessed);
+    let passed = 0;
+    let failed = 0;
+    let notRun = 0;
+    let skipped = 0;
+    for (const c of assessed) {
+      const rec = (audit.serviceChecks?.[c.id] ?? []).find((r) => r.checkId === checkId);
+      if (!rec) continue;
+      if (rec.outcome === "pass") passed++;
+      else if (rec.outcome === "exempt") skipped++;
+      else if (rec.outcome === "not_met") failed++;
+      else notRun++;
+    }
+    if (passed + failed + notRun + skipped > 0) return { passed, failed, notRun, ...(skipped ? { skipped } : {}) };
+  }
+  return countVerdicts([], rubric);
 }
 
 export const ALL_COMPONENT_CONDS = COMPONENT_CONDS;

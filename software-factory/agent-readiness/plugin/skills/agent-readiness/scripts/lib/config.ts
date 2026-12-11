@@ -50,22 +50,25 @@ export function loadCommandConfig(
 // one line each, for the scan's log.
 export function applyCommandConfig(contract: ContractCommand[], config: CommandConfig, profile: Profile): string[] {
   const log: string[] = [];
-  const replaced = new Set<string>();
+  const replaced = new Map<string, string[]>();
   for (const e of config.entries) {
     const sourceFile = e.sourceFile ?? CONFIG_FILE;
     const key = `${e.component}\u0000${e.kind}`;
     if (!replaced.has(key)) {
-      replaced.add(key);
+      const gone: string[] = [];
       for (let i = contract.length - 1; i >= 0; i--) {
         const c = contract[i];
         if (c.component === e.component && c.kind === e.kind && !isConfigCommand(c)) {
           log.push(`${sourceFile} replaces ${c.id} (\`${c.command}\`)`);
+          gone.unshift(c.command);
           contract.splice(i, 1);
         }
       }
+      replaced.set(key, gone);
     }
     try {
       const cmd = addContractCommand(contract, { kind: e.kind, component: e.component, cwd: e.cwd, command: e.cmd, source: `${sourceFile}:${e.line}`, reason: `${e.reason} (reviewed by ${e.by})` }, profile);
+      if (replaced.get(key)!.length) cmd.replaces = [...new Set([...replaced.get(key)!, ...(cmd.replaces ?? [])])];
       log.push(`${sourceFile} adds ${cmd.id} (\`${cmd.command}\`), reviewed by ${e.by}`);
     } catch (err) {
       config.rejected.push({ at: `${sourceFile}:${e.line}`, reason: (err as Error).message });

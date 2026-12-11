@@ -1,11 +1,11 @@
 {
   "schema": "agent-readiness/holdout-truth@1",
-  "repo": "neverfield/cookbook",
+  "repo": "cursor/cookbook",
   "commit": "0695c7896dca31d95adfca8aeecaebcf98b59265",
   "writtenAt": "2026-11-24",
   "ci": {
     "conclusion": "none",
-    "source": "gh api repos/neverfield/cookbook/commits/0695c7896dca31d95adfca8aeecaebcf98b59265/check-runs and gh api repos/cursor/cookbook/commits/0695c7896dca31d95adfca8aeecaebcf98b59265/check-runs (0 runs, status pending with 0 statuses on both); the repo has no .github/workflows"
+    "source": "gh api repos/cursor/cookbook/commits/0695c7896dca31d95adfca8aeecaebcf98b59265/check-runs (0 runs, status pending with 0 statuses); the repo has no .github/workflows"
   },
   "components": [
     {

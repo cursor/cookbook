@@ -247,6 +247,15 @@ function solutionProjects(tree: string, path: string): Set<string> | null {
   return own.length ? new Set(own) : null;
 }
 
+const DOTNET_SAT = /^(?:samples?|examples?|demos?)$/i;
+const isDotnetSatellite = (f: string) => f.split("/").slice(0, -1).some((s) => DOTNET_SAT.test(s));
+
+function solutionHasWindowsNativeProjects(tree: string, path: string): boolean {
+  return readdirSync(join(tree, path))
+    .filter((n) => SOLUTION.test(n))
+    .some((n) => /\.(?:vcxproj|wapproj|vdproj)\b/i.test(readText(join(tree, path, n))));
+}
+
 // What the repo's build covers: the projects its solution lists, or every project with no solution.
 function inBuild(tree: string, path: string): (file: string) => boolean {
   const listed = solutionProjects(tree, path);
@@ -309,8 +318,10 @@ const nuget: Ecosystem = {
 
 // Only the folder's own files: a solution next to its projects' folders.
 function soleProject(tree: string, manifest: string): boolean {
+  const dirEntries = readdirSync(join(tree, dirname(manifest)));
+  if (SOLUTION.test(manifest)) return dirEntries.filter((n) => SOLUTION.test(n)).length === 1;
   const ext = manifest.match(/\.\w+$/)![0];
-  return readdirSync(join(tree, dirname(manifest))).filter((n) => n.endsWith(ext)).length === 1;
+  return dirEntries.filter((n) => n.endsWith(ext)).length === 1;
 }
 
 // The SDK lines the audit has an image for.
@@ -592,23 +603,32 @@ export const dotnet: LanguageDef = {
       const stem = manifest.split("/").pop()!.replace(/\.\w+$/, "");
       return soleProject(tree, manifest) || stem.toLowerCase() === repoName.toLowerCase() ? stem : undefined;
     },
-    // A folder whose every project needs Windows is listed as blocked here, never built to fail.
+    // A folder whose every project in the build needs Windows (or has only C++/WinRT .vcxproj/.wapproj
+    // solutions with no portable .NET projects) is listed as blocked here, never built to fail.
     refine: (manifest, _text, tree) => {
       if (!tree) return undefined;
       const dir = dirname(manifest);
-      return windowsProjects(tree, dir).length && !portable(tree, dir).length ? "dotnet-windows" : undefined;
+      const inB = inBuild(tree, dir);
+      const win = windowsProjects(tree, dir).filter((p) => inB(p.file) && !isDotnetSatellite(p.file));
+      const port = portable(tree, dir).filter((f) => inB(f) && !isDotnetSatellite(f));
+      if (win.length && !port.length) return "dotnet-windows";
+      if (!port.length && solutionHasWindowsNativeProjects(tree, dir)) return "dotnet-windows";
+      return undefined;
     },
     // Next to projects that build on Linux, each Windows-only project in its own folder is listed
     // apart, so its changes and its reason show, and the rest is still assessed.
     parts: (tree, dir) => {
-      if (!portable(tree, dir).length) return [];
+      const inB = inBuild(tree, dir);
+      if (!portable(tree, dir).filter((f) => inB(f) && !isDotnetSatellite(f)).length) return [];
       const seen = new Set<string>();
-      return windowsProjects(tree, dir).flatMap((p) => {
-        const sub = dirname(p.file);
-        if (sub === "." || seen.has(sub)) return [];
-        seen.add(sub);
-        return [{ path: dir === "." ? sub : `${dir}/${sub}`, manifest: dir === "." ? p.file : `${dir}/${p.file}`, stack: "dotnet-windows" }];
-      });
+      return windowsProjects(tree, dir)
+        .filter((p) => !isDotnetSatellite(p.file))
+        .flatMap((p) => {
+          const sub = dirname(p.file);
+          if (sub === "." || seen.has(sub)) return [];
+          seen.add(sub);
+          return [{ path: dir === "." ? sub : `${dir}/${sub}`, manifest: dir === "." ? p.file : `${dir}/${p.file}`, stack: "dotnet-windows" }];
+        });
     },
     notes: (tree, dir, stackId) => (stackId === "dotnet-windows" ? windowsNotes(tree, dir) : []),
     // A folder with a solution of its own, such as a MAUI client's, is built from that solution, apart

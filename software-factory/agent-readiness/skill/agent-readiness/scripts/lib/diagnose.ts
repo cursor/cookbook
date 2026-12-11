@@ -1,3 +1,5 @@
+import { statfsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { LANGUAGES } from "./languages/index.ts";
 import { mavenRoot } from "./languages/jvm.ts";
 import { CREDENTIAL_NAME } from "./patterns.ts";
@@ -8,24 +10,34 @@ import { clip } from "./util.ts";
 const PORTS: Record<string, string> = {
   "5432": "Postgres",
   "3306": "MySQL",
+  "33060": "MySQL",
   "6379": "Redis",
   "27017": "MongoDB",
   "9200": "Elasticsearch",
   "5672": "RabbitMQ",
   "9092": "Kafka",
   "11211": "Memcached",
+  "50051": "gRPC",
 };
+
+// Linux hands out ports from 32768 up (IANA's range starts at 49152) to sockets that ask for any free
+// one; well-known high service ports (e.g. gRPC 50051, MySQL X 33060) stay in PORTS above.
+export function isEphemeralPort(port: string): boolean {
+  return !PORTS[port] && Number(port) >= 32768;
+}
 
 // The words that show the output itself named the service on a port, not just the port.
 const NAMED: Record<string, RegExp> = {
   "5432": /postgres/i,
   "3306": /mysql|mariadb/i,
+  "33060": /mysql|mariadb/i,
   "6379": /redis/i,
   "27017": /mongo/i,
   "9200": /elasticsearch/i,
   "5672": /rabbitmq|amqp/i,
   "9092": /kafka/i,
   "11211": /memcache/i,
+  "50051": /grpc/i,
 };
 
 // How report text names the service a refused connection points at: by name only when the output
@@ -78,7 +90,7 @@ const NETWORK: { re: RegExp; detail: string }[] = [
   // uv and other Rust tools: "Caused by: dns error" / "failed to lookup address information: Try again".
   { re: /failed to lookup address information|Caused by: dns error/, detail: "it tried to reach the network" },
   { re: /\bcurl: \((5|6|7|28|35|52|56)\)/, detail: "it tried to reach the network" },
-  { re: /ProxyError|407 Proxy Authentication|tunneling socket could not be established|proxy[^\n]{0,40}(refused|error|failed)/i, detail: "a proxy error on the network" },
+  { re: /ProxyError|407 Proxy Authentication|tunneling socket could not be established|(?:http|https|socks\d?|network|connect(?:ing)?\s+to(?:\s+the)?)\s+proxy[^\n]{0,40}(?:refused|error|failed)|(?<![\w-])proxy\s+(?:connection|connect|tunnel|request|server|handshake|auth(?:entication)?|timeout)\s*(?:refused|error|failed|timed out)|(?<![\w-])proxy\s+(?:refused|error|failed)\b/i, detail: "a proxy error on the network" },
   // uv and other reqwest clients: "error sending request for url (https://files.pythonhosted.org/...)"
   // ending in "tls handshake eof", which is a host that dropped the connection, not a bad certificate.
   { re: /error sending request for url[\s\u2502|]*\(https?:\/\/[^)\s]+\)(?![\s\S]*(invalid peer certificate|UnknownIssuer|certificate verify failed))/, detail: "an unreachable package registry on the network" },
@@ -121,8 +133,8 @@ export function pythonMismatch(output: string): string | null {
 // Playwright's browsers are a separate download (`playwright install`) that the image doesn't have.
 const PLAYWRIGHT = /Executable doesn't exist at [^\n]*ms-playwright|Looks like Playwright (?:Test or Playwright )?was just installed or updated|Please run the following command to download new browsers/;
 
-export function networkFailure(output: string): string | null {
-  return NETWORK.find((n) => n.re.test(output))?.detail ?? mirrorRefused(output);
+export function networkFailure(output: string, phase?: string): string | null {
+  return NETWORK.find((n) => n.re.test(output))?.detail ?? mirrorRefused(output, phase);
 }
 
 const REGISTRY_UNREACHABLE = "an unreachable package registry on the network";
@@ -150,7 +162,7 @@ function hostOf(url: string | undefined): string | null {
 
 // The package registry a build tool was fetching from when it failed, or null when the failure
 // isn't a build tool's fetch.
-export function registryFetch(output: string): string | null {
+export function registryFetch(output: string, phase?: string): string | null {
   for (const re of REGISTRY_FETCH) {
     const m = output.match(re);
     if (m) return hostOf(m[1]) ?? "a package registry";
@@ -164,7 +176,7 @@ export function registryFetch(output: string): string | null {
     const host = hostOf(url);
     if (host && REGISTRY_HOST.test(host)) return host;
   }
-  const mirror = mirrorRefused(output);
+  const mirror = mirrorRefused(output, phase);
   return mirror ? (mirror.match(/ from ([^)\s]+)\)$/)?.[1] ?? "a package registry") : null;
 }
 
@@ -229,17 +241,23 @@ const MIRROR: RegExp[] = [
   new RegExp(String.raw`Server returned HTTP response code: ${STATUS} for URL: ${URL_}`),
 ];
 
-export function mirrorRefused(output: string): string | null {
+export function mirrorRefused(output: string, phase?: string): string | null {
   for (const re of MIRROR) {
-    const m = re.exec(output);
-    if (!m?.groups) continue;
-    let host = "the mirror";
-    try {
-      host = new URL(m.groups.url.replace(/[:.,;)]+$/, "")).hostname;
-    } catch {
-      // keep the generic name
+    const globalRe = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+    for (const m of output.matchAll(globalRe)) {
+      if (!m.groups) continue;
+      let host = "the mirror";
+      try {
+        host = new URL(m.groups.url.replace(/[:.,;)]+$/, "")).hostname;
+      } catch {
+        // keep the generic name
+      }
+      // Loopback servers during test runs (e.g. Go httptest servers on 127.0.0.1) are test
+      // fixtures, not external package mirrors refusing a download. Keep private mirrors
+      // (*.internal, *.local) and install-phase local registries (e.g. Verdaccio on 127.0.0.1).
+      if (phase === "test" && LOOPBACK_HOST.test(host)) continue;
+      return `a package mirror refusing the download (HTTP ${m.groups.status ?? m.groups.pnpm} from ${host})`;
     }
-    return `a package mirror refusing the download (HTTP ${m.groups.status ?? m.groups.pnpm} from ${host})`;
   }
   return null;
 }
@@ -259,18 +277,137 @@ const MISSING_MODULE = [
   /(?:ModuleNotFoundError|ImportError): No module named ([\w.-]+)/,
   /python[\d.]*: No module named ([\w.-]+)/,
   /ERR_MODULE_NOT_FOUND[^\n']*'([^'\n]+)'/,
+  /Failed to load url ([^\s(\n]+)(?:\s*\(resolved id:\s*([^)\n]+)\))?/i,
   /Could not resolve ["']([^"'\n]+)["']/,
   /[Ff]ailed to resolve (?:entry for package|import) ["']([^"'\n]+)["']/,
   /Module not found: Error: Can't resolve '([^'\n]+)'/,
   /["']([^"'\n]+)["'] is imported by [^\n]+, but could not be resolved/,
+  /Missing ["'][^"'\n]+["'] specifier in ["']([^"'\n]+)["'] package/,
 ];
 
 // Check marks as escapes: U+2714 is an emoji code point, which the skill's files never contain.
 const PASSED_LINE = /^\s*(ok \d+\b|[\u2713\u2714\u221a]|PASS\s|PASSED\b|--- PASS:|test [^\n]* \.\.\. ok$)/;
 
-// The part of the output that explains the failure: the TAP `not ok` blocks, the first failing
-// jest, vitest or pytest section, or else the output without the lines of tests that passed, so a
-// passing test named "handles network errors" never reads as a network failure.
+// Extract only failing Go test and package blocks so stdout/stderr from passing Go tests
+// (e.g. a passing test logging `localhost:8002` or `connection refused` on a closed ephemeral port)
+// never enters `failingPart()` or `outputTail()`.
+function extractGoFailingPart(lines: string[]): string | null {
+  if (!lines.some((l) => /^--- FAIL: |^FAIL\t/.test(l))) return null;
+  const out: string[] = [];
+  let current: string[] = [];
+  let pkgBuf: string[] = [];
+  let buildBuf: string[] = [];
+  let inRun = false;
+  let inFailBody = false;
+  let inBuildErr = false;
+  let sawPanic = false;
+  let pkgSawTestFail = false;
+  for (const line of lines) {
+    if (/^=== (?:RUN|CONT)\s/.test(line)) {
+      if (sawPanic && current.length) out.push(...current);
+      current = [line];
+      inRun = true;
+      inFailBody = false;
+      inBuildErr = false;
+      sawPanic = false;
+      continue;
+    }
+    if (/^=== PAUSE\s/.test(line)) {
+      inBuildErr = false;
+      continue;
+    }
+    if (/^\s*--- (?:PASS|SKIP): /.test(line)) {
+      if (/^--- (?:PASS|SKIP): /.test(line)) {
+        current = [];
+        inRun = false;
+        inFailBody = false;
+        inBuildErr = false;
+        sawPanic = false;
+      } else if (inRun) {
+        current.push(line);
+      }
+      continue;
+    }
+    if (/^\s*--- FAIL: /.test(line)) {
+      inBuildErr = false;
+      if (inRun) {
+        current.push(line);
+        if (/^--- FAIL: /.test(line)) {
+          out.push(...current);
+          current = [];
+          inRun = false;
+          inFailBody = true;
+          sawPanic = false;
+          pkgSawTestFail = true;
+        }
+      } else {
+        out.push(line);
+        inFailBody = true;
+        pkgSawTestFail = true;
+      }
+      continue;
+    }
+    if (/^FAIL\t/.test(line) || /^FAIL\s*$/.test(line)) {
+      if (buildBuf.length) {
+        out.push(...buildBuf);
+        buildBuf = [];
+      }
+      if (current.length) {
+        out.push(...current);
+        current = [];
+      }
+      if (!pkgSawTestFail && pkgBuf.length) {
+        out.push(...pkgBuf);
+      }
+      pkgBuf = [];
+      inRun = false;
+      inFailBody = false;
+      inBuildErr = false;
+      sawPanic = false;
+      if (/^FAIL\t/.test(line)) pkgSawTestFail = false;
+      out.push(line);
+      continue;
+    }
+    if (/^ok\s*\t|^PASS\s*$|\?\s+\S+\s+\[no test files\]/.test(line)) {
+      current = [];
+      pkgBuf = [];
+      buildBuf = [];
+      inRun = false;
+      inFailBody = false;
+      inBuildErr = false;
+      sawPanic = false;
+      pkgSawTestFail = false;
+      continue;
+    }
+    if (/^panic: /.test(line)) sawPanic = true;
+    if (inRun) {
+      current.push(line);
+    } else if (inFailBody && /^\s+/.test(line)) {
+      out.push(line);
+    } else {
+      inFailBody = false;
+      if (/^#\s+\S+/.test(line)) {
+        inBuildErr = true;
+        buildBuf.push(line);
+      } else if (inBuildErr) {
+        if (line.trim() === "") inBuildErr = false;
+        else buildBuf.push(line);
+      } else if (sawPanic) {
+        out.push(line);
+      } else if (line.trim() !== "") {
+        pkgBuf.push(line);
+      }
+    }
+  }
+  if (buildBuf.length) out.push(...buildBuf);
+  if (sawPanic && current.length) out.push(...current);
+  const kept = out.filter((l) => !PASSED_LINE.test(l));
+  return kept.length ? kept.join("\n") : null;
+}
+
+// The part of the output that explains the failure: the TAP `not ok` blocks, Go failing test/package
+// blocks, the first failing jest, vitest or pytest section, or else the output without the lines of
+// tests that passed, so a passing test named "handles network errors" never reads as a network failure.
 export function failingPart(output: string): string {
   const lines = output.split("\n");
   const blocks: string[] = [];
@@ -288,7 +425,10 @@ export function failingPart(output: string): string {
     blocks.push(block.join("\n"));
   }
   if (blocks.length) return blocks.join("\n");
-  const section = lines.findIndex((l) => /^\s*(FAIL |\u25cf\s|[\u00d7\u2717\u2715]\s|=+ (FAILURES|ERRORS) =+$)/.test(l));
+  const goFail = extractGoFailingPart(lines);
+  if (goFail !== null) return goFail;
+  // Do not slice off pnpm 12's `Error: ERR_PNPM_...` header above its `× installing dependencies` tree line.
+  const section = lines.findIndex((l) => /^\s*(FAIL |\u25cf\s|[\u00d7\u2717\u2715]\s(?!installing\b)|=+ (FAILURES|ERRORS) =+$)/.test(l));
   const kept = (section >= 0 ? lines.slice(section) : lines).filter((l) => !PASSED_LINE.test(l));
   return kept.join("\n");
 }
@@ -307,7 +447,9 @@ const DATA_EXT = /\.(?:py|js|ts|json|ya?ml|toml|txt|csv|xml|html|md|ini|cfg|env|
 function toolchainGap(text: string): string | null {
   const env = text.match(/env: ['‘"]?([\w.+-]+)['’"]?: No such file or directory/);
   if (env) return `${env[1]} is not installed`;
-  const spawn = text.match(/\bspawn ([\w.+-]+) ENOENT\b/);
+  const spawn =
+    text.match(/\bspawn(?:Sync)?\s+([\w.+-]+)\s+ENOENT\b/) ??
+    text.match(/\bENOENT:\s+no such file or directory,\s+spawn(?:Sync)?\s+['"]?([\w.+-]+)['"]?/i);
   if (spawn) return `${spawn[1]} is not installed`;
   // Ruby starting a program that isn't there, as pandoc-ruby does for sinatra's PandocTest. A missing
   // file reads the same, so only one whose backtrace starts a process counts.
@@ -346,14 +488,65 @@ function toolchainGap(text: string): string | null {
   if (/Unable to contact node\.js server/.test(text)) return "node is not installed";
   const pnpmNode = text.match(/This version of pnpm requires at least Node\.js v?([\d.]+)/);
   if (pnpmNode) return `Node ${pnpmNode[1]} or later is not installed`;
-  const engine = text.match(/The engine "node" is incompatible with this module\. Expected version "([^"]+)"/) ?? text.match(/Unsupported engine[\s\S]{0,200}?required: \{[^}]*node: '([^']+)'/) ?? text.match(/ERR_PNPM_UNSUPPORTED_ENGINE[\s\S]{0,200}?Expected version: ([^\n]+)/);
+  // `npm warn EBADENGINE Unsupported engine` is a non-fatal warning unless engine-strict turns it
+  // into `npm error code EBADENGINE` / `npm ERR! notsup`, OR unless the current Node/npm runtime is
+  // strictly older than the package's declared `required` npm/node engines (e.g. npm 10 failing with
+  // EUSAGE lockfile parse drift on a repo requiring npm 11 / Node 24). Do not let an irrelevant
+  // warning (such as Node 22 > required ^20) mask an explicit `EUSAGE`, `ERESOLVE`, `E401`, or `128`.
+  const ebadBlock = text.match(/Unsupported engine[\s\S]{0,400}/)?.[0] ?? null;
+  const ebadReqNode = ebadBlock?.match(/required:\s*\{[^}]*\bnode:\s*['"]([^'"]+)['"]/)?.[1] ?? null;
+  const ebadReqNpm = ebadBlock?.match(/required:\s*\{[^}]*\bnpm:\s*['"]([^'"]+)['"]/)?.[1] ?? null;
+  const ebadCurNode = ebadBlock?.match(/current:\s*\{[^}]*\bnode:\s*['"]v?(\d+(?:\.\d+)*)['"]/)?.[1] ?? null;
+  const ebadCurNpm = ebadBlock?.match(/current:\s*\{[^}]*\bnpm:\s*['"]v?(\d+(?:\.\d+)*)['"]/)?.[1] ?? null;
+  const minMajorOf = (req: string | null): number | null => {
+    if (!req) return null;
+    const trimmed = req.trim();
+    if (/^</.test(trimmed)) return null;
+    const m = trimmed.match(/^(?:>=|\^|~|=|v)?\s*(\d+)/);
+    return m ? Number(m[1]) : null;
+  };
+  const curMajorOf = (v: string | null): number | null => {
+    const m = v?.match(/(\d+)/);
+    return m ? Number(m[1]) : null;
+  };
+  const reqNpmMajor = minMajorOf(ebadReqNpm);
+  const curNpmMajor = curMajorOf(ebadCurNpm);
+  const reqNodeMajor = minMajorOf(ebadReqNode);
+  const curNodeMajor = curMajorOf(ebadCurNode);
+  const npmMajorOlder = Boolean(reqNpmMajor !== null && curNpmMajor !== null && curNpmMajor < reqNpmMajor);
+  const nodeMajorOlder = Boolean(reqNodeMajor !== null && curNodeMajor !== null && curNodeMajor < reqNodeMajor);
+  const explicitFatalEbadengine = /npm\s+(?:error|ERR!)\s+(?:code\s+EBADENGINE\b|notsup\b)/i.test(text);
+  const fatalNpmOther =
+    /npm\s+(?:error|ERR!)\s+code\s+(?:E(?!BADENGINE\b)[A-Z0-9_]+|128)\b/.test(text) &&
+    !explicitFatalEbadengine &&
+    !(npmMajorOlder && /npm\s+(?:error|ERR!)\s+code\s+EUSAGE\b/.test(text)) &&
+    !(nodeMajorOlder && npmMajorOlder && /npm\s+(?:error|ERR!)\s+code\s+ERESOLVE\b/.test(text));
+  const nodeEngineMismatch =
+    !fatalNpmOther &&
+    Boolean(ebadReqNode) &&
+    (nodeMajorOlder || !ebadCurNode || (explicitFatalEbadengine && !npmMajorOlder));
+  const engine =
+    text.match(/The engine "node" is incompatible with this module\. Expected version "([^"]+)"/) ??
+    (nodeEngineMismatch ? text.match(/Unsupported engine[\s\S]{0,200}?required: \{[^}]*node: ['"]([^'"]+)['"]/) : null) ??
+    text.match(/ERR_PNPM_UNSUPPORTED_ENGINE[\s\S]{0,200}?Expected version: ([^\n]+)/);
   if (engine) return `Node ${engine[1].trim()} is not installed`;
+  if (!fatalNpmOther && npmMajorOlder && ebadReqNpm) return `npm ${ebadReqNpm.trim()} is not installed`;
   // Corepack fetched a release it can't start, as an older corepack does with pnpm 12, which ships
   // without bin/pnpm.cjs; with no packageManager pin it fetches the newest.
   const fetched = text.match(/Cannot find module '[^'\n]*\/corepack\/v\d+\/(\w+)\/([\w.+-]+)\/[^'\n]*'/);
   if (fetched) return `a corepack that can run ${fetched[1]} ${fetched[2]} is not installed`;
   const corepack = text.match(/This project is configured to use (\w+)(?: because [^\n]*)?/) ?? text.match(/Usage Error: This project's package\.json defines "packageManager": "(\w+)@/);
   if (corepack) return `${corepack[1]} is not installed`;
+  // Rust MSRV / edition2024 / Cargo.lock v4 mismatch: Cargo / rustc on this machine is too old for the crate graph.
+  if (/feature [`'"]edition2024[`'"] is required|the Cargo feature called [`'"]edition2024[`'"]/i.test(text)) {
+    const req = text.match(/requires rustc ([\d.]+)/i)?.[1];
+    return `Rust ${req ?? "1.85"} or later (edition2024) is not installed`;
+  }
+  if (/lock file version [`'"]?4[`'"]? (?:was found, but this version of Cargo does not understand|requires [`'"]?-Znext-lockfile-bump)/i.test(text)) {
+    return "Rust 1.82 or later (Cargo.lock v4) is not installed";
+  }
+  const rustMsrv = text.match(/cannot be built because it requires rustc ([\d.]+) or newer/i) ?? text.match(/rustc [\d.]+ is not supported by the following packages?[\s\S]{0,300}?requires rustc ([\d.]+)/i);
+  if (rustMsrv) return `Rust ${rustMsrv[1]} or later is not installed`;
   if (/Please tell me who you are|Author identity unknown|unable to auto-detect email address/.test(text)) return "git has no user identity (user.name and user.email) on this machine";
   return null;
 }
@@ -369,6 +562,10 @@ export function compilerError(output: string): string | null {
   if (maven) return maven[1].trim();
   const kotlin = output.match(/^e: ((?:file:\/\/)?\S+\.kts?:\d+:\d+ [^\n]+)$/m);
   if (kotlin) return kotlin[1].trim();
+  const ty = output.match(/^error\[([a-z0-9-]+)\]: ([^\n]+)\n\s*-->\s*(\S+:\d+:\d+)/m);
+  if (ty) return `${ty[3]}: error[${ty[1]}]: ${ty[2].trim()}`;
+  const goLinker = output.match(/^(runtime\.main_main[^\n]*function main is undeclared in the main package|[^\n]*build constraints exclude all Go files in \S+)/m);
+  if (goLinker) return goLinker[1].trim();
   return null;
 }
 
@@ -494,10 +691,11 @@ export function failingTests(output: string): string[] {
   const go = [...output.matchAll(/^\s*--- FAIL: (\S+)/gm)].map((m) => m[1]);
   const top = go.filter((t) => !go.some((p) => t.startsWith(`${p}/`)));
   const rust = [...output.matchAll(/^test (\S+) \.\.\. FAILED\s*$/gm)].map((m) => m[1]);
+  const pytest = [...output.matchAll(/^(?:FAILED|ERROR)\s+(\S+::\S+)/gm)].map((m) => m[1]);
   const dotnet = [...output.matchAll(/^\s*Failed ([\w.+`<>,]+(?:\([^)\n]*\))?) \[[^\]\n]+\]\s*$/gm)].map((m) => m[1]);
   const surefire = [...output.matchAll(/^\[ERROR\] (?:Failures|Errors): ?\n((?:\[ERROR\] {2,}\S[^\n]*\n?)+)/gm)].flatMap((m) => [...m[1].matchAll(/^\[ERROR\] {2,}([\w$.]+?)(?::\d+)?(?: |$)/gm)].map((x) => x[1]));
   const tap = tapFailingTests(output);
-  return [...new Set([...top, ...rust, ...dotnet, ...surefire, ...tap])];
+  return [...new Set([...top, ...rust, ...pytest, ...dotnet, ...surefire, ...tap])];
 }
 
 // Maven's [WARNING] lines and the tab-indented lines under them. Offline, Maven warns that it can't
@@ -544,13 +742,33 @@ const KILLED = /(?:^|\s)Killed(?:\s|$)|signal: 9, SIGKILL|\(signal: killed\)|\bs
 const WATCHERS = /ENOSPC: System limit for number of file watchers reached|inotify watch limit reached/;
 const DISK = /\bENOSPC\b|No space left on device|Disk quota exceeded|\bEDQUOT\b/;
 
-export function resourceLimit(output: string, exitCode: number | null = null): { detail: string; limit: "memory" | "disk" } | null {
+const LOW_DISK_BYTES = 512 * 1024 * 1024;
+
+// Check actual free space on the given paths before blaming ENOSPC/disk-full output on the host.
+// Returns true if any checked filesystem has under 512 MiB available; false when all checked
+// filesystems report ample free space.
+export function isDiskNearlyFull(paths: string[] = [tmpdir()]): boolean {
+  let checked = 0;
+  for (const p of paths) {
+    if (!p) continue;
+    try {
+      const st = statfsSync(p);
+      checked++;
+      if (Number(st.bavail) * Number(st.bsize) < LOW_DISK_BYTES) return true;
+    } catch {
+      // Ignore nonexistent paths (e.g. synthetic "/work" in unit tests).
+    }
+  }
+  return checked === 0;
+}
+
+export function resourceLimit(output: string, exitCode: number | null = null, opts: { ignoreDisk?: boolean } = {}): { detail: string; limit: "memory" | "disk" } | null {
   const marked = output.match(new RegExp(`${OOM_MARK}: the kernel stopped (?:a process|\\d+ processes) at the container's (?:(\\d+) MB )?memory limit`));
   if (marked) return { detail: `a process was stopped at the audit's ${marked[1] ? `${Number(marked[1]).toLocaleString("en-US")} MB ` : ""}memory limit`, limit: "memory" };
   const mem = MEMORY.find((m) => m.re.test(output));
   if (mem) return { detail: mem.what, limit: "memory" };
   if (WATCHERS.test(output)) return { detail: "the machine's limit on file watchers was reached (ENOSPC)", limit: "disk" };
-  if (DISK.test(output)) return { detail: "the disk ran out of space (No space left on device)", limit: "disk" };
+  if (!opts.ignoreDisk && DISK.test(output)) return { detail: "the disk ran out of space (No space left on device)", limit: "disk" };
   if (exitCode === 137 && KILLED.test(output)) return { detail: "a process was killed (exit 137), as the kernel does at a memory limit", limit: "memory" };
   return null;
 }
@@ -569,6 +787,7 @@ export function nativeAotGap(output: string): string | null {
 // fetching https://pocketbase.io/images/logo.svg. Its app swallows the failed download, so no
 // network error is printed. Hosts that never leave the machine, and reserved example and test
 // domains, don't count.
+const LOOPBACK_HOST = /^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)$/i;
 const LOCAL_HOST = /^(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal|(.+\.)?(example\.(com|org|net)|test|invalid|local|localhost|internal))$/i;
 
 // Documentation, source hosting and tooling sites that runners and assertion libraries link to in
@@ -595,6 +814,33 @@ export function goFailingBlocks(output: string): string {
     }
   }
   return out.join("\n");
+}
+
+// The internet host a failing test's own lines name, read the way diagnose() reads them: from the
+// failing tests' blocks (Go -v), or the failing part of the output, never from a passing test's logs,
+// whose URL literals are test data.
+export function failingTestHost(rawOutput: string): string | null {
+  const clean = withoutMavenWarnings(rawOutput.replace(/\x1b\[[0-9;]*m/g, ""));
+  const goBlocks = goFailingBlocks(clean);
+  return externalHost(goBlocks.trim() ? goBlocks : failingPart(clean));
+}
+
+// Non-loopback, non-documentation URL host inside the failing portion of test output. Unlike
+// failingTestHost(), allows reserved domains such as example.com when an offline test explicitly
+// failed on a DNS/network error trying to reach that URL.
+export function failingTestNetworkHost(rawOutput: string): string | null {
+  const clean = withoutMavenWarnings(rawOutput.replace(/\x1b\[[0-9;]*m/g, ""));
+  const goBlocks = goFailingBlocks(clean);
+  const section = goBlocks.trim() ? goBlocks : failingPart(clean);
+  for (const text of [section, clean]) {
+    for (const line of text.split("\n")) {
+      if (HELP_LINE.test(line)) continue;
+      for (const m of line.matchAll(/https?:\/\/([a-z0-9][a-z0-9.-]*\.[a-z]{2,})(?::\d+)?/gi)) {
+        if (!LOOPBACK_HOST.test(m[1]) && !DOC_HOST.test(m[1])) return m[1].toLowerCase();
+      }
+    }
+  }
+  return null;
 }
 
 export function externalHost(output: string): string | null {
@@ -638,15 +884,15 @@ export function architectureGap(output: string): { needs: string | null; detail:
 }
 
 // exitCode: the command's, when it finished; 137 with the words of a kill reads as a memory limit.
-export function diagnose(rawOutput: string, timedOut: boolean, phase: string, exitCode: number | null = null): Diagnosis {
-  const d = causeOf(rawOutput, timedOut, phase, exitCode);
+export function diagnose(rawOutput: string, timedOut: boolean, phase: string, exitCode: number | null = null, opts: { ignoreDisk?: boolean } = {}): Diagnosis {
+  const d = causeOf(rawOutput, timedOut, phase, exitCode, opts);
   if (timedOut) return d;
   const focus = failingPart(rawOutput.replace(/\x1b\[[0-9;]*m/g, ""));
   const architecture = architectureGap(`${focus}\n${unwrap(focus)}`);
   return architecture ? { ...d, architecture } : d;
 }
 
-function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: number | null): Diagnosis {
+function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: number | null, opts: { ignoreDisk?: boolean } = {}): Diagnosis {
   const clean = withoutMavenWarnings(rawOutput.replace(/\x1b\[[0-9;]*m/g, ""));
   // Stuck with no CPU while the network was off: most likely waiting on a download, such as an
   // npm install of a packed tarball inside a test script.
@@ -655,7 +901,7 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const focus = failingPart(clean);
   const output = `${focus}\n${unwrap(focus)}`;
   // The cgroup's count is read from the whole output: the mark comes after every test's lines.
-  const resource = clean.includes(OOM_MARK) ? resourceLimit(clean, exitCode) : resourceLimit(output, exitCode);
+  const resource = clean.includes(OOM_MARK) ? resourceLimit(clean, exitCode, opts) : resourceLimit(output, exitCode, opts);
   if (resource) return { cause: "resource", detail: resource.detail, limit: resource.limit };
   // A Maven module that didn't compile ran no tests, so nothing printed before it explains the
   // failure, as gson's offline test-jpms "module not found" under the Gson module's test logs.
@@ -668,7 +914,17 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const python = pythonMismatch(output);
   if (python) return { cause: "missing_tool", detail: python };
   if (PLAYWRIGHT.test(output)) return { cause: "missing_tool", detail: "Playwright's browsers are not installed" };
-  const refused = output.match(/ECONNREFUSED (?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d+)|connect(?:ion)? refused[^\n]*?:(\d{2,5})|(?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d{2,5})[^\n]*?connect(?:ion)? refused/i);
+  if (/Cannot connect to the Docker daemon|Is the docker daemon running|Couldn't get a valid docker connection|no DOCKER_HOST and an invalid container socket|Got permission denied while trying to connect to the Docker daemon socket|docker daemon is not running/i.test(output)) {
+    return { cause: "missing_tool", detail: "Docker daemon is not running on this machine" };
+  }
+  if (/'minversion' requires [^\n]+ actual [^\n]*0\.1\.dev\d+|setuptools[-_]scm was unable to detect version|LookupError: setuptools[-_]scm.*(?:git|tag|version)/i.test(output)) {
+    return { cause: "missing_tool", detail: "shallow git clone broke setuptools_scm version detection (0.1.dev fallback); fetch full git tags (`git fetch --unshallow --tags`)" };
+  }
+  // A port in the ephemeral range that no known service uses is one the test bound itself, as Go's
+  // httptest servers and closed listeners do, and changes from run to run: no service the machine
+  // lacks. Match only on line-preserving `focus` with a bounded gap so `unwrap(focus)` can never
+  // bridge a host:port in one log line with `connection refused` hundreds of lines away.
+  const refused = [...focus.matchAll(/ECONNREFUSED (?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d+)|connect(?:ion)? refused[^\n]{0,160}?:(\d{2,5})|(?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d{2,5})[^\n]{0,160}?connect(?:ion)? refused/gi)].find((m) => !isEphemeralPort(m[1] ?? m[2] ?? m[3]));
   if (refused) {
     const port = refused[1] ?? refused[2] ?? refused[3];
     const service = PORTS[port] ?? `a service on port ${port}`;
@@ -683,11 +939,18 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   if ((phase === "install" || phase === "doctor") && (/\b(E?401|Unauthorized|authentication required|no auth token)\b/i.test(output) || /Failed to replace env in config: \$\{[A-Z_]+\}/.test(output))) {
     return { cause: "registry", detail: "registry credentials not provided" };
   }
+  if ((phase === "install" || phase === "doctor") && /Permission denied \(publickey\)|fatal: Could not read from remote repository|Host key verification failed/i.test(output)) {
+    const repoMatch =
+      output.match(/(?:git\+)?ssh:\/\/git@[\w.-]+\/([\w.-]+\/[\w.-]+?)(?:\.git)?(?:[\s#'"]|$)/) ??
+      output.match(/git@[\w.-]+:([\w.-]+\/[\w.-]+?)(?:\.git)?(?:[\s#'"]|$)/);
+    const target = repoMatch ? repoMatch[1] : "a private git dependency";
+    return { cause: "registry", detail: `${target} requires git/SSH credentials (Permission denied (publickey))` };
+  }
   const priv = phase === "install" || phase === "doctor" ? privatePackage(output) : null;
   if (priv) return { cause: "registry", detail: `${priv} looks like a private package the registry answered "not found" for, as one does without its credential; pass the credential with --registry-env` };
   // A refused package download explains whatever is missing after it.
-  const mirror = mirrorRefused(output);
-  if (mirror) return { cause: "network", detail: mirror, ...(phase === "test" ? { fetchFrom: registryFetch(output) ?? "a package registry" } : {}) };
+  const mirror = mirrorRefused(output, phase);
+  if (mirror) return { cause: "network", detail: mirror, ...(phase === "test" ? { fetchFrom: registryFetch(output, phase) ?? "a package registry" } : {}) };
   if (/ensurepip is not\s+available|No module named venv\b/.test(output)) return { cause: "missing_tool", detail: "python3-venv is not installed" };
   const ref = missingRef(output);
   if (ref) return { cause: "missing_ref", detail: ref };
@@ -703,12 +966,29 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   if (installHint) return { cause: "missing_tool", detail: `${installHint[1]} is not installed` };
   // GitPython can't find git: "ImportError: Failed to initialize: Bad git executable."
   if (/Bad git executable/.test(output)) return { cause: "missing_tool", detail: "git is not installed" };
-  const tool = output.match(/(?:^|\n)(?:[^\n:]*: line \d+: |[^\n:]*: \d+: |(?:ba)?sh: )?([\w.+-]+): (?:command )?not found/);
+  const tool =
+    output.match(/(?:^|\n)(?:[^\n:]*: line \d+: |[^\n:]*: \d+: |(?:ba)?sh: )?([\w.+-]+): (?:command )?not found/) ??
+    output.match(/(?:^|\n)[^\n]*?(?:[\s:\]](?:ba|z|da|a)?sh(?:\.exe)?(?::\s*line\s+\d+)?:\s+|\s)([\w.+-]+): command not found\b/);
   if (tool) return { cause: "missing_tool", detail: `${tool[1]} is not installed` };
   // GNU make runs a simple recipe line itself, so a missing tool reads "make: golangci-lint: No such
   // file or directory" and then "Error 127". A path such as ./scripts/x.sh is the repo's own file.
   const makeTool = output.match(/(?:^|\n)make(?:\[\d+\])?: ([\w.+-]+): (?:No such file or directory|Command not found)\n(?:[^\n]*\n)*?[^\n]*\bError 127\b/);
   if (makeTool) return { cause: "missing_tool", detail: `${makeTool[1]} is not installed` };
+  const notInstalled =
+    phase === "test"
+      ? null
+      : output.match(/(?:^|\n)\s*(?:(?:error|fatal):\s*)?[`'"]?([A-Za-z][\w.+-]*)[`'"]?\s+(?:is\s+)?not\s+installed\b/i);
+  const hasCompileFailure =
+    /SyntaxError|error TS\d{4}|IndentationError/.test(output) ||
+    Boolean(compilerError(clean)) ||
+    /^FAIL\s+\S+\s+\[(?:build|setup) failed\]/m.test(clean);
+  if (
+    notInstalled &&
+    !hasCompileFailure &&
+    !/^(?:it|this|that|they|which|what|something|nothing|module|package|packages|dependency|dependencies|extension|plugin|gems?|warn|warning|note|info)$/i.test(notInstalled[1])
+  ) {
+    return { cause: "missing_tool", detail: `${notInstalled[1]} is not installed` };
+  }
   const aot = nativeAotGap(output);
   if (aot) return { cause: "missing_tool", detail: aot };
   const lib = output.match(/\b(lib[\w.+-]*?\.so(?:\.[\d.]+)?): cannot open shared object file/);
@@ -717,15 +997,26 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   if (pkgConfig) return { cause: "missing_library", detail: `the system library ${pkgConfig[1]} is missing` };
   const mod = MISSING_MODULE.map((re) => output.match(re)).filter((m): m is RegExpMatchArray => m !== null).sort((a, b) => (a.index ?? 0) - (b.index ?? 0))[0];
   if (mod) return { cause: "missing_module", detail: `module ${mod[1]} is missing` };
-  const network = networkFailure(output);
+  // Explicit HTTP 401/403 auth errors take precedence over incidental proxy words in non-test output.
+  if (phase !== "test") {
+    const httpAuth = output.match(/\b(?:HTTP(?:\/[\d.]+)?\s+|status(?:\s+code)?[:=\s]+)(401|403)\b|\b(401)\s+Unauthorized\b|\b(403)\s+Forbidden\b/i);
+    if (httpAuth) {
+      const code = httpAuth[1] ?? httpAuth[2] ?? httpAuth[3];
+      if (code === "401") return { cause: phase === "install" || phase === "doctor" ? "registry" : "credential", detail: "authentication failed (HTTP 401)" };
+      if (code === "403") return { cause: "credential", detail: "access denied (HTTP 403)" };
+    }
+  }
+  const network = networkFailure(output, phase);
   if (network && phase === "test") {
-    const from = registryFetch(output);
+    const from = registryFetch(output, phase);
     if (from) return { cause: "network", detail: `the test run tried to fetch a dependency or plugin from ${from} with the network off, which the install should have fetched`, fetchFrom: from };
   }
   if (network) return { cause: "network", detail: phase === "test" ? "a test tried to reach the network, which is off while tests run" : network };
   if (/SyntaxError|error TS\d{4}|IndentationError/.test(output)) return { cause: "compile", detail: "the code doesn't compile" };
   const compiler = compilerError(clean);
   if (compiler) return { cause: "compile", detail: compiler.slice(0, 200) };
+  const goBuildFail = clean.match(/^FAIL\s+(\S+)\s+\[(build|setup) failed\]/m);
+  if (goBuildFail) return { cause: "compile", detail: `${goBuildFail[1]} [${goBuildFail[2]} failed]` };
   const named = failingTests(clean);
   // Go's -v output keeps later packages' passing logs after the first FAIL line, so a Go run is
   // read only from its failing tests' own lines.
@@ -743,8 +1034,23 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const lines = stripTapStacks(focus.trim() ? focus : clean).split("\n").map((l) => l.trim()).filter(Boolean);
   // node --test's TAP block lists code, failureType and the like after the error itself; Ruby lists
   // its backtrace as "from /path/x.rb:12:in ...".
-  const noise = /^(npm (error|ERR!|warn)|[\s[\u2009]*ELIFECYCLE\b|ERR_PNPM_RECURSIVE_|error Command failed|>\s|\$ |command failed|at |from \S+:\d+:in |# |---$|\.\.\.$|(code|failureType|type|location|duration_ms|stack|name|operator): |(?:async\s+)?[\w$.<>[\]]+\s+\((?:node:[^)\s]+|file:\/\/[^)\s]+|\/[^)\s]+|[A-Za-z]:\\[^)\s]+):\d+:\d+\)$)/i;
+  const noise = /^(npm (error|ERR!|warn)|[\s[\u2009]*ELIFECYCLE\b|ERR_PNPM_RECURSIVE_|error Command failed|>\s|\$ |command failed|at |from \S+:\d+:in |# |---$|\.\.\.$|\d+(?:\.\d+)?(?:ms|s)\s+\S+|(code|failureType|type|location|duration_ms|stack|name|operator): |(?:async\s+)?[\w$.<>[\]]+\s+\((?:node:[^)\s]+|file:\/\/[^)\s]+|\/[^)\s]+|[A-Za-z]:\\[^)\s]+):\d+:\d+\)$|=== (?:RUN|PAUSE|CONT|NAME)\b|--- (?:PASS|SKIP):|ok\s+\S+|\S*\s*(?:postinstall|preinstall|install|prepare|build|test):\s+Failed$|warning: build failed, waiting for other jobs to finish\.\.\.$)/i;
   const meaningful = lines.filter((l) => !noise.test(l));
-  const errLine = [...meaningful].reverse().find((l) => /error|fail|assert|exception|remove|missing|expected/i.test(l)) ?? meaningful[meaningful.length - 1] ?? lines[lines.length - 1] ?? "no output";
+  // In npm 10+, every stderr line begins with `npm error ` / `npm warn `. When npm itself fails
+  // (e.g. `npm ci` EUSAGE lockfile mismatch or ERESOLVE peer conflict), `meaningful` is empty;
+  // extract substantive `npm error` lines instead of falling back to deleted temp log/report paths.
+  const npmNoise = /^npm\s+(?:error|ERR!)\s+(?:A complete log of this run can be found in:|Please include the following file|Log files were not written|For a full report see:|code\s+\d+\s*$|path\s+|command\s+|errno\s+|syscall\s+|Clean install a project|Usage:|Options:|Run "npm help|\S*\/_logs\/[^\s]+(?:debug-\d+\.log|eresolve-report\.txt))/i;
+  const npmMeaningful = meaningful.length === 0
+    ? lines
+        .filter((l) => /^npm\s+(?:error|ERR!)\s+\S/i.test(l) && !npmNoise.test(l))
+        .map((l) => l.replace(/^npm\s+(?:error|ERR!)\s+/i, "").trim())
+    : [];
+  const pool = meaningful.length > 0 ? meaningful : npmMeaningful;
+  const errLine =
+    [...pool].reverse().find((l) => /\b(?:DOMException|TypeError|ReferenceError|RangeError|SyntaxError|NotSupportedError|Error:|Exception:|FATAL|ERR_PNPM_[A-Z0-9_]+)\b/.test(l)) ??
+    [...pool].reverse().find((l) => /error|fail|assert|exception|remove|missing|expected|in sync|lock file|ERESOLVE|Could not resolve dependency|Conflicting peer dependency/i.test(l)) ??
+    pool[pool.length - 1] ??
+    lines[lines.length - 1] ??
+    "no output";
   return { cause: "unknown", detail: errLine.replace(/^error: '(.*)'$/, "$1").slice(0, 160) };
 }

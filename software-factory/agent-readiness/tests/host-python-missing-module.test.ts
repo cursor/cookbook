@@ -63,7 +63,7 @@ async function replayPython(
     kind: "disposable_vm",
     id: "cursor_cloud_agent",
     imageSource: null,
-    detectedBy: ["/exec-daemon"],
+    detectedBy: ["a cloud agent pod cgroup"],
     network: "cut",
     canary: { ok: true, checks: [] },
     proves: true,

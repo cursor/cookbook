@@ -31,7 +31,7 @@ import { applyTurnHook, cleanupWorkspace, externalPreamble, fillPrompt, loadWork
 import { knownFailures } from "../tools/known-failures.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_MODEL = process.env.SA_READINESS_EVAL_MODEL ?? "composer-2";
+const DEFAULT_MODEL = process.env.SA_READINESS_EVAL_MODEL ?? "claude-sonnet-4-6";
 // Arms the agent drives; the scripted arm runs `readiness audit` alone.
 const CONTROL_ARMS: Arm[] = ["skill-off", "scripted", "no-docker"];
 

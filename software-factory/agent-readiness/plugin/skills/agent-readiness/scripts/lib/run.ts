@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { mark } from "./marks.ts";
 import { accessSync, chmodSync, constants as fsConstants, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { constants } from "node:os";
+import { constants, userInfo } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { SECRET_ENV_NAME, SUDO, insideString } from "./patterns.ts";
 import { onTeardown, tempDir } from "./teardown.ts";
@@ -11,11 +11,12 @@ import { ensureDir, existsExact } from "./util.ts";
 export interface RunOutcome {
   exitCode: number | null;
   timedOut: boolean;
+  byBudget?: boolean;
   durationMs: number;
   output: string;
 }
 
-const PASS_THROUGH = ["PATH", "LANG", "LC_ALL", "TERM", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];
+const PASS_THROUGH = ["PATH", "LANG", "LC_ALL", "TERM", "TZ", "USER", "LOGNAME", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];
 
 export interface EnvOptions {
   registryEnv?: string[];
@@ -23,6 +24,9 @@ export interface EnvOptions {
   extra?: Record<string, string>;
   // Skip sudo stubbing/refusal on auto-detected disposable Cursor Cloud Agent VMs.
   allowSudo?: boolean;
+  // Forward preinstalled toolchain homes (RUSTUP_HOME, GOROOT, etc.) only on disposable VMs, so
+  // non-disposable host runs don't silently write into the user's real ~/.rustup / toolchain homes.
+  disposableVm?: boolean;
   // Override PATH used when deciding whether to install corepack fallback shims (mainly for tests).
   pathEnv?: string;
 }
@@ -61,10 +65,43 @@ export function isInheritedSecretEnv(name: string): boolean {
   return ACCOUNT_CREDENTIAL.test(name) || SECRET_ENV_NAME.test(name) || INHERITED_SECRET_ENV.test(name);
 }
 
+// Git config the host's shell injects on the command line (Cursor Cloud Agent VMs set
+// GIT_CONFIG_COUNT=1 with a KEY_0/VALUE_0 pair). It is one unit: the secret filter would take
+// GIT_CONFIG_KEY_0 and leave a count with no key, and every git command, the audit's identity check
+// among them, then fails with "missing config key". Its values can carry auth headers, and the audit
+// sets its own git config, so none of it reaches the repo's commands.
+export const HOST_GIT_CONFIG_ENV = /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/;
+
+// Where installed toolchains live, which a throwaway HOME would otherwise hide: rustup's cargo and
+// rustc proxies find no toolchain without RUSTUP_HOME ("rustup could not choose a version of cargo
+// to run"). These name installed tools only; caches, such as cargo's registry under CARGO_HOME, stay
+// in the throwaway home, so an install still starts clean.
+export const TOOLCHAIN_HOMES = ["RUSTUP_HOME", "GOROOT", "JAVA_HOME", "DOTNET_ROOT", "PYENV_ROOT", "RBENV_ROOT", "NVM_DIR", "FNM_DIR", "VOLTA_HOME", "ASDF_DIR", "ASDF_DATA_DIR", "MISE_DATA_DIR", "SDKMAN_DIR"];
+
+// The toolchain homes to carry into a throwaway home: those this shell sets, plus common default
+// install locations (~/.rustup, ~/.nvm, ~/.local/share/fnm, ~/.fnm) when present on disk.
+export function toolchainHomes(env: Record<string, string | undefined> = process.env, exists: (p: string) => boolean = existsSync): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of TOOLCHAIN_HOMES) {
+    const v = env[key];
+    if (v) out[key] = v;
+  }
+  const home = env["HOME"];
+  if (!out["RUSTUP_HOME"] && home && exists(join(home, ".rustup", "toolchains"))) out["RUSTUP_HOME"] = join(home, ".rustup");
+  if (!out["NVM_DIR"] && home && exists(join(home, ".nvm", "nvm.sh"))) out["NVM_DIR"] = join(home, ".nvm");
+  if (!out["FNM_DIR"] && home) {
+    if (exists(join(home, ".local", "share", "fnm"))) out["FNM_DIR"] = join(home, ".local", "share", "fnm");
+    else if (exists(join(home, ".fnm"))) out["FNM_DIR"] = join(home, ".fnm");
+  }
+  return out;
+}
+
 // Names that scrubbedEnv({ inheritEnv: true }) strips unless whitelisted in --registry-env.
 export function strippedInheritedEnv(env: Record<string, string | undefined> = process.env, registryEnv: string[] = []): string[] {
   const named = new Set(registryEnv);
-  return Object.keys(env).filter((k) => env[k] !== undefined && !k.startsWith("SA_") && !named.has(k) && isInheritedSecretEnv(k)).sort();
+  return Object.keys(env)
+    .filter((k) => env[k] !== undefined && !k.startsWith("SA_") && (HOST_GIT_CONFIG_ENV.test(k) || (!named.has(k) && isInheritedSecretEnv(k))))
+    .sort();
 }
 
 // Each throwaway home by its path, so the executor that made one removes it when it closes. One
@@ -85,26 +122,41 @@ export function scrubbedEnv(opts: EnvOptions = {}): Record<string, string> {
   const home = t.path;
   homes.set(home, t);
   if (opts.allowSudo) sudoAllowedHomes.add(home);
+  const fallbackUser = (() => {
+    try {
+      return userInfo().username || "readiness";
+    } catch {
+      return "readiness";
+    }
+  })();
   if (opts.inheritEnv) {
     const all: Record<string, string> = {};
     const named = new Set(opts.registryEnv ?? []);
     // The audit's own settings, the seal key among them, never reach the repo's code.
     // Secret-named variables are stripped unless explicitly whitelisted in --registry-env.
     for (const [k, v] of Object.entries(process.env)) {
-      if (v !== undefined && !k.startsWith("SA_") && (named.has(k) || !isInheritedSecretEnv(k))) all[k] = v;
+      if (v !== undefined && !k.startsWith("SA_") && !HOST_GIT_CONFIG_ENV.test(k) && (named.has(k) || !isInheritedSecretEnv(k))) all[k] = v;
     }
+    if (all.TERM?.toLowerCase() === "dumb") all.TERM = "xterm-256color";
+    if (!all.USER) all.USER = fallbackUser;
+    if (!all.LOGNAME) all.LOGNAME = all.USER;
     const bin = join(home, "bin");
     ensureDir(bin);
     if (!opts.allowSudo) sudoShim(bin);
     // A throwaway home, so ~/.ssh, ~/.aws, ~/.npmrc and gh's login aren't where the repo looks.
     ensureDir(join(home, "tmp"));
-    return { ...all, ...homeEnv(home), PATH: `${bin}:${opts.pathEnv ?? all.PATH ?? "/usr/bin:/bin"}`, ...(opts.extra ?? {}) };
+    return { ...(opts.disposableVm ? toolchainHomes() : {}), ...all, ...homeEnv(home), PATH: `${bin}:${opts.pathEnv ?? all.PATH ?? "/usr/bin:/bin"}`, ...(opts.extra ?? {}) };
   }
-  const env: Record<string, string> = {};
+  const env: Record<string, string> = opts.disposableVm ? { ...toolchainHomes() } : {};
   for (const key of PASS_THROUGH) {
     const v = process.env[key];
     if (v !== undefined) env[key] = v;
   }
+  if (!env.USER) env.USER = fallbackUser;
+  if (!env.LOGNAME) env.LOGNAME = env.USER;
+  // Cloud Agent VMs commonly export TERM=dumb; normalize explicit dumb TERM to xterm-256color
+  // while leaving unset TERM unset (matching GitHub Actions and clean containers).
+  if (env.TERM?.toLowerCase() === "dumb") env.TERM = "xterm-256color";
   for (const key of opts.registryEnv ?? []) {
     const v = process.env[key];
     if (v !== undefined) env[key] = v;
@@ -142,6 +194,7 @@ function homeEnv(home: string): Record<string, string> {
     pnpm_config_store_dir: join(home, "cache", "pnpm-store"),
     npm_config_update_notifier: "false",
     PIP_CACHE_DIR: join(home, "cache", "pip"),
+    CARGO_HOME: join(home, "cache", "cargo"),
     COREPACK_HOME: join(home, "cache", "corepack"),
     COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
   };

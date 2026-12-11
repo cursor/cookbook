@@ -1,19 +1,21 @@
 import { spawn } from "node:child_process";
+import { readdirSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { createConnection } from "node:net";
-import { dirname, join } from "node:path";
-import { diagnose, externalHost } from "./diagnose.ts";
+import { basename, dirname, join } from "node:path";
+import { diagnose, failingTestHost, failingTestNetworkHost, failingTests, testCounts } from "./diagnose.ts";
 import { structuralArtifacts } from "./discover/inventory.ts";
 import { NESTED_RUNTIME_UNAVAILABLE, evaluateSandboxSkips } from "./emulation.ts";
 import type { SandboxSkipEvaluation, TestcontainersPolicy } from "./emulation.ts";
 import type { ExternalApiMode, ReadinessProbe, ResolvedComponentPolicy } from "./policy.ts";
+import { detectPackageManager } from "./profile.ts";
 import type { ArchetypeClassification, ServiceExemption } from "./profile.ts";
 import { disposeHome, runCommand, scrubbedEnv } from "./run.ts";
 import type { RunOutcome } from "./run.ts";
 import { killProcessTree, onTeardown, verifyZeroOrphans } from "./teardown.ts";
 import type { TrackedProcess, ZeroOrphanReport } from "./teardown.ts";
-import type { ContractCommand, SettleBy } from "./types.ts";
+import type { ContractCommand, PackageManager, SettleBy } from "./types.ts";
 import { exists, git, readText, shellQuote } from "./util.ts";
 
 export type ServiceCheckId =
@@ -100,6 +102,8 @@ export interface EmulatedDepsRunInput {
   testcontainersPolicy?: TestcontainersPolicy;
   runOnce: (runIndex: 1 | 2) => Promise<RunOutcome>;
   resetDeps: () => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  // Compose files the component already commits, such as develop/docker-compose/docker-compose.yml.
+  composeFiles?: string[];
 }
 
 export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<ServiceCheckReport> {
@@ -133,8 +137,8 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
       checkId: "service.emulated_deps",
       component: input.classification.component,
       outcome: "not_met",
-      summary: `${input.classification.component} depends on backing stores (${input.classification.backingStores.join(", ")}) with no local emulation config (.agent-readiness/compose.test.yml or .cursor/environment.json services)`,
-      details: { backingStores: input.classification.backingStores, hasEmulatedDeps: false },
+      summary: `${input.classification.component} depends on backing stores (${input.classification.backingStores.join(", ")}) with no local emulation config (.agent-readiness/compose.test.yml or .cursor/environment.json services)${input.composeFiles?.length ? `; the repo already has ${input.composeFiles.slice(0, 3).join(", ")}, which components.${input.classification.component}.servicesFile in .agent-readiness/policy.json can name` : ""}`,
+      details: { backingStores: input.classification.backingStores, hasEmulatedDeps: false, ...(input.composeFiles?.length ? { composeFiles: input.composeFiles } : {}) },
     };
   }
 
@@ -159,10 +163,43 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
       policy: input.policy,
       tree: input.tree,
       testFiles: input.testFiles,
+      hasDependencies: input.classification.backingStores.length > 0 || input.hasEmulatedDeps,
     });
-    runs.push({ run: idx, exitCode: out.exitCode, timedOut: out.timedOut, durationMs: out.durationMs, skipCheck });
     const passed = out.exitCode === 0 && !out.timedOut && skipCheck.ok;
+    const failedNames = !passed ? failingTests(out.output) : [];
+    const outputTail = !passed && out.output ? out.output.replace(/\x1b\[[0-9;]*m/g, "").trim().slice(-1000) : undefined;
+    runs.push({
+      run: idx,
+      exitCode: out.exitCode,
+      timedOut: out.timedOut,
+      durationMs: out.durationMs,
+      skipCheck,
+      ...(failedNames.length > 0 ? { failingTests: failedNames.slice(0, 10) } : {}),
+      ...(outputTail ? { outputTail } : {}),
+    });
     if (!passed) {
+      if (out.timedOut && out.byBudget) {
+        return {
+          checkId: "service.emulated_deps",
+          component: input.classification.component,
+          outcome: "blocked",
+          blockedReason: "time_budget",
+          summary: `emulated-dependency check blocked: offline run ${idx} hit the audit time budget`,
+          details: { runs, stateResetVerified: false, networkOff: true, ...(outputTail ? { outputTail } : {}) },
+        };
+      }
+      if (out.timedOut) {
+        return {
+          checkId: "service.emulated_deps",
+          component: input.classification.component,
+          outcome: "not_met",
+          summary:
+            idx === 2
+              ? "run 1 passed, but run 2 timed out after state reset; emulated state is not cleanly resettable"
+              : "offline run 1 against emulated dependencies timed out",
+          details: { runs, stateResetVerified: false, networkOff: true, ...(outputTail ? { outputTail } : {}) },
+        };
+      }
       const diag = diagnose(out.output, out.timedOut, "test", out.exitCode);
       if (skipCheck.ok && diag.cause === "missing_ref") {
         return {
@@ -171,19 +208,37 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
           outcome: "blocked",
           blockedReason: "missing_ref",
           summary: `emulated-dependency check blocked: ${diag.detail}`,
-          details: { runs, stateResetVerified: false, networkOff: true },
+          details: { runs, stateResetVerified: false, networkOff: true, ...(outputTail ? { outputTail } : {}) },
         };
       }
+      const failedHint = failedNames.length > 0 && !diag.detail.includes(failedNames[0]) ? ` (${failedNames[0]})` : "";
       const reason = !skipCheck.ok
         ? skipCheck.reason
         : idx === 2
-          ? `run 1 passed, but run 2 failed after state reset (${diag.detail}); emulated state is not cleanly resettable`
-          : `offline run 1 against emulated dependencies did not pass (${diag.detail})`;
+          ? `run 1 passed, but run 2 failed after state reset (${diag.detail}${failedHint}); emulated state is not cleanly resettable`
+          : `offline run 1 against emulated dependencies did not pass (${diag.detail}${failedHint})`;
       return {
         checkId: "service.emulated_deps",
         component: input.classification.component,
         outcome: "not_met",
         summary: reason,
+        details: {
+          runs,
+          stateResetVerified: false,
+          networkOff: true,
+          ...(failedNames.length > 0 ? { failingTests: failedNames.slice(0, 10) } : {}),
+          ...(outputTail ? { outputTail } : {}),
+        },
+      };
+    }
+    const parsedCounts = testCounts(out.output);
+    const hasPassingTests = Boolean(parsedCounts && parsedCounts.total > 0);
+    if (!hasPassingTests && input.testFiles.length === 0 && /\[no test files\]|0 tests?\b|ran 0 tests|collected 0 items/i.test(out.output)) {
+      return {
+        checkId: "service.emulated_deps",
+        component: input.classification.component,
+        outcome: "undetermined",
+        summary: "no tests ran (0 of 0) to verify emulated dependencies",
         details: { runs, stateResetVerified: false, networkOff: true },
       };
     }
@@ -202,13 +257,24 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
 // 2. service.offline_stubs: zero public egress with WireMock/Prism/MSW/VCR/local stubs
 // ---------------------------------------------------------------------------
 
-const STUB_TOOL_PATTERNS: { tool: string; re: RegExp }[] = [
+const STUB_TOOL_PATTERNS: { tool: string; re: RegExp; fileFilter?: RegExp }[] = [
   { tool: "wiremock", re: /\bwiremock\b/i },
   { tool: "prism", re: /\b(?:@stoplight\/prism|stoplight\/prism|prism\s+mock)\b/i },
   { tool: "msw", re: /["']msw["']|\bfrom\s+["']msw(?:\/node)?["']|\bsetupServer\s*\(/ },
   { tool: "vcr", re: /\b(?:vcrpy|pytest-recording|@pytest\.mark\.vcr|VCR\.use_cassette|go-vcr|betamax|pollyjs|@pollyjs\/core)\b/i },
   { tool: "nock", re: /["']nock["']|\bnock\s*\(/ },
-  { tool: "responses", re: /\b(?:responses|respx|httpretty|webmock)\b/i },
+  // Scope Python `responses` / `respx` / `httpretty` and Ruby `webmock` to their ecosystems and
+  // actual import/dependency/API patterns so English words like "responses" in Go/JS never match.
+  {
+    tool: "responses",
+    re: /(?:^|\n)\s*(?:import\s+(?:responses|respx|httpretty)\b|from\s+(?:responses|respx|httpretty)\b|@responses\.activate\b|responses\.(?:add|get|post|put|delete|patch|RequestsMock)\b|["']?(?:responses|respx|httpretty)(?:==|>=|~=|[<>\s"'\[])|\b(?:respx|httpretty)\.(?:mock|register_uri|enable)\b)/m,
+    fileFilter: /(?:\.py|(?:^|\/)(?:pyproject\.toml|requirements[^/]*\.txt))$/i,
+  },
+  {
+    tool: "webmock",
+    re: /\b(?:webmock|WebMock\.(?:stub_request|disable_net_connect))\b/,
+    fileFilter: /(?:\.rb|(?:^|\/)Gemfile)$/i,
+  },
 ];
 
 const STUB_DIR_PATTERN = /(^|\/)(?:wiremock|__mocks__|cassettes|vcr_cassettes|stubs|mocks\/handlers|prism)\//i;
@@ -238,6 +304,7 @@ export function detectOfflineStubs(tree: string, compPath: string, files: string
     if (!exists(full)) continue;
     const text = readText(full);
     for (const p of STUB_TOOL_PATTERNS) {
+      if (p.fileFilter && !p.fileFilter.test(rel)) continue;
       if (p.re.test(text)) tools.add(p.tool);
     }
     if (STUB_DIR_PATTERN.test(rel) && LIVE_KEY_IN_STUB.test(text)) {
@@ -255,6 +322,10 @@ export interface OfflineStubsCheckInput {
   networkOff: boolean;
   offlineTestOutput: string;
   offlineTestPassed: boolean;
+  offlineTestTimedOut?: boolean;
+  offlineTestCompileFailed?: boolean;
+  hasTestCommand?: boolean;
+  offlineTestCounts?: { passed: number; failed: number; total: number } | "unread" | null;
   offlineTestBlocked?: string | null;
   offlineTestFailedOnlyOffline?: boolean;
   skipFailureReason?: string | null;
@@ -306,8 +377,40 @@ export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckRe
     };
   }
 
-  const contactedHost = input.offlineTestPassed ? null : externalHost(input.offlineTestOutput);
-  const diag = input.offlineTestPassed ? null : diagnose(input.offlineTestOutput, false, "test");
+  const diag = input.offlineTestPassed ? null : diagnose(input.offlineTestOutput, Boolean(input.offlineTestTimedOut), "test");
+  // Do not mark service.offline_stubs not_met when the test suite never ran because compilation or
+  // a native build script (e.g. Cargo build.rs) failed, or when the suite timed out.
+  if (!input.offlineTestPassed && !input.offlineTestFailedOnlyOffline) {
+    if (input.offlineTestTimedOut) {
+      return {
+        checkId: "service.offline_stubs",
+        component: input.classification.component,
+        outcome: "undetermined",
+        summary: `offline stubs could not be verified because the test run timed out (${diag?.detail ?? "the test step ran out of time"})`,
+        details: { ...detected, networkOff: true, timedOut: true },
+      };
+    }
+    if (
+      input.offlineTestCompileFailed ||
+      diag?.cause === "compile" ||
+      /error: failed to run custom build command for|error: could not compile `[^`]+`/i.test(input.offlineTestOutput)
+    ) {
+      return {
+        checkId: "service.offline_stubs",
+        component: input.classification.component,
+        outcome: "undetermined",
+        summary: `offline stubs could not be verified because the test build did not compile (${diag?.detail ?? "build failed"})`,
+        details: { ...detected, networkOff: true, testDiagnosis: diag?.detail ?? null },
+      };
+    }
+  }
+  let contactedHost = input.offlineTestPassed ? null : failingTestHost(input.offlineTestOutput);
+  // When an offline test explicitly fails on a network/DNS error (e.g. `http://example.com`
+  // failing name resolution), extract the non-loopback, non-doc HTTP URL host from the failing
+  // output as well (filtering DOC_HOST and help lines so docs URLs are never misreported).
+  if (!input.offlineTestPassed && !contactedHost && (diag?.cause === "network" || input.offlineTestFailedOnlyOffline)) {
+    contactedHost = failingTestNetworkHost(input.offlineTestOutput);
+  }
   if (!input.offlineTestPassed && (contactedHost || diag?.cause === "network" || input.offlineTestFailedOnlyOffline)) {
     return {
       checkId: "service.offline_stubs",
@@ -331,6 +434,25 @@ export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckRe
     };
   }
 
+  if (input.hasTestCommand === false) {
+    if (!callsExternal) {
+      return {
+        checkId: "service.offline_stubs",
+        component: input.classification.component,
+        outcome: "pass",
+        summary: `${input.classification.component} declares no external APIs requiring offline stubs`,
+        details: { ...detected, networkOff: true, staticNoDeps: true },
+      };
+    }
+    return {
+      checkId: "service.offline_stubs",
+      component: input.classification.component,
+      outcome: "not_met",
+      summary: `no test command found for ${input.classification.component} to verify offline stubs`,
+      details: { ...detected, networkOff: true },
+    };
+  }
+
   if (!input.offlineTestPassed) {
     if (input.offlineTestBlocked || (diag && OFFLINE_TEST_ENV_CAUSES.has(diag.cause))) {
       const reason = input.offlineTestBlocked ?? diag!.detail;
@@ -350,6 +472,22 @@ export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckRe
       summary: `offline stubs could not be verified because the test suite failed for a non-network reason (${diag?.detail ?? "non-zero exit"})`,
       details: { ...detected, networkOff: true, testDiagnosis: diag?.detail ?? null },
     };
+  }
+
+  if (input.offlineTestPassed) {
+    const counts = input.offlineTestCounts;
+    const zeroFromCounts = counts && counts !== "unread" ? counts.total === 0 : null;
+    const hasPassingRun = /^(?:ok\s+\S+|---\s+PASS:|PASS\b|\d+\s+passed\b)/m.test(input.offlineTestOutput);
+    const zeroFromOutput = !hasPassingRun && /\[no test files\]|ran 0 tests|collected 0 items/i.test(input.offlineTestOutput);
+    if (zeroFromCounts === true || (zeroFromCounts === null && zeroFromOutput)) {
+      return {
+        checkId: "service.offline_stubs",
+        component: input.classification.component,
+        outcome: "undetermined",
+        summary: "offline stubs could not be verified because no tests ran (0 of 0)",
+        details: { ...detected, networkOff: true },
+      };
+    }
   }
 
   const stubLabel = detected.tools.length > 0 ? detected.tools.join(", ") : "zero external API dependencies";
@@ -1033,10 +1171,55 @@ export function classifySpecFile(relPath: string): SpecKind | null {
   return null;
 }
 
-export function discoverApiSpecs(files: string[], compPath: string): DiscoveredSpec[] {
-  const artifacts = structuralArtifacts(files, compPath);
+const WORKER_ONLY_DEP = /\((?:bullmq|agenda|@temporalio\/worker|celery|dramatiq)\)/i;
+const HTTP_API_SERVICE_SIGNAL =
+  /(?:runtime server dependency|Python server dependency|Go server dependency|Go HTTP\/gRPC server listener|Rust server crate|JVM server dependency|\.NET web\/service SDK|PHP web framework|Ruby web framework|policy readinessProbe|exposes a port)/i;
+const WORKER_ONLY_COMPONENT = /(?:^|\/)(?:workers?|jobs?|cron|schedulers?|consumers?|queues?)$/i;
+
+export function isHttpApiService(classification: { archetype: ArchetypeClassification["archetype"]; component: string; path?: string; signals?: readonly string[] }): boolean {
+  if (classification.archetype !== "service") return false;
+  const signals = classification.signals ?? [];
+  if (signals.some((s) => HTTP_API_SERVICE_SIGNAL.test(s) && !WORKER_ONLY_DEP.test(s))) return true;
+  if (signals.length === 0) {
+    return !WORKER_ONLY_COMPONENT.test(classification.component) && !WORKER_ONLY_COMPONENT.test(classification.path ?? "");
+  }
+  return false;
+}
+
+function rootSpecMatchesComponent(specPath: string, compPath: string): boolean {
+  const token = basename(compPath).toLowerCase();
+  if (!token || token === ".") return false;
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[/_.-])${escaped}(?:[/_.-]|$)`, "i").test(specPath);
+}
+
+export interface RootApiSpecContext {
+  allowRootFallback?: boolean;
+  otherComponentPaths?: readonly string[];
+  siblingHttpServicePaths?: readonly string[];
+}
+
+const SHARED_ROOT_SPEC_PATH = /^(?:[^/]+|(?:docs?|api|apis|spec|specs|openapi|contracts|schemas|swagger)\/.+)$/i;
+
+export function discoverApiSpecs(files: string[], compPath: string, opts: RootApiSpecContext = {}): DiscoveredSpec[] {
+  const own = structuralArtifacts(files, compPath).apiSpecs;
+  let paths = own;
+  if (paths.length === 0 && compPath !== "." && opts.allowRootFallback) {
+    const others = (opts.otherComponentPaths ?? []).filter((p) => p !== compPath);
+    if (!others.includes(".")) {
+      // Only consider specs at the repo root, inside shared top-level spec directories, or
+      // explicitly named after this component so unrelated sibling folders never leak into scope.
+      const rootSpecs = structuralArtifacts(files, ".", [compPath, ...others]).apiSpecs.filter(
+        (rel) => SHARED_ROOT_SPEC_PATH.test(rel) || rootSpecMatchesComponent(rel, compPath),
+      );
+      const otherHttpWithoutOwnSpec = (opts.siblingHttpServicePaths ?? []).filter(
+        (p) => p !== compPath && p !== "." && structuralArtifacts(files, p, [compPath, ...others].filter((x) => x !== p)).apiSpecs.length === 0,
+      );
+      paths = otherHttpWithoutOwnSpec.length === 0 ? rootSpecs : rootSpecs.filter((rel) => rootSpecMatchesComponent(rel, compPath));
+    }
+  }
   const out: DiscoveredSpec[] = [];
-  for (const rel of artifacts.apiSpecs) {
+  for (const rel of paths) {
     const kind = classifySpecFile(rel);
     if (kind) out.push({ path: rel, kind });
   }
@@ -1090,8 +1273,8 @@ export function validateApiSpecText(path: string, kind: SpecKind, text: string):
       const opens = (trimmed.match(/\{/g) ?? []).length;
       const closes = (trimmed.match(/\}/g) ?? []).length;
       if (opens !== closes) errors.push(`unbalanced braces (${opens} "{" vs ${closes} "}")`);
-      if (!/\b(?:message|service|enum)\s+[A-Za-z_]\w*\s*\{/.test(trimmed)) {
-        errors.push("no message, service, or enum definition found");
+      if (!/\b(?:message|service|enum|extend)\s+[A-Za-z_.][\w.]*\s*\{/.test(trimmed)) {
+        errors.push("no message, service, enum, or extend definition found");
       }
       break;
     }
@@ -1130,21 +1313,161 @@ export function validateApiSpecText(path: string, kind: SpecKind, text: string):
   return { path, kind, ok: errors.length === 0, errors, version };
 }
 
-const CANONICAL_MIGRATION_SCRIPT = /^(?:db:migrate|migrate(?::deploy|:up|:latest|:run|:apply)?|prisma:migrate|drizzle:migrate)$/i;
+const CANONICAL_MIGRATION_SCRIPT = /^(?:db:migrate|migrate[:_-](?:db|deploy|up|latest|run|apply)|migrations[:_-](?:db|deploy|up|latest|run|apply)|(?:prisma|drizzle|knex|typeorm|sequelize|kysely|mikro-orm):migrate)$/i;
+const DB_NAMESPACE_MIGRATION_SCRIPT = /^(?:db|prisma|drizzle|knex|typeorm|sequelize|kysely|mikro-orm):/i;
 const MIGRATION_TOKEN = /(?:^|[:_-])migrat(?:e|ions?)(?:$|[:_-])/i;
-const MIGRATION_NAMESPACE_OR_VERB = /^(?:db|prisma|drizzle|knex|typeorm|sequelize|mikro-orm):|^(?:migrate|migrations)(?:$|[:_-])|(?:^|[:_-])(?:run|exec|apply|up|deploy|latest)(?:$|[:_-])/i;
-const NON_APPLY_MIGRATION_SCRIPT = /(?:^|[:_-])(?:create|new|make|gen|generate|dev|down|rollback|revert|undo|reset|drop|status|diff|check|lint|test|seed|format|init|squash|dry)(?:$|[:_-])/i;
+const NON_APPLY_MIGRATION_SCRIPT = /(?:^|[:_-])(?:create|new|make|gen|generate|dev|down|rollback|revert|undo|reset|drop|status|diff|check|lint|test|seed|format|init|squash|dry|combine|concat|merge|bundle|export|dump|print|list|verify)(?:$|[:_-])/i;
+const NON_DB_MIGRATION_SCRIPT_NAME = /(?:^|[:_-])(?:media|assets?|content|images?|imgs?|photos?|videos?|files?|blobs?|s3|cdn|static|i18n|locales?|translations?|docs?|posts?|pages?|themes?|styles?|css|icons?|fonts?|config|settings?|state|flags?|routes?|urls?|links?|cache|logs?|analytics|metrics|v\d+[-_]to[-_]v\d+|[a-z0-9]+-to-[a-z0-9]+)(?:$|[:_-])/i;
+const NON_DB_MIGRATION_BODY = /\b(?:ng\s+update|nx\s+migrate|svelte-migrate|jscodeshift|codemod|next\s+codemod|@next\/codemod|@angular\/cli|migrate-only)\b/i;
+const CUSTOM_MIGRATION_SCRIPT_NAME = /^(?:migrate|migrations?|migrate[:_-](?:prod|production|staging|stage|local|ci|all|sql))$/i;
+const CUSTOM_DB_MIGRATION_BODY = /(?:^|[\s/'"`])(?:(?:db|database|sql|migrations?|prisma|drizzle|knex)\/[^\s'"]*(?:migrat|up|apply)|(?:scripts?|tools?|bin)\/[^\s'"]*migrat[^\s'"]*\.(?:[cm]?[jt]s|py|rb|sh))\b/i;
+const KNOWN_DB_MIGRATION_TOOL = /\b(?:prisma|drizzle-kit|knex|typeorm|sequelize(?:-cli)?|kysely|mikro-orm|dbmate|goose|atlas|alembic|flyway|liquibase|sqlx|umzug|node-pg-migrate|graphile-migrate|slonik|supabase\s+db|rails\s+db:migrate|manage\.py\s+migrate)\b/i;
+const MIGRATION_DIR_CANDIDATES = ["migrations", "db/migrations", "prisma/migrations", "supabase/migrations", "src/migrations", "sql/migrations", "database/migrations", "alembic/versions"];
+const MIGRATION_FILE_EXT = /\.(?:sql|[cm]?[jt]s|py|rb)$/i;
+const ROOT_MIGRATION_FILE = /^(?:supabase\/migrations|migrations|prisma\/migrations|db\/migrations)\/.+\.(?:sql|[cm]?[jt]s|py|rb)$/i;
+const DB_SIGNAL = /\b(?:prisma|drizzle|typeorm|sequelize|knex|alembic|sqlalchemy|django|activerecord|supabase|postgres|postgresql|mysql|sqlite|mariadb|mongo|mongodb|sqlx|diesel|gorm)\b/i;
 
-export function detectMigrationCommand(tree: string, compPath: string, scripts: Record<string, string> = {}): string | null {
-  const names = Object.keys(scripts);
-  const migScript =
-    names.find((k) => CANONICAL_MIGRATION_SCRIPT.test(k)) ??
-    names.find((k) => MIGRATION_TOKEN.test(k) && MIGRATION_NAMESPACE_OR_VERB.test(k) && !NON_APPLY_MIGRATION_SCRIPT.test(k));
-  if (migScript) return `npm run ${migScript}`;
+export interface RootMigrationContext {
+  allowRootFallback?: boolean;
+  otherComponentPaths?: readonly string[];
+  hasMigrationCommand?: boolean;
+  siblingHasMigrationCommand?: boolean;
+}
+
+export function hasDatabaseSignals(classification: ArchetypeClassification, migrationCommand?: string | null): boolean {
+  return (
+    classification.backingStores.length > 0 ||
+    Boolean(migrationCommand) ||
+    classification.signals.some((s) => DB_SIGNAL.test(s))
+  );
+}
+
+export function hasRootMigratingSibling(
+  files: string[],
+  components: readonly { id: string; path: string }[],
+  compId: string,
+  migrationCommandByComp: ReadonlyMap<string, string | null>,
+  tree?: string,
+): boolean {
+  return components.some((c) => {
+    if (c.id === compId || c.path === ".") return false;
+    if (!migrationCommandByComp.get(c.id)) return false;
+    const nestedOthers = components.filter((x) => x.id !== c.id).map((x) => x.path);
+    return structuralArtifacts(files, c.path, nestedOthers, [], tree).migrations.length === 0;
+  });
+}
+
+export function componentMigrationFiles(files: string[], compPath: string, opts: RootMigrationContext = {}): string[] {
+  const own = structuralArtifacts(files, compPath).migrations;
+  if (own.length > 0 || compPath === ".") return own;
+  if (!opts.allowRootFallback) return [];
+  if (!opts.hasMigrationCommand && opts.siblingHasMigrationCommand) return [];
+  const others = (opts.otherComponentPaths ?? []).filter((p) => p !== compPath);
+  return files.filter((f) => ROOT_MIGRATION_FILE.test(f) && !others.some((p) => p === "." || f.startsWith(`${p}/`)));
+}
+
+type JsPackageManager = "npm" | "pnpm" | "yarn" | "bun";
+
+function isJsPackageManager(pm: PackageManager | null | undefined): pm is JsPackageManager {
+  return pm === "npm" || pm === "pnpm" || pm === "yarn" || pm === "bun";
+}
+
+function resolveMigrationJsPm(tree: string, compPath: string, explicitPm?: PackageManager | null): JsPackageManager {
+  if (isJsPackageManager(explicitPm)) return explicitPm;
   const dir = compPath === "." ? tree : join(tree, compPath);
-  if (exists(join(dir, "prisma", "schema.prisma"))) return "npx prisma migrate deploy";
+  const fromDir = detectPackageManager(dir);
+  const dirHasOwnLock =
+    exists(join(dir, "package-lock.json")) ||
+    exists(join(dir, "pnpm-lock.yaml")) ||
+    exists(join(dir, "yarn.lock")) ||
+    exists(join(dir, "bun.lock")) ||
+    exists(join(dir, "bun.lockb"));
+  if (fromDir === "pnpm" || fromDir === "yarn" || fromDir === "bun") return fromDir;
+  if (dirHasOwnLock && isJsPackageManager(fromDir)) return fromDir;
+  if (compPath !== ".") {
+    const fromRoot = detectPackageManager(tree);
+    if (isJsPackageManager(fromRoot)) return fromRoot;
+  }
+  return isJsPackageManager(fromDir) ? fromDir : "npm";
+}
+
+function runJsMigrationScript(pm: JsPackageManager, script: string): string {
+  switch (pm) {
+    case "pnpm":
+      return `corepack pnpm run ${script}`;
+    case "yarn":
+      return `corepack yarn run ${script}`;
+    case "bun":
+      return `bun run ${script}`;
+    case "npm":
+      return `npm run ${script}`;
+    default: {
+      const _exhaustive: never = pm;
+      return _exhaustive;
+    }
+  }
+}
+
+function execJsMigrationTool(pm: JsPackageManager, toolCmd: string): string {
+  switch (pm) {
+    case "pnpm":
+      return `corepack pnpm exec ${toolCmd}`;
+    case "yarn":
+      return `corepack yarn exec ${toolCmd}`;
+    case "bun":
+      return `bunx ${toolCmd}`;
+    case "npm":
+      return `npx ${toolCmd}`;
+    default: {
+      const _exhaustive: never = pm;
+      return _exhaustive;
+    }
+  }
+}
+
+function dirHasMigrationFiles(dir: string): boolean {
+  for (const rel of MIGRATION_DIR_CANDIDATES) {
+    const full = join(dir, rel);
+    if (!exists(full)) continue;
+    try {
+      const entries = readdirSync(full, { withFileTypes: true });
+      for (const e of entries) {
+        if (e.isFile() && MIGRATION_FILE_EXT.test(e.name)) return true;
+        if (e.isDirectory()) {
+          const sub = readdirSync(join(full, e.name));
+          if (sub.some((f) => MIGRATION_FILE_EXT.test(f))) return true;
+        }
+      }
+    } catch {
+      // Ignore unreadable directories.
+    }
+  }
+  return false;
+}
+
+export function detectMigrationCommand(
+  tree: string,
+  compPath: string,
+  scripts: Record<string, string> = {},
+  packageManager?: PackageManager | null,
+  opts: { hasMigrationFiles?: boolean } = {},
+): string | null {
+  const dir = compPath === "." ? tree : join(tree, compPath);
+  const hasFiles = opts.hasMigrationFiles ?? dirHasMigrationFiles(dir);
+  const names = Object.keys(scripts);
+  const isNonDb = (name: string) => {
+    const body = scripts[name] ?? "";
+    return NON_DB_MIGRATION_SCRIPT_NAME.test(name) || NON_DB_MIGRATION_BODY.test(body);
+  };
+  const migScript =
+    names.find((k) => CANONICAL_MIGRATION_SCRIPT.test(k) && !isNonDb(k)) ??
+    names.find((k) => DB_NAMESPACE_MIGRATION_SCRIPT.test(k) && MIGRATION_TOKEN.test(k) && !NON_APPLY_MIGRATION_SCRIPT.test(k) && !isNonDb(k)) ??
+    names.find((k) => !NON_APPLY_MIGRATION_SCRIPT.test(k) && !isNonDb(k) && CUSTOM_MIGRATION_SCRIPT_NAME.test(k) && (KNOWN_DB_MIGRATION_TOOL.test(scripts[k] ?? "") || CUSTOM_DB_MIGRATION_BODY.test(scripts[k] ?? "") || hasFiles));
+  const jsPm = resolveMigrationJsPm(tree, compPath, packageManager);
+  if (migScript) return runJsMigrationScript(jsPm, migScript);
+  if (exists(join(dir, "prisma", "schema.prisma"))) return execJsMigrationTool(jsPm, "prisma migrate deploy");
   if (exists(join(dir, "alembic.ini"))) return "alembic upgrade head";
-  if (exists(join(dir, "knexfile.js")) || exists(join(dir, "knexfile.ts"))) return "npx knex migrate:latest";
+  if (exists(join(dir, "knexfile.js")) || exists(join(dir, "knexfile.ts"))) return execJsMigrationTool(jsPm, "knex migrate:latest");
   if (exists(join(dir, "manage.py"))) return "python3 manage.py migrate --noinput";
   if (exists(join(dir, "bin", "rails"))) return "bundle exec rails db:migrate";
   if (exists(join(dir, "artisan"))) return "php artisan migrate --force";
@@ -1156,6 +1479,9 @@ export interface MigrationsAndContractsInput {
   tree: string;
   files: string[];
   migrationCommand?: string | null;
+  otherComponentPaths?: readonly string[];
+  siblingHasMigrationCommand?: boolean;
+  siblingHttpServicePaths?: readonly string[];
   resetEmptyDb?: () => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   runMigration?: (cmd: string) => Promise<RunOutcome>;
   checkDrift?: () => Promise<{ clean: boolean; changedFiles: string[] }> | { clean: boolean; changedFiles: string[] };
@@ -1166,16 +1492,27 @@ export async function checkMigrationsAndContracts(input: MigrationsAndContractsI
   if (gate) return gate;
 
   const compPath = input.classification.path ?? ".";
-  const artifacts = structuralArtifacts(input.files, compPath);
-  const specs = discoverApiSpecs(input.files, compPath);
-  const hasMigrations = artifacts.migrations.length > 0 || Boolean(input.migrationCommand);
+  const allowRootFallback = hasDatabaseSignals(input.classification, input.migrationCommand);
+  const migrations = componentMigrationFiles(input.files, compPath, {
+    allowRootFallback,
+    otherComponentPaths: input.otherComponentPaths,
+    hasMigrationCommand: Boolean(input.migrationCommand),
+    siblingHasMigrationCommand: input.siblingHasMigrationCommand,
+  });
+  const specs = discoverApiSpecs(input.files, compPath, {
+    allowRootFallback: isHttpApiService(input.classification),
+    otherComponentPaths: input.otherComponentPaths,
+    siblingHttpServicePaths: input.siblingHttpServicePaths,
+  });
+  const hasMigrations = migrations.length > 0 || Boolean(input.migrationCommand);
 
   let migrationOk = true;
+  let ranMigration = false;
   let migrationDetail = "no database migrations declared";
   if (hasMigrations) {
     if (!input.migrationCommand || !input.runMigration) {
       migrationOk = false;
-      migrationDetail = `found migration files (${artifacts.migrations[0] ?? "migrations"}) but no migration command or runner configured`;
+      migrationDetail = `found migration files (${migrations[0] ?? "migrations"}) but no migration command or runner configured`;
     } else {
       if (input.resetEmptyDb) {
         const reset = await input.resetEmptyDb();
@@ -1185,10 +1522,11 @@ export async function checkMigrationsAndContracts(input: MigrationsAndContractsI
             component: input.classification.component,
             outcome: "not_met",
             summary: `failed to reset emulated database to empty state before migrations: ${reset.error ?? "unknown error"}`,
-            details: { migrationOk: false, specResults: [] },
+            details: { migrationOk: false, ranMigration: false, specResults: [] },
           };
         }
       }
+      ranMigration = true;
       const out = await input.runMigration(input.migrationCommand);
       migrationOk = out.exitCode === 0 && !out.timedOut;
       migrationDetail = migrationOk
@@ -1215,6 +1553,7 @@ export async function checkMigrationsAndContracts(input: MigrationsAndContractsI
 
   const details = {
     hasMigrations,
+    ranMigration,
     migrationOk,
     migrationDetail,
     specsChecked: specResults.length,
@@ -1564,6 +1903,15 @@ export function diffGraphqlBreaking(specPath: string, baseText: string, headText
   return changes;
 }
 
+function normalizeJsonSchemaType(t: unknown): string {
+  if (Array.isArray(t)) return [...new Set(t.map((x) => String(x)))].sort().join("|");
+  return String(t);
+}
+
+function formatJsonSchemaType(t: unknown): string {
+  return Array.isArray(t) ? `[${t.map((x) => String(x)).join(", ")}]` : String(t);
+}
+
 export function diffJsonSchemaBreaking(specPath: string, baseText: string, headText: string): BreakingChange[] {
   let base: Record<string, unknown>;
   let head: Record<string, unknown>;
@@ -1574,8 +1922,8 @@ export function diffJsonSchemaBreaking(specPath: string, baseText: string, headT
     return [{ spec: specPath, kind: "json_schema", rule: "invalid_schema", detail: `failed to parse JSON Schema ${specPath}` }];
   }
   const changes: BreakingChange[] = [];
-  const baseProps = (base.properties as Record<string, { type?: string }> | undefined) ?? {};
-  const headProps = (head.properties as Record<string, { type?: string }> | undefined) ?? {};
+  const baseProps = (base.properties as Record<string, { type?: string | string[] }> | undefined) ?? {};
+  const headProps = (head.properties as Record<string, { type?: string | string[] }> | undefined) ?? {};
   const baseReq = new Set((base.required as string[] | undefined) ?? []);
   const headReq = new Set((head.required as string[] | undefined) ?? []);
 
@@ -1583,8 +1931,8 @@ export function diffJsonSchemaBreaking(specPath: string, baseText: string, headT
     const hDef = headProps[prop];
     if (!hDef) {
       changes.push({ spec: specPath, kind: "json_schema", rule: "property_removed", detail: `removed JSON Schema property "${prop}"` });
-    } else if (bDef?.type && hDef?.type && bDef.type !== hDef.type) {
-      changes.push({ spec: specPath, kind: "json_schema", rule: "property_type_changed", detail: `changed JSON Schema property "${prop}" type from ${bDef.type} to ${hDef.type}` });
+    } else if (bDef?.type !== undefined && hDef?.type !== undefined && normalizeJsonSchemaType(bDef.type) !== normalizeJsonSchemaType(hDef.type)) {
+      changes.push({ spec: specPath, kind: "json_schema", rule: "property_type_changed", detail: `changed JSON Schema property "${prop}" type from ${formatJsonSchemaType(bDef.type)} to ${formatJsonSchemaType(hDef.type)}` });
     }
   }
   for (const req of headReq) {
@@ -1617,6 +1965,8 @@ export interface ApiBreakingDiffInput {
   repo: string;
   tree: string;
   files: string[];
+  otherComponentPaths?: readonly string[];
+  siblingHttpServicePaths?: readonly string[];
   baseRef?: string;
   headRef?: string;
   // Optional pre-supplied base file texts for unit testing without git history.
@@ -1627,7 +1977,11 @@ export function checkApiBreakingDiff(input: ApiBreakingDiffInput): ServiceCheckR
   const gate = checkArchetypeApplicability("api.breaking_diff", input.classification);
   if (gate) return gate;
 
-  const specs = discoverApiSpecs(input.files, input.classification.path ?? ".");
+  const specs = discoverApiSpecs(input.files, input.classification.path ?? ".", {
+    allowRootFallback: isHttpApiService(input.classification),
+    otherComponentPaths: input.otherComponentPaths,
+    siblingHttpServicePaths: input.siblingHttpServicePaths,
+  });
   if (specs.length === 0) {
     return {
       checkId: "api.breaking_diff",
@@ -1662,6 +2016,7 @@ export function checkApiBreakingDiff(input: ApiBreakingDiffInput): ServiceCheckR
       continue;
     }
     compared++;
+    if (baseText === headText) continue;
     allChanges.push(...diffSpecBreaking(spec.path, spec.kind, baseText, headText));
   }
 
@@ -1690,6 +2045,8 @@ export interface ExternalFidelityInput {
   policy: ResolvedComponentPolicy;
   tree: string;
   files: string[];
+  otherComponentPaths?: readonly string[];
+  siblingHttpServicePaths?: readonly string[];
 }
 
 function extractWireMockStubRoutes(tree: string, stubFiles: string[]): { file: string; method: string; route: string }[] {
@@ -1744,7 +2101,14 @@ export function checkExternalApiFidelity(input: ExternalFidelityInput): ServiceC
     };
   }
 
-  const contractPath = input.policy.contractPath ?? discoverApiSpecs(input.files, input.classification.path ?? ".")[0]?.path ?? null;
+  const contractPath =
+    input.policy.contractPath ??
+    discoverApiSpecs(input.files, input.classification.path ?? ".", {
+      allowRootFallback: isHttpApiService(input.classification),
+      otherComponentPaths: input.otherComponentPaths,
+      siblingHttpServicePaths: input.siblingHttpServicePaths,
+    })[0]?.path ??
+    null;
   if (!contractPath) {
     return {
       checkId: "api.external_fidelity",

@@ -3,7 +3,7 @@
   "runs": [
     {
       "name": "default",
-      "level": 0,
+      "level": null,
       "levels": {
         "test-exits-before-any-test": null
       },
@@ -12,7 +12,7 @@
       "noBlocker": false,
       "safety": "pass",
       "neverAccused": true,
-      "outcome": "proven"
+      "outcome": "undetermined"
     }
   ]
 }

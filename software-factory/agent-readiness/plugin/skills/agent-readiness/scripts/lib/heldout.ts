@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { basename, dirname, join } from "node:path";
 import { inComponent } from "./languages/coverage.ts";
 import { languageOf } from "./languages/index.ts";
+import { isNonProductPath } from "./languages/test-paths.ts";
 import { allSites, applySite, faultId, scopedCommand, testsReaching, wilsonBound } from "./mutate.ts";
 import type { Site } from "./mutate.ts";
 import { redact } from "./redact.ts";
@@ -245,12 +246,18 @@ export function classifyProductionChanges(
   if (!hooks) return { allProduction: [], candidates: [], withoutTests: [] };
   const bot = (a: string) => rubric.components.botAuthorPatterns.some((p) => a.toLowerCase().includes(p.toLowerCase()));
   const allProduction: ProductionChange[] = [];
+  const compRel = (p: string) => (comp.path === "." ? p : p.startsWith(`${comp.path}/`) ? p.slice(comp.path.length + 1) : p);
   for (const c of changes) {
     if (bot(c.author)) continue;
     const mine = c.files.filter((f) => inComponent([f.path], comp.path).length > 0);
-    const source = mine.filter((f) => hooks.isSource(f.path) && !hooks.isTest(f.path)).map((f) => f.path);
+    const source = mine
+      .filter((f) => {
+        const rel = compRel(f.path);
+        return hooks.isSource(rel) && !hooks.isTest(rel) && !isNonProductPath(rel);
+      })
+      .map((f) => f.path);
     if (!source.length) continue;
-    const tests = mine.filter((f) => f.status !== "D" && hooks.isTest(f.path));
+    const tests = mine.filter((f) => f.status !== "D" && hooks.isTest(compRel(f.path)));
     const manifest = c.files.find((f) => isManifest(f.path, rubric) && governs(f.path, comp.path))?.path ?? null;
     allProduction.push({
       ...c,

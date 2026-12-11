@@ -73,9 +73,14 @@ export function withInlineTests(tree: string, files: string[], isSource: (f: str
   return files.filter((f) => isSource(f) && marker.test(readText(join(tree, f)))).sort();
 }
 
-// The files under a component's folder, for the helpers above.
-export function inComponent(files: string[], path: string): string[] {
-  return path === "." ? files : files.filter((f) => f.startsWith(`${path}/`));
+// The files under a component's folder, excluding any files inside discovered child components.
+export function inComponent(files: string[], path: string, excludeDirs?: readonly string[]): string[] {
+  const base = path === "." ? files : files.filter((f) => f.startsWith(`${path}/`));
+  if (!excludeDirs?.length) return base;
+  const prefixes = excludeDirs
+    .filter((d) => d && d !== "." && d !== path && (path === "." || d.startsWith(`${path}/`)))
+    .map((d) => `${d.replace(/\/+$/, "")}/`);
+  return prefixes.length ? base.filter((f) => !prefixes.some((p) => f.startsWith(p))) : base;
 }
 
 // --- Diff-scoped untested-line spans & native coverage parsing ---

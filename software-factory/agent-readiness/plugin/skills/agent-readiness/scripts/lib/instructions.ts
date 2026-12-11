@@ -7,7 +7,7 @@ import { charge, overBudget } from "./replay.ts";
 import type { Budget, Executor } from "./replay.ts";
 import { SUDO_SHIM_MARK } from "./run.ts";
 import { loadRubric } from "./rubric.ts";
-import { makeRecipe } from "./static.ts";
+import { isRiskyCommand, makeRecipe } from "./static.ts";
 import { CUT_OFF } from "./scope.ts";
 import type { Audit, Diagnosis, InstructionItem } from "./types.ts";
 import { existsExact, sha256 } from "./util.ts";
@@ -302,7 +302,7 @@ const VALUE_FLAGS = new Set(["-run", "-skip", "-timeout", "-tags", "-p", "-paral
 // What a test run selects, without its flags: the tool and the packages or paths it names.
 // `go test ./...` and `go test -count=1 -v ./...` are one run; so are `pytest` and
 // `uv run pytest -q`, `./gradlew test` and `gradle test --no-daemon`.
-function testRunKey(cmd: string): string | null {
+export function testRunKey(cmd: string): string | null {
   const words = cmd.trim().split(/\s+/).filter((w) => !/^[A-Za-z_]\w*=/.test(w));
   while (words.length > 1 && /^(uv|poetry|pipenv|hatch|pdm) run$|^bundle exec$/.test(`${words[0]} ${words[1]}`)) words.splice(0, 2);
   const tool = words[0]?.replace(/^\.\//, "").replace(/^.*\/(python3?|pytest|phpunit|rspec|rake|rails)$/, "$1");
@@ -319,11 +319,17 @@ function testRunKey(cmd: string): string | null {
     }
     return out.sort().join(" ");
   };
-  if (tool === "go" && words[1] === "test") return `go-test:${positional(2) || "."}`;
+  if (tool === "go" && words[1] === "test") {
+    const mode = words.includes("-short") || words.includes("-test.short") ? ":short" : "";
+    return `go-test${mode}:${positional(2) || "."}`;
+  }
   if (tool === "cargo" && words[1] === "test") {
-    // Which packages run is part of what the run selects.
+    // Which packages run is part of what the run selects. Bare `cargo test` and `cargo test --workspace`
+    // both select the whole workspace when no `-p` or positional target is given.
     const picked = words.flatMap((w, i) => (w === "-p" || w === "--package" ? [`p=${words[i + 1]}`] : w.startsWith("--package=") ? [`p=${w.slice(10)}`] : w === "--workspace" || w === "--all" ? ["workspace"] : [])).sort().join(" ");
-    return `cargo-test:${picked}|${positional(2)}`;
+    const pos = positional(2);
+    const scope = (picked === "" || picked === "workspace") && pos === "" ? "workspace" : picked;
+    return `cargo-test:${scope}|${pos}`;
   }
   if (tool === "pytest") return `pytest:${positional(1)}`;
   if (/^python3?$/.test(tool ?? "") && words[1] === "-m" && words[2] === "pytest") return `pytest:${positional(3)}`;
@@ -366,12 +372,12 @@ function throughMake(text: string, tree: string, cwd: string): string {
   return lines.length === 1 ? lines[0] : text;
 }
 
-function sameAsCheck(audit: Audit, text: string, cwd: string, tree: string): { id: string; kind: string; result: string } | null {
+function sameAsCheck(audit: Audit, text: string, cwd: string, tree: string): { id: string; kind: string; result: string; blocked?: string; timedOut?: boolean } | null {
   const key = instructionKey(text, tree, cwd);
   for (const k of audit.contract) {
     if (k.kind === "start" || k.kind === "doctor" || commandKey(k.declared ?? k.command) !== key || normalize(k.cwd) !== normalize(cwd)) continue;
     const ev = [...audit.evidence].reverse().find((e) => e.contractId === k.id && e.where !== "static");
-    if (ev) return { id: ev.id, kind: k.kind === "typecheck" ? "type-check" : k.kind, result: ev.result };
+    if (ev) return { id: ev.id, kind: k.kind === "typecheck" ? "type-check" : k.kind, result: ev.result, blocked: ev.blocked, timedOut: ev.timedOut };
   }
   return null;
 }
@@ -463,29 +469,44 @@ export interface GuideFacts {
   own: Set<string>;
 }
 
+const INSTRUCTION_PHASE_BUDGET_MS = 3 * 60 * 1000;
+
 // `executors`: one executor for every command, or a choice per command, so a command runs in the image
 // of the component it targets.
-export async function replayInstructions(audit: Audit, executors: Executor | ((cwd: string, command: string) => Executor), copyDir: string, budget: Budget, registryValues: string[], notInstalled: { blocked?: string } | null, guide: GuideFacts = { made: [], own: new Set() }): Promise<void> {
+export async function replayInstructions(
+  audit: Audit,
+  executors: Executor | ((cwd: string, command: string) => Executor),
+  copyDir: string,
+  budget: Budget,
+  registryValues: string[],
+  notInstalled: { blocked?: string } | null | ((cwd: string, command: string) => { blocked?: string } | null),
+  guide: GuideFacts = { made: [], own: new Set() },
+): Promise<void> {
   const ran = new Map<string, InstructionItem>();
   const helpCache = new Map<string, HelpProbeCacheEntry>();
   const attributed = attributes(loadRubric(audit.rubric));
-  for (const item of audit.instructions.filter((i) => i.category === "replay" && i.staticResult === "pass")) {
-    if (notInstalled) {
+  const phaseStartedAt = Date.now();
+  const phaseCapMs = Math.min(INSTRUCTION_PHASE_BUDGET_MS, Math.max(30_000, Math.floor(budget.totalMs / 4)));
+  for (const item of audit.instructions.filter((i) => (i.category === "replay" || (i.category === "skipped" && i.rule === "same-as-check")) && i.staticResult === "pass")) {
+    const wanted = item.cwd ?? (dirname(item.source) === "" ? "." : dirname(item.source));
+    const cwd = existsExact(copyDir, wanted) ? wanted : ".";
+    const itemNotInstalled = typeof notInstalled === "function" ? notInstalled(cwd, item.text) : notInstalled;
+    if (itemNotInstalled) {
       item.result = "not_run";
-      item.reason = notInstalled.blocked ? "not replayed because the install was blocked on this machine" : "not replayed because the install failed";
-      item.blocked = notInstalled.blocked;
+      item.reason = itemNotInstalled.blocked ? "not replayed because the install was blocked on this machine" : "not replayed because the install failed";
+      item.blocked = itemNotInstalled.blocked;
       item.rule = "replay-install";
       continue;
     }
-    const leftSec = Math.floor((budget.totalMs - (Date.now() - budget.startedAt)) / 1000);
+    const totalLeftMs = budget.totalMs - (Date.now() - budget.startedAt);
+    const phaseLeftMs = phaseCapMs - (Date.now() - phaseStartedAt);
+    const leftSec = Math.floor(Math.min(totalLeftMs, phaseLeftMs) / 1000);
     if (overBudget(budget, "*") || leftSec < 1) {
       item.result = "not_run";
       item.reason = CUT_OFF;
       item.rule = "replay-budget";
       continue;
     }
-    const wanted = item.cwd ?? (dirname(item.source) === "" ? "." : dirname(item.source));
-    const cwd = existsExact(copyDir, wanted) ? wanted : ".";
     const ex = typeof executors === "function" ? executors(cwd, item.text) : executors;
     // The same command in the same folder and image runs once in this phase: a second document that
     // gives it shares the first one's result and evidence.
@@ -504,23 +525,39 @@ export async function replayInstructions(audit: Audit, executors: Executor | ((c
 // One documented command, run in the replay copy and judged; its result goes on the item.
 // attributed: the rubric's rule that a failure is the repo's only when nothing the audit chose explains it.
 async function replayOne(audit: Audit, item: InstructionItem, ex: Executor, cwd: string, copyDir: string, budget: Budget, registryValues: string[], leftSec: number, attributed: boolean, guide: GuideFacts, helpCache: Map<string, HelpProbeCacheEntry>): Promise<void> {
+  // Defense in depth: never execute a destructive command, target, or script even if a saved audit
+  // marked it as replayable.
+  if (isRiskyCommand(item.text, copyDir, cwd)) {
+    item.cwd = cwd;
+    item.category = "risky";
+    item.result = "not_run";
+    item.rule = "risky";
+    item.reason = "not replayed: it deploys, publishes, deletes or runs a destructive target/script";
+    return;
+  }
   // The same command a check already ran, such as `npm run test` next to the test check's
   // `npm test`: its result is that check's, counted once, there.
   const same = sameAsCheck(audit, item.text, cwd, copyDir);
   if (same) {
     item.cwd = cwd;
     if (same.result === "pass") {
+      item.category = "replay";
       item.result = "pass";
       item.reason = `it runs the same command as the ${same.kind} check, which passed`;
       item.rule = "same-as-check";
       item.evidenceId = same.id;
     } else {
+      const outcome = same.blocked ? "was blocked" : same.timedOut ? "timed out" : same.result === "fail" ? "failed" : "didn't run";
       item.category = "skipped";
       item.result = "not_run";
-      item.reason = `not replayed again: it runs the same command as the ${same.kind} check, which ${same.result === "fail" ? "failed" : "didn't run"}; that result counts under the ${same.kind} check`;
+      item.reason = `not replayed again: it runs the same command as the ${same.kind} check, which ${outcome}; that result counts under the ${same.kind} check`;
       item.rule = "same-as-check";
     }
     return;
+  }
+  if (item.category === "skipped" && item.rule === "same-as-check") {
+    item.category = "replay";
+    item.rule = undefined;
   }
   const mutating = parseMutatingCli(item.text, copyDir, cwd);
   if (mutating) {

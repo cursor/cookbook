@@ -139,12 +139,64 @@ function pathLen(dir: string): number {
   return d === "." ? 0 : d.length;
 }
 
-// The share of all counted changes that lie under a folder.
+// Pre-normalized directory prefix index for O(depth) lookup instead of O(C) scanning.
+interface PrefixIndex<T> {
+  exact: Map<string, T>;
+  lower: Map<string, T>;
+}
+
+function buildPrefixIndex<T>(items: readonly T[], pathOf: (item: T) => string): PrefixIndex<T> {
+  const exact = new Map<string, T>();
+  const lower = new Map<string, T>();
+  for (const item of items) {
+    const p = normRelPath(pathOf(item));
+    if (p === ".") continue;
+    if (!exact.has(p)) exact.set(p, item);
+    const lp = p.toLowerCase();
+    if (!lower.has(lp)) lower.set(lp, item);
+  }
+  return { exact, lower };
+}
+
+function lookupPrefix<T>(index: PrefixIndex<T>, nf: string, ignoreCase: boolean): T | null {
+  const map = ignoreCase ? index.lower : index.exact;
+  if (map.size === 0) return null;
+  let cur = ignoreCase ? nf.toLowerCase() : nf;
+  while (true) {
+    const hit = map.get(cur);
+    if (hit !== undefined) return hit;
+    const slash = cur.lastIndexOf("/");
+    if (slash < 0) return null;
+    cur = cur.slice(0, slash);
+  }
+}
+
+const dirShareCache = new WeakMap<ChangeCounts, Map<string, number>>();
+
+function dirTotalsFor(counts: ChangeCounts): Map<string, number> {
+  let totals = dirShareCache.get(counts);
+  if (totals) return totals;
+  totals = new Map<string, number>();
+  totals.set(".", counts.total);
+  for (const [f, k] of counts.byFile) {
+    let cur = normRelPath(f);
+    while (cur && cur !== ".") {
+      totals.set(cur, (totals.get(cur) ?? 0) + k);
+      const slash = cur.lastIndexOf("/");
+      if (slash < 0) break;
+      cur = cur.slice(0, slash);
+    }
+  }
+  dirShareCache.set(counts, totals);
+  return totals;
+}
+
+// The share of all counted changes that lie under a folder (O(1) via cached prefix totals).
 export function shareUnder(counts: ChangeCounts, dir: string): number {
   if (counts.total === 0) return 0;
-  let n = 0;
-  for (const [f, k] of counts.byFile) if (under(f, dir)) n += k;
-  return n / counts.total;
+  const nd = normRelPath(dir);
+  if (nd === ".") return 1;
+  return (dirTotalsFor(counts).get(nd) ?? 0) / counts.total;
 }
 
 // Two components at the root split its files: the root package keeps the Node files, and the app
@@ -154,6 +206,14 @@ function ownsByType(c: Component, file: string): boolean {
 }
 
 const NODE_FILE = /\.(c|m)?[jt]sx?$|\.(vue|svelte|astro|css|scss|sass|less|html?)$|(^|\/)(package(-lock)?\.json|pnpm-(lock|workspace)\.yaml|yarn\.lock|bun\.lockb?|\.nvmrc|\.npmrc|tsconfig[^/]*\.json)$/;
+
+function pickRootOwner(nf: string, rootComps: readonly Component[]): Component | null {
+  if (rootComps.length === 0) return null;
+  if (rootComps.length === 1) return rootComps[0];
+  const best = rootComps[0];
+  const app = rootComps.find((c) => c !== best && STACKS.find((s) => s.id === c.stack)?.files);
+  return rootComps.find((c) => ownsByType(c, nf)) ?? (NODE_FILE.test(nf) || !app ? best : app);
+}
 
 export function owningComponent(file: string, comps: Component[], ignoreCase = false): Component | null {
   const nf = normRelPath(file);
@@ -192,21 +252,7 @@ export function assignShares(comps: Component[], satellites: Satellite[], counts
   const bySat = new Map<string, number>();
   const unownedByTop = new Map<string, number>();
   let unowned = 0;
-  const files = new Map<string, number>();
-  for (const [f, k] of counts.byFile) {
-    const nf = normRelPath(f);
-    files.set(nf, (files.get(nf) ?? 0) + k);
-  }
-  for (const [f, k] of counts.generated) {
-    const nf = normRelPath(f);
-    const owner = owningComponent(nf, comps) ?? owningComponent(nf, comps, true);
-    const ownerPath = owner ? normRelPath(owner.path) : null;
-    if (owner && ownerPath && ownerPath !== ".") {
-      const ownerPrefix = `${ownerPath}/`;
-      const matched = rubric.components.generatedPatterns.filter((g) => nf.includes(g));
-      if (matched.length > 0 && matched.every((g) => ownerPrefix.includes(g))) files.set(nf, (files.get(nf) ?? 0) + k);
-    }
-  }
+
   const nonRootComps = comps.filter((c) => normRelPath(c.path) !== ".");
   const rootComps = comps.filter((c) => normRelPath(c.path) === ".");
   const nonRootSats = satellites.filter((s) => normRelPath(s.path) !== ".");
@@ -218,26 +264,46 @@ export function assignShares(comps: Component[], satellites: Satellite[], counts
   const unitFileSetLower = new Set([...unitFileSet].map((f) => f.toLowerCase()));
   const compByPath = new Map(comps.map((c) => [normRelPath(c.path), c]));
   const compByPathLower = new Map(comps.map((c) => [normRelPath(c.path).toLowerCase(), c]));
+
+  const compIndex = buildPrefixIndex(nonRootComps, (c) => c.path);
+  const memberIndex = buildPrefixIndex(members, (m) => m.path);
+  const satIndex = buildPrefixIndex(nonRootSats, (s) => s.path);
+  const excludedIndex = buildPrefixIndex(excluded, (d) => d);
+  const submoduleIndex = buildPrefixIndex(submodules, (d) => d);
+
+  const files = new Map<string, number>();
+  for (const [f, k] of counts.byFile) {
+    const nf = normRelPath(f);
+    files.set(nf, (files.get(nf) ?? 0) + k);
+  }
+  for (const [f, k] of counts.generated) {
+    const nf = normRelPath(f);
+    const owner = lookupPrefix(compIndex, nf, false) ?? lookupPrefix(compIndex, nf, true);
+    const ownerPath = owner ? normRelPath(owner.path) : null;
+    if (owner && ownerPath && ownerPath !== ".") {
+      const ownerPrefix = `${ownerPath}/`;
+      const matched = rubric.components.generatedPatterns.filter((g) => nf.includes(g));
+      if (matched.length > 0 && matched.every((g) => ownerPrefix.includes(g))) files.set(nf, (files.get(nf) ?? 0) + k);
+    }
+  }
   // Exclude git submodule pointer updates and files under submodules before computing totals so
   // third-party submodule bumps are never misattributed to repo components or unowned share.
   if (submodules.length > 0) {
     for (const f of [...files.keys()]) {
-      if (submodules.some((sub) => under(f, sub, false) || under(f, sub, true))) files.delete(f);
+      if (lookupPrefix(submoduleIndex, f, false) || lookupPrefix(submoduleIndex, f, true)) files.delete(f);
     }
   }
   const total = [...files.values()].reduce((s, k) => s + k, 0);
 
-  const matchNonRootComp = (f: string, ignoreCase: boolean) => owningComponent(f, nonRootComps, ignoreCase);
   const matchMember = (f: string, ignoreCase: boolean) => {
-    const member = members.filter((m) => under(f, m.path, ignoreCase)).sort((a, b) => pathLen(b.path) - pathLen(a.path))[0];
+    const member = lookupPrefix(memberIndex, f, ignoreCase);
     if (!member) return null;
     const ofPath = normRelPath(member.of);
     return (ignoreCase ? compByPathLower.get(ofPath.toLowerCase()) : compByPath.get(ofPath)) ?? null;
   };
-  const matchNonRootSat = (f: string, ignoreCase: boolean) => nonRootSats.filter((s) => under(f, s.path, ignoreCase)).sort((a, b) => pathLen(b.path) - pathLen(a.path))[0] ?? null;
 
   for (const [f, k] of files) {
-    const comp = matchNonRootComp(f, false) ?? matchNonRootComp(f, true) ?? owningComponent(f, rootComps, false);
+    const comp = lookupPrefix(compIndex, f, false) ?? lookupPrefix(compIndex, f, true) ?? pickRootOwner(f, rootComps);
     if (comp) {
       byComp.set(comp.id, (byComp.get(comp.id) ?? 0) + k);
       continue;
@@ -247,13 +313,13 @@ export function assignShares(comps: Component[], satellites: Satellite[], counts
       byComp.set(memberOwner.id, (byComp.get(memberOwner.id) ?? 0) + k);
       continue;
     }
-    const sat = matchNonRootSat(f, false) ?? matchNonRootSat(f, true);
+    const sat = lookupPrefix(satIndex, f, false) ?? lookupPrefix(satIndex, f, true);
     if (sat) {
       const sp = normRelPath(sat.path);
       bySat.set(sp, (bySat.get(sp) ?? 0) + k);
       continue;
     }
-    if (excluded.some((ex) => under(f, ex, false)) || excluded.some((ex) => under(f, ex, true))) continue;
+    if (lookupPrefix(excludedIndex, f, false) || lookupPrefix(excludedIndex, f, true)) continue;
     if (unitFileSet.has(f) || unitFileSetLower.has(f.toLowerCase())) continue;
     if (rootSat) {
       bySat.set(".", (bySat.get(".") ?? 0) + k);

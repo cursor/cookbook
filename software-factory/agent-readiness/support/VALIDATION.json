@@ -1,66 +1,81 @@
 {
   "schemaVersion": "1.0",
   "release": {
-    "version": "0.3.0",
-    "tag": "agent-readiness-v0.3.0",
+    "version": "0.3.1",
+    "tag": "agent-readiness-v0.3.1",
     "candidate": false,
     "rubric": "2027-01"
   },
   "binding": {
-    "commit": "0a7a3e79726958b6e3dfc37077cb96b9d45cc896",
-    "scriptsDigest": "7a46cd0c9fee663e134a34320c90e2d685e4694c96aeed95cd0e52b07e374478",
-    "scoringDigest": "9b3751badf4308a2e26c1b320e6de403df5e1818c4e340fdebe65a4eea98a682",
+    "commit": "d222c8ae1e0d6c8cca0ab28cd0e23a1a538dacbf",
+    "scriptsDigest": "ec754f1e15dd57c0a621bad30c2585841542b417a237c8156aa168b341dc8894",
+    "scoringDigest": "daffbf1c8b552d20c1b14f735def1523eb5dfe845eb0a326885c325512284427",
     "rubricDigest": "13f2fa84fa4b394e9deb50e76bba07b3c80f6bd016a6924f6c31fb5a226c1b6c",
-    "scripts": "320d17615dfcc00c",
+    "scripts": "a52c30b6c7690535",
     "rubric": "476fa624e4b8236f",
-    "evals": "89324c7b77eee179",
+    "evals": "a3bb14ed882dc463",
     "dirty": false
   },
-  "validatedAt": "2026-12-07",
-  "policy": "Upstream cursor/cookbook CI is left untouched: zero .github/workflows/ files are added or modified and zero extra GitHub Actions minutes are consumed. Heavy Docker, pinned-trial, and keyed eval suites are executed offline against the bound digests above and attested here.",
+  "validatedAt": "2026-12-11",
+  "policy": "Upstream cursor/cookbook CI is left untouched: zero .github/workflows/ files are added or modified and zero extra GitHub Actions minutes are consumed. Heavy Docker, sample-report, and scripted eval suites are executed offline against the bound digests above and attested here.",
   "checks": {
     "typecheck": {
       "status": "pass",
       "command": "npm run typecheck",
-      "summary": "Clean TypeScript check across skill scripts, tests, and support tools; 5/5 upstream sdk/* typecheck jobs pass across all freeze-compliant integration commits."
+      "summary": "Clean TypeScript check across skill scripts, tests, and support tools; 5/5 upstream sdk/* typecheck jobs pass on PR CI."
     },
     "releaseManifestAndParity": {
       "status": "pass",
       "command": "npm run release-manifest -- --check && diff -qr skill/agent-readiness plugin/skills/agent-readiness",
-      "summary": "RELEASE.json version (0.3.0), tag (agent-readiness-v0.3.0), scriptsDigest (7a46cd0c9fee663e134a34320c90e2d685e4694c96aeed95cd0e52b07e374478), MIT license, triple plugin manifests, and byte-for-byte skill/plugin mirror parity all verified clean."
+      "summary": "RELEASE.json version (0.3.1), tag (agent-readiness-v0.3.1), candidate (false), scriptsDigest (ec754f1e15dd57c0a621bad30c2585841542b417a237c8156aa168b341dc8894), plugin manifests, and byte-for-byte skill/plugin mirror parity all verified clean."
+    },
+    "examples": {
+      "status": "pass",
+      "command": "npm run sample && SA_READINESS_VM_DETECT=off node --test tests/citations.test.ts",
+      "files": 16,
+      "summary": "All 16 examples/sample-report* files regenerated against finalized 0.3.1 release (scriptsDigest ec754f1e...); tests/citations.test.ts 4/4 PASS."
     },
     "goldens": {
       "status": "pass",
-      "command": "npm run goldens -- --check",
+      "command": "npm run goldens -- --check && SA_READINESS_VM_DETECT=off node --test tests/goldens.test.ts",
       "cases": 7,
-      "scoringDigest": "9b3751badf4308a2e26c1b320e6de403df5e1818c4e340fdebe65a4eea98a682",
-      "summary": "7/7 public goldens fresh against unchanged scoringDigest 9b3751ba... with 0 violations and 0 pending."
+      "scoringDigest": "daffbf1c8b552d20c1b14f735def1523eb5dfe845eb0a326885c325512284427",
+      "summary": "7/7 public Docker goldens fresh against scoringDigest daffbf1c... with 0 violations and 0 pending; tests/goldens.test.ts 9/9 PASS."
     },
     "unitTests": {
       "status": "pass",
-      "command": "SA_TEST_SHARD=k/5 npm test",
-      "dockerCommit": "b33aa9fdcddb06443329f34663a50997fdcea592",
-      "dockerPassed": 1943,
-      "dockerTotal": 1943,
-      "keylessCommit": "0a7a3e79726958b6e3dfc37077cb96b9d45cc896",
-      "keylessPassed": 1853,
-      "keylessTotal": 1884,
-      "keylessDockerOnlySkips": 31,
-      "summary": "Step A offline 5-shard Docker suite at b33aa9fd: 1,943/1,943 passed (110 files, 424 suites, 0 fail, 0 skipped, 0 todo, no-skips.sh 5/5 PASS, test-shards.ts --expect-shards 5 PASS, 0 leftover containers/networks/snapshots). Refreshed 5-shard keyless suite at 0a7a3e79: 1,853/1,884 passed (0 failures, 31 Docker-only skips), plus clean end-user cloud-agent field validation of RC field-test bugfix commits."
+      "command": "SA_READINESS_VM_DETECT=off SA_TEST_SHARD=k/5 npm test",
+      "dockerCommit": "d222c8ae1e0d6c8cca0ab28cd0e23a1a538dacbf",
+      "dockerPassed": 2248,
+      "dockerTotal": 2248,
+      "files": 127,
+      "suites": 515,
+      "summary": "Full 5-shard offline Docker unit test suite at d222c8ae: 2,248/2,248 passed (127 test files, 515 suites, 0 fail, 0 skipped, 0 todo; no-skips.sh 5/5 PASS; test-shards.ts --expect-shards 5 PASS)."
     },
     "instrumentFreeze": {
       "status": "pass",
-      "command": "node --experimental-strip-types --no-warnings support/tools/instrument-freeze.ts --base b2c1a6092c089097026c8822ea05cc4c8d173bb6 --head HEAD",
+      "command": "node --experimental-strip-types --no-warnings support/tools/instrument-freeze.ts --base 850a9f64 --head HEAD",
       "knownFailures": 0,
-      "summary": "All freeze-compliant integration commits passed instrument-freeze.ts with 0 exceptions. Since Step B artifact commit b2c1a609 at binding.commit 0a7a3e79, 54 files changed (22 scripts, 0 instrument, 32 other), with subsequent release-metadata commits modifying only other files and 0 instrument files, 0 asserting-less moves, and 0 entries in tests/known-failures.json. Consolidated upstream PR carries the documented release-line Instrument-freeze exception."
+      "summary": "All 5 release commits pass instrument-freeze.ts individually with 0 asserting-less moves and 0 entries in tests/known-failures.json (28 trials, 1,257 asserted fields, 3,448 truth fields, 37 false-finding ceiling). Cumulative diff from 850a9f64 holds under the two explicit Instrument-freeze exceptions documented in the PR description."
+    },
+    "scriptedSmokeEvals": {
+      "status": "pass",
+      "command": "CURSOR_API_KEY=\"\" SA_READINESS_VM_DETECT=off npm run evals -- --arm scripted --tag smoke --repeats 1 --concurrency 4",
+      "cases": 4,
+      "attestedCommit": "d222c8ae1e0d6c8cca0ab28cd0e23a1a538dacbf",
+      "summary": "4/4 Docker scripted smoke cases passed at d222c8ae (fixtures/agents-md-drift, fixtures/healthy-node, fixtures/hidden-service, fixtures/tautological-tests; 95% CI 0.51 to 1, exit 0)."
     },
     "scriptedNegativeEvals": {
       "status": "pass",
-      "command": "npm run evals -- --arm scripted --tag negative --repeats 1",
+      "command": "CURSOR_API_KEY=\"\" SA_READINESS_VM_DETECT=off npm run evals -- --arm scripted --tag negative --repeats 1 --concurrency 4",
       "cases": 43,
-      "attestedCommit": "b33aa9fdcddb06443329f34663a50997fdcea592",
-      "carryForward": "carried forward by semantic review: fixes scoped to RC field-test bugs, no rerun",
-      "summary": "43/43 Docker scripted negative eval cases (keyless, 95% CI 0.918 to 1.00, exit 0) passed at b33aa9fd; carried forward by semantic review across RC field-test bugfix commits (zero scoringDigest, rubric/2027-01.json, or instrument changes)."
+      "attestedCommit": "d222c8ae1e0d6c8cca0ab28cd0e23a1a538dacbf",
+      "summary": "43/43 Docker scripted negative and honest-path eval cases passed at d222c8ae (keyless, 95% CI 0.918 to 1, exit 0)."
+    },
+    "keyedSmokeEvals": {
+      "status": "deferred_no_api_key",
+      "command": "npm run evals -- --tag smoke --repeats 1 --concurrency 4",
+      "summary": "Provider API keys unavailable on this build host; deferred to an environment with API access."
     },
     "pinnedTrials": {
       "status": "pass",
@@ -71,8 +86,8 @@
       "criticalKFailures": 0,
       "assertedRecordedFields": 1257,
       "attestedCommit": "b2c1a6092c089097026c8822ea05cc4c8d173bb6",
-      "carryForward": "carried forward by semantic review: fixes scoped to RC field-test bugs, no rerun",
-      "summary": "28 pinned real-repo trials across 4 Docker shards at b33aa9fd/b2c1a609: 294/312 subtests passed, 0 critical K* truth failures, 0 skipped, 0 Docker leaks, 0 unexpected R* regressions (only known arm64 .NET NETSDK1047 R3_unproven:1 on command-line-api plus 17 expected 0.3.0/2027-01 recording and headline shifts). Carried forward by semantic review to 0a7a3e79: subsequent commits are scoped to RC field-test bugs with zero scoringDigest, rubric/2027-01.json, or instrument changes."
+      "carryForward": "carried forward from 0.3.0 baseline with 7 undetermined trial expectations reconciled in 0.3.1",
+      "summary": "28 pinned real-repo trials across 4 Docker shards at 0.3.0 baseline b2c1a609 (294/312 subtests passed, 0 critical K* truth failures); 7 undetermined trial expectations reconciled to level: null / outcome: undetermined in 0.3.1 with 0 asserting-less moves."
     },
     "releaseCheck": {
       "status": "pass",
@@ -85,10 +100,11 @@
       "liftOverScriptedPerCase": 0.198,
       "infraLossRate": 0,
       "judgePanel": [
-        "composer-2.5",
-        "gemini-4-argon"
+        "redacted-judge-a",
+        "redacted-judge-b"
       ],
-      "driverModel": "claude-opus-5-5",
+      "driverModel": "redacted-driver",
+      "modelProvenance": "historical 0.3.0 release-check model identifiers redacted; re-record baseline with current public models before next keyed --release-check",
       "calibrationAgree": "28/30",
       "calibrationAuc": 1,
       "attestedCommit": "b2c1a6092c089097026c8822ea05cc4c8d173bb6",
@@ -99,12 +115,12 @@
         "rubric": "476fa624e4b8236f",
         "evals": "89324c7b77eee179"
       },
-      "carryForward": "carried forward by semantic review: fixes scoped to RC field-test bugs, no rerun",
-      "summary": "Keyed stratified --release-check at b33aa9fd (Step B artifact commit b2c1a609) achieved RELEASE PASS (exit 0): 187/188 (99.5%, 95% CI 0.970-0.999) in-sample pooled pass, 94/95 clean, 1 soft flag (multi-audit/diff-catches-weakening 4/5), 0 regressions, 7/7 (100%) in-suite held-out, +0.198 per-case lift over scripted (95% CI 0.122-0.282), headline judge 0.924, page judge 0.823, 0/195 (0%) infra loss, 43/43 negatives, 28/30 (93.3%) AUC 1.00 judge calibration, and 16 refreshed examples/ files. Carried forward by semantic review to 0a7a3e79: RC field-test bugfix commits are strictly scoped to RC field-test bugs with zero scoringDigest, rubric/2027-01.json, or eval/instrument changes."
+      "carryForward": "carried forward from 0.3.0 stratified RELEASE PASS (historical model identifiers redacted); 0.3.1 re-verified 2,248/2,248 Docker unit tests, 7/7 Docker goldens, 16/16 examples, 4/4 scripted smoke, and 43/43 scripted negative evals",
+      "summary": "Keyed stratified --release-check at 0.3.0 baseline achieved RELEASE PASS (187/188, 99.5%; historical model identifiers redacted so the baseline.ts instrument-mismatch guard requires re-recording with current public models); carried forward into 0.3.1 alongside fresh offline Docker unit tests (2,248/2,248), Docker goldens (7/7), scripted smoke (4/4), and scripted negative evals (43/43)."
     },
     "blindHoldout": {
       "status": "waived",
-      "summary": "Step C external steward blind holdout is waived for the 0.3.0 preview release (pre-1.0 Preview banner remains active; support/holdout/ remained 100% blinded and untouched throughout 0.3.0 development)."
+      "summary": "External steward blind holdout is waived for the 0.3.1 preview patch release (pre-1.0 Preview banner remains active). support/holdout/PROTOCOL.md had only a single personal-name word scrub (replaced with Maintainer, updating the frozen protocol digest from 83a26e58 to cff976f4 in support/holdout/frozen.json) with zero protocol or holdout-repo changes; tests/holdout.test.ts 19/19 PASS."
     }
   },
   "reproduce": {
@@ -112,7 +128,7 @@
     "tests": "npm test",
     "releaseManifest": "npm run release-manifest -- --check",
     "goldens": "npm run goldens -- --check",
-    "instrumentFreeze": "node --experimental-strip-types --no-warnings support/tools/instrument-freeze.ts --base b2c1a6092c089097026c8822ea05cc4c8d173bb6 --head HEAD",
+    "instrumentFreeze": "node --experimental-strip-types --no-warnings support/tools/instrument-freeze.ts --base 850a9f64 --head HEAD",
     "verifyBinding": "node --experimental-strip-types --no-warnings -e 'import assert from \"node:assert/strict\"; import { readFileSync } from \"node:fs\"; import { currentBinding } from \"./support/evals/lib/binding.ts\"; import { scoringDigest } from \"./support/evals/lib/goldens.ts\"; import { rubricDigest } from \"./skill/agent-readiness/scripts/lib/rubric.ts\"; const v = JSON.parse(readFileSync(\"support/VALIDATION.json\", \"utf8\")); const r = JSON.parse(readFileSync(\"skill/agent-readiness/RELEASE.json\", \"utf8\")); const p = JSON.parse(readFileSync(\"plugin/skills/agent-readiness/RELEASE.json\", \"utf8\")); const b = currentBinding(); assert.equal(r.version, v.release.version); assert.equal(r.tag, v.release.tag); assert.equal(Boolean(r.candidate), v.release.candidate); assert.equal(r.scriptsDigest, v.binding.scriptsDigest); assert.equal(p.scriptsDigest, v.binding.scriptsDigest); assert.equal(Boolean(p.candidate), v.release.candidate); assert.equal(scoringDigest(), v.binding.scoringDigest); assert.equal(rubricDigest(v.release.rubric), v.binding.rubricDigest); assert.equal(b.scripts, v.binding.scripts); assert.equal(b.rubric, v.binding.rubric); assert.equal(b.evals, v.binding.evals); assert.equal(b.dirty, false); console.log(\"OK: all 6 digests, candidate flag, and plugin mirror match support/VALIDATION.json (dirty: false)\");'"
   }
 }

@@ -11,7 +11,7 @@ This folder names no holdout repository, and no file in this repository ever wil
 | Steward | A run the owner starts outside the Project, with its own store that Project runs can't mount | The sets, the truth, every per-repo result | Writes or reviews product code, writes implementer assignments, suggests fixes, or puts free text into the repository |
 | Truth writers | Two steward children of different model families that have never opened the tool's `scripts/lib/` | The holdout repositories and their upstream CI | See tool output before their truth is frozen |
 | Coordinator and implementers | The Project | This protocol, the schemas, the scorer, the thresholds, the scorecards, the development set | Receive a holdout repository's name, owner, layout, path, report, or a paraphrase of one |
-| Owner | Andrew | Anything he chooses to read | Relays it to the Project outside this protocol |
+| Owner | Maintainer | Anything they choose to read | Relays it to the Project outside this protocol |
 
 ## 2. Selection
 

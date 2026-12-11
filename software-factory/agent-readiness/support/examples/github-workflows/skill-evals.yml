@@ -68,7 +68,7 @@ jobs:
       # Change them only together with a re-recorded baseline. The judges are a comma-separated panel of
       # two, each of another family than the driver; empty picks them from what the key can use. The
       # harness reads it when no --judge-model is given.
-      SA_READINESS_EVAL_MODEL: ${{ vars.SA_READINESS_EVAL_MODEL || 'claude-opus-5-5' }}
+      SA_READINESS_EVAL_MODEL: ${{ vars.SA_READINESS_EVAL_MODEL || 'claude-opus-4-6' }}
       SA_READINESS_JUDGE_MODEL: ${{ vars.SA_READINESS_JUDGE_MODEL || '' }}
     steps:
       - uses: actions/checkout@v4
@@ -117,11 +117,11 @@ jobs:
       matrix:
         include:
           - name: second-model
-            model: gpt-5.6-sol
+            model: gpt-5
             tag: full
             arms: agent,scripted
           - name: no-docker
-            model: claude-opus-5-5
+            model: claude-opus-4-6
             tag: smoke
             arms: no-docker
     env:

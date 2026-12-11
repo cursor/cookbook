@@ -244,7 +244,7 @@ function makeFull2027Audit(opts: {
 }
 
 function makeTempNodeRepo(extraFiles: Record<string, string> = {}): string {
-  const dir = mkdtempSync(join(tmpdir(), "wave6a-b4-"));
+  const dir = mkdtempSync(join(tmpdir(), "l4-targets-"));
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=Contributor A", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", ...args], {
       cwd: dir,
@@ -269,7 +269,7 @@ function makeTempNodeRepo(extraFiles: Record<string, string> = {}): string {
   return dir;
 }
 
-describe("Wave 6A B2: Level 4 rate-normalized >= 2x agent PR volume growth", () => {
+describe("Level 4 rate-normalized >= 2x agent PR volume growth", () => {
   const asOf = "2027-03-01T12:00:00Z";
   const ledgerEntries = passingLedgerEntries("app");
   const ledgerAnchor = evaluateLevel4Ledger(ledgerEntries, "app", { requiredWindows: 2, windowDays: 28, maxRecheckIntervalDays: 7 });
@@ -389,10 +389,10 @@ describe("Wave 6A B2: Level 4 rate-normalized >= 2x agent PR volume growth", () 
   });
 });
 
-describe("Wave 6A B4: sealed Level 4 team targets wiring, roadmap targets cleanup, and all 7 Level 3/4 rubric templates", () => {
+describe("sealed Level 4 team targets wiring, roadmap targets cleanup, and all 7 Level 3/4 rubric templates", () => {
   test("CLI `readiness roadmap targets` seals optional Level 4 team targets into roadmap.json and open draft, and `outcomes` evaluates them", () => {
     const repo = makeTempNodeRepo();
-    const prsFile = join(tmpdir(), `wave6a-b4-prs-${Date.now()}.json`);
+    const prsFile = join(tmpdir(), `l4-targets-prs-${Date.now()}.json`);
     try {
       const prs = makeSpreadPrs({ agentCount: 80, controlCount: 80, spanDays: 24, asOf: "2027-03-01T12:00:00Z" }).map((p) => ({
         ...p,
@@ -463,7 +463,7 @@ describe("Wave 6A B4: sealed Level 4 team targets wiring, roadmap targets cleanu
     };
     assert.deepEqual(validateAgainst("policy", policy), []);
     const repo = makeTempNodeRepo({ ".agent-readiness/policy.json": JSON.stringify(policy, null, 2) });
-    const prsFile = join(tmpdir(), `wave6a-b4-policy-prs-${Date.now()}.json`);
+    const prsFile = join(tmpdir(), `l4-policy-prs-${Date.now()}.json`);
     try {
       assert.equal(readiness(repo, ["validate", ".agent-readiness/policy.json", "--kind", "policy"]).code, 0);
       const prs = makeSpreadPrs({ agentCount: 80, controlCount: 80, spanDays: 24, asOf: "2027-03-01T12:00:00Z" }).map((p) => ({
@@ -625,7 +625,7 @@ describe("Wave 6A B4: sealed Level 4 team targets wiring, roadmap targets cleanu
   });
 });
 
-describe("Wave 6A B5: explain.ts emits met Level 3 and Level 4 explanation rows when roadmap.targets is null", () => {
+describe("explain.ts emits met Level 3 and Level 4 explanation rows when roadmap.targets is null", () => {
   const asOf = "2027-03-01T12:00:00Z";
   const baseline26 = stats(26, 25, 25, 1);
 

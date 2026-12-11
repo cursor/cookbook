@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { readdirSync, realpathSync, statSync, statfsSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, statSync, statfsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { showFromBranch } from "./history.ts";
 import { removeTree, tempDir, tryRemoveTree } from "./teardown.ts";
@@ -219,7 +219,7 @@ function repoName(repo: string): string {
   const remote = git(["config", "--get", "remote.origin.url"], repo);
   if (remote.ok && remote.stdout.trim()) {
     const raw = remote.stdout.trim().replace(/\/+$/, "");
-    // Local filesystem clone remote (e.g. /agent/repos/everysphere or file:///...): use the repo slug.
+    // Local filesystem clone remote (e.g. /repos/acme-monorepo or file:///...): use the repo slug.
     if (raw.startsWith("/") || raw.startsWith("file://")) {
       const slug = raw.replace(/^file:\/\//, "").replace(/\.git$/, "").split("/").filter(Boolean).pop();
       if (slug) return slug;
@@ -324,29 +324,69 @@ function boundedOriginRefs(repo: string): { refs: string[]; headTarget: string |
 function treeGit(args: string[], cwd: string, hooks: string): { ok: boolean; stdout: string; stderr: string } {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_LFS_SKIP_SMUDGE: "1", GIT_TERMINAL_PROMPT: "0" };
   for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR"]) delete env[k];
-  const r = spawnSync("git", ["-c", `core.hooksPath=${hooks}`, "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "advice.detachedHead=false", ...args], { cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync("git", ["-c", `core.hooksPath=${hooks}`, "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "advice.detachedHead=false", "-c", "submodule.recurse=false", ...args], { cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return { ok: r.status === 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
+
+const MAX_BULK_TAGS = 500;
+const MAX_MERGED_TAGS = 100;
+const MAX_BULK_BRANCHES = 200;
 
 function cloneCommit(repo: string, commit: string, dest: string, hooks: string, opts: { shallowOnly?: boolean } = {}): boolean {
   const initOk = treeGit(["init", "-q", "-b", INIT_TMP_BRANCH, dest], repo, hooks).ok || treeGit(["init", "-q", dest], repo, hooks).ok;
   if (!initOk) return false;
 
+  const anchorRef = "refs/readiness-head";
   let preservedHistory = !opts.shallowOnly;
   let fetched = preservedHistory
-    ? treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, commit], dest, hooks).ok
-    : treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, commit], dest, hooks).ok;
+    ? treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, `${commit}:${anchorRef}`], dest, hooks).ok ||
+      (treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, commit], dest, hooks).ok &&
+        treeGit(["update-ref", anchorRef, "FETCH_HEAD"], dest, hooks).ok)
+    : treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, `${commit}:${anchorRef}`], dest, hooks).ok ||
+      treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, commit], dest, hooks).ok;
   if (!fetched && preservedHistory) {
     preservedHistory = false;
-    fetched = treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, commit], dest, hooks).ok;
+    fetched =
+      treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, `${commit}:${anchorRef}`], dest, hooks).ok ||
+      treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, commit], dest, hooks).ok;
   }
 
   if (fetched) {
     if (preservedHistory) {
-      // Best-effort preservation of tags, local branches, and bounded origin tracking refs without
-      // adding any `[remote]` section or copying `.git/config` from the source checkout.
-      treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, "+refs/tags/*:refs/tags/*"], dest, hooks);
-      treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, "+refs/heads/*:refs/heads/*"], dest, hooks);
+      // Best-effort preservation of bounded tags, local branches, and origin tracking refs without
+      // adding any `[remote]` section or copying `.git/config` from the source checkout. Because
+      // `anchorRef` is already a named ref at `commit`, git negotiates `have` refs and avoids
+      // double-transferring the pack.
+      const tagProbe = git(["for-each-ref", `--count=${MAX_BULK_TAGS + 1}`, "--format=%(refname)", "refs/tags"], repo);
+      const tagCount = tagProbe.ok ? tagProbe.stdout.split("\n").filter(Boolean).length : 0;
+      if (tagCount > 0 && tagCount <= MAX_BULK_TAGS) {
+        treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, "+refs/tags/*:refs/tags/*"], dest, hooks);
+      } else if (tagCount > MAX_BULK_TAGS) {
+        const merged = git(["tag", "--merged", commit, "--sort=-creatordate"], repo);
+        const keep = merged.ok
+          ? merged.stdout
+              .split("\n")
+              .map((t) => t.trim())
+              .filter(Boolean)
+              .slice(0, MAX_MERGED_TAGS)
+          : [];
+        if (keep.length > 0) {
+          treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, ...keep.map((t) => `+refs/tags/${t}:refs/tags/${t}`)], dest, hooks);
+        }
+      }
+
+      const branchProbe = git(["for-each-ref", `--count=${MAX_BULK_BRANCHES + 1}`, "--format=%(refname)", "refs/heads"], repo);
+      const branchCount = branchProbe.ok ? branchProbe.stdout.split("\n").filter(Boolean).length : 0;
+      if (branchCount > 0 && branchCount <= MAX_BULK_BRANCHES) {
+        treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, "+refs/heads/*:refs/heads/*"], dest, hooks);
+      } else if (branchCount > MAX_BULK_BRANCHES) {
+        const symBranch = git(["symbolic-ref", "-q", "HEAD"], repo);
+        const headRef = symBranch.ok ? symBranch.stdout.trim() : "";
+        if (headRef.startsWith("refs/heads/")) {
+          treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, `+${headRef}:${headRef}`], dest, hooks);
+        }
+      }
+
       const origin = boundedOriginRefs(repo);
       if (origin.refs.length > 0) {
         treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, ...origin.refs.map((r) => `+${r}:${r}`)], dest, hooks);
@@ -375,6 +415,7 @@ function cloneCommit(repo: string, commit: string, dest: string, hooks: string, 
       checkedOut = treeGit(["checkout", "-q", "-f", "--detach", commit], dest, hooks).ok;
     }
     if (checkedOut) {
+      treeGit(["update-ref", "-d", anchorRef], dest, hooks);
       treeGit(["update-ref", "-d", `refs/heads/${INIT_TMP_BRANCH}`], dest, hooks);
       return true;
     }
@@ -564,9 +605,106 @@ export function exportTree(repo: string, commit: string, dest: string): TreeInfo
   return exportTreeInternal(repo, commit, dest, seen);
 }
 
+// Local `.git/config` keys that `git init` / `cloneCommit` legitimately writes. Any other key
+// (such as `filter.*`, `include.*`, `includeIf.*`, `core.hooksPath`, `core.fsmonitor`,
+// `core.sshCommand`, `core.attributesFile`, `diff.*`, `remote.*`) disqualifies in-place refresh
+// so untrusted audit-tree git configuration can never execute code during `refreshTree`.
+const SAFE_LOCAL_GIT_CONFIG_KEYS = new Set([
+  "core.repositoryformatversion",
+  "core.filemode",
+  "core.bare",
+  "core.logallrefupdates",
+  "core.ignorecase",
+  "core.precomposeunicode",
+  "core.symlinks",
+  "core.autocrlf",
+  "core.hidedotfiles",
+  "extensions.objectformat",
+]);
+
+function isSafeExportedGitDir(repo: string, commit: string, dest: string, hooks: string): boolean {
+  const destGit = join(dest, ".git");
+  if (!exists(destGit)) return false;
+  try {
+    if (!lstatSync(destGit).isDirectory()) return false;
+    const repoGit = join(repo, ".git");
+    if (exists(repoGit) && realpathSync(destGit) === realpathSync(repoGit)) return false;
+    if (exists(join(destGit, "info", "attributes"))) return false;
+    const modulesDir = join(destGit, "modules");
+    if (exists(modulesDir)) {
+      if (!lstatSync(modulesDir).isDirectory()) return false;
+      if (readdirSync(modulesDir).length > 0) return false;
+    }
+    const hooksPath = join(destGit, "hooks");
+    if (exists(hooksPath)) {
+      if (!lstatSync(hooksPath).isDirectory()) return false;
+      for (const entry of readdirSync(hooksPath)) {
+        if (!entry.endsWith(".sample")) return false;
+        if (lstatSync(join(hooksPath, entry)).isSymbolicLink()) return false;
+      }
+    }
+    const cfgPath = join(destGit, "config");
+    if (!exists(cfgPath) || !lstatSync(cfgPath).isFile()) return false;
+    // Allow in-place reset on repos with `.gitmodules` as long as no submodules are initialized
+    // or checked out (`.git/modules` is empty/absent and no submodule gitdir is populated).
+    const submodulePaths = new Set<string>();
+    const destGm = join(dest, ".gitmodules");
+    if (exists(destGm)) {
+      if (!lstatSync(destGm).isFile()) return false;
+      for (const p of parseGitmodulesPaths(readText(destGm))) submodulePaths.add(p);
+    }
+    const commitGm = git(["show", `${commit}:.gitmodules`], repo);
+    if (commitGm.ok && commitGm.stdout) {
+      for (const p of parseGitmodulesPaths(commitGm.stdout)) submodulePaths.add(p);
+    }
+    for (const p of submodulePaths) {
+      if (exists(join(dest, p, ".git")) || exists(join(repo, p, ".git"))) return false;
+    }
+  } catch {
+    return false;
+  }
+  const keys = treeGit(["config", "--local", "--no-includes", "--name-only", "--list"], dest, hooks);
+  if (!keys.ok) return false;
+  for (const raw of keys.stdout.split("\n")) {
+    const key = raw.trim().toLowerCase();
+    if (!key) continue;
+    if (!SAFE_LOCAL_GIT_CONFIG_KEYS.has(key)) return false;
+  }
+  const bare = treeGit(["config", "--local", "--no-includes", "--get", "core.bare"], dest, hooks);
+  if (bare.ok && bare.stdout.trim().toLowerCase() === "true") return false;
+  const head = treeGit(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], dest, hooks);
+  const headTree = treeGit(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"], dest, hooks);
+  const srcTree = git(["rev-parse", "--verify", "--quiet", `${commit}^{tree}`], repo);
+  const remotes = treeGit(["remote"], dest, hooks);
+  return (
+    head.ok &&
+    head.stdout.trim() === commit &&
+    headTree.ok &&
+    srcTree.ok &&
+    headTree.stdout.trim() === srcTree.stdout.trim() &&
+    remotes.ok &&
+    remotes.stdout.trim() === ""
+  );
+}
+
 // The audit tree's path is printed and anything can write to it, so every step that reads or
-// runs the repo starts again from the recorded commit.
+// runs the repo starts again from the recorded commit. When `dest` is already a verified clean
+// exported git checkout at `commit` (safe local config only, no attributes/hooks/remotes/submodules),
+// reset and clean it in place instead of wiping and re-cloning a multi-GB tree.
 export function refreshTree(repo: string, commit: string, dest: string): string {
+  if (exists(join(dest, ".git"))) {
+    const hooksDir = tempDir(cleanTempPrefix("nohooks", commit.slice(0, 7)));
+    try {
+      const hooks = hooksDir.path;
+      if (isSafeExportedGitDir(repo, commit, dest, hooks)) {
+        const resetOk = treeGit(["reset", "--hard", "-q", commit], dest, hooks).ok;
+        const cleanOk = resetOk && treeGit(["clean", "-ffdx", "-q"], dest, hooks).ok;
+        if (cleanOk) return dest;
+      }
+    } finally {
+      hooksDir.dispose();
+    }
+  }
   removeTree(dest);
   exportTree(repo, commit, dest);
   return dest;

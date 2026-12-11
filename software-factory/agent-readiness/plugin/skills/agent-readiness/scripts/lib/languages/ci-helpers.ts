@@ -3,9 +3,9 @@ import type { CiCommand } from "../plan/ci.ts";
 import { exists, listFiles, readText } from "../util.ts";
 
 // Workflow filename ranking so primary CI/test workflows beat release, docs, lint or benchmark ones.
-const PRIMARY_WORKFLOW = /(^|[-_.])(ci|test|tests|unit|check|verify|spec|rspec|phpunit|pytest)([-_.]|\.ya?ml$)/i;
-const SECONDARY_WORKFLOW = /(^|[-_.])(coverage|lint|style|format|e2e|integration|compat|i18n|locales?|audit|security|migrations?)([-_.]|\.ya?ml$)/i;
-const NON_TEST_WORKFLOW = /(^|[-_.])(release|publish|deploy|bench|benchmark|docs|nightly|codeql|fuzz|docker|stale|label|triage|dependabot)([-_.]|\.ya?ml$)/i;
+const PRIMARY_WORKFLOW = /(^|[-_.])(ci|test|tests|unit(?:tests?)?|check|verify|spec|rspec|phpunit|pytest)([-_.]|\.ya?ml$)/i;
+const SECONDARY_WORKFLOW = /(^|[-_.])(coverage|lint|style|format|e2e(?:[-_]?tests?)?|integration(?:[-_]?tests?)?|compat|i18n|locales?|audit|security|migrations?)([-_.]|\.ya?ml$)/i;
+const NON_TEST_WORKFLOW = /(^|[-_.])(release|publish|deploy|bench|benchmark|perf|performance|docs?|nightly|codeql|fuzz|docker|stale|label|triage|dependabot)([-_.]|\.ya?ml$)/i;
 
 export function workflowRank(file: string): number {
   const name = basename(file).toLowerCase();
@@ -15,13 +15,22 @@ export function workflowRank(file: string): number {
   return 1;
 }
 
+const NON_TEST_JOB_NAME = /(^|[-_.])(release|publish|deploy|bench|benchmarks?|perf|performance|docs?|nightly|codeql|fuzz|docker|examples?|demos?|samples?|min[-_]?deps?|oldest|lowest)([-_.]|$)/i;
+
+// Within one workflow, how far a command is from the repo's own test step: 0 for an unconditional
+// run step, more for one in a benchmark, docs, release or examples job, a schedule/dispatch-only
+// workflow, one an action runs as its own input (`with: run:`), or one gated by the step's own `if:`.
+export function stepRank(c: { job?: string; actionInput?: boolean; conditional?: boolean; scheduleOrDispatchOnly?: boolean }): number {
+  return (c.job && NON_TEST_JOB_NAME.test(c.job) ? 4 : 0) + (c.scheduleOrDispatchOnly ? 3 : 0) + (c.actionInput ? 2 : 0) + (c.conditional ? 1 : 0);
+}
+
 const NON_HERMETIC_SCRIPT = /(?:^|[:._-])(e2e|integration|int|browser|playwright|cypress|wdio|selenium|docker|compose|smoke|system|acceptance|compat|canary|live|real|remote|bench|benchmark|perf|load|visual|storybook)(?:$|[:._-])/i;
 
 export function isNonHermeticScript(script: string): boolean {
   return NON_HERMETIC_SCRIPT.test(script);
 }
 
-const NON_HERMETIC_CMD = /(?:^|[\s/:._=-])(e2e|integration|functional|acceptance|browser|playwright|selenium|cypress|docker|compose|live|smoke|benchmark|bench|fuzz)(?:$|[\s/:._=-])/i;
+const NON_HERMETIC_CMD = /(?:^|[\s/:._=-])(e2e|integration|functional|acceptance|browser|playwright|selenium|cypress|docker|compose|live|smoke|benchmarks?|bench|fuzz)(?:$|[\s/:._=-])/i;
 
 export function isNonHermeticCommand(cmd: string): boolean {
   return NON_HERMETIC_CMD.test(cmd);
@@ -104,7 +113,9 @@ function stepStart(lines: string[], at: number, keyCol: number): number {
   return start;
 }
 
-function envMap(lines: string[], at: number, col: number): Record<string, string> {
+// Literal values go in `out`; names set to a workflow expression (`${{ ... }}`), whose value differs
+// per matrix cell or event, go in `exprs`. A narrower scope assigning a literal clears an outer expr.
+function envMap(lines: string[], at: number, col: number, exprs?: Set<string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (let j = at + 1; j < lines.length; j++) {
     const l = lines[j];
@@ -113,26 +124,69 @@ function envMap(lines: string[], at: number, col: number): Record<string, string
     const m = l.match(VAR);
     if (!m) continue;
     const value = unquote(m[2].replace(/\s+#.*$/, ""));
-    if (value && !/[$`|>]/.test(value.charAt(0)) && !value.includes("$")) out[m[1]] = value;
+    if (value && !/[$`|>]/.test(value.charAt(0)) && !value.includes("$")) {
+      out[m[1]] = value;
+      exprs?.delete(m[1]);
+    } else if (/^\$\{\{.*\}\}$/.test(value)) {
+      exprs?.add(m[1]);
+    }
   }
   return out;
 }
 
-function stepEnv(lines: string[], at: number, keyCol: number): Record<string, string> {
+function stepEnv(lines: string[], at: number, keyCol: number, exprs?: Set<string>): Record<string, string> {
   const start = stepStart(lines, at, keyCol);
   let job = start;
   while (job > 0 && !/^ {2}[\w-]+:\s*$/.test(lines[job])) job--;
   const env: Record<string, string> = {};
   lines.forEach((l, i) => {
-    if (/^env:\s*$/.test(l)) Object.assign(env, envMap(lines, i, 0));
+    if (/^env:\s*$/.test(l)) Object.assign(env, envMap(lines, i, 0, exprs));
   });
-  for (let j = job + 1; j < start; j++) if (/^ {4}env:\s*$/.test(lines[j])) Object.assign(env, envMap(lines, j, 4));
+  for (let j = job + 1; j < start; j++) if (/^ {4}env:\s*$/.test(lines[j])) Object.assign(env, envMap(lines, j, 4, exprs));
   for (let j = start; j < lines.length; j++) {
     if (j > start && lines[j].trim() && indentOf(lines[j]) <= keyCol - 2) break;
     const m = lines[j].match(ENV);
-    if (m && (indentOf(lines[j]) === keyCol || j === start)) Object.assign(env, envMap(lines, j, keyCol));
+    if (m && (indentOf(lines[j]) === keyCol || j === start)) Object.assign(env, envMap(lines, j, keyCol, exprs));
   }
   return env;
+}
+
+// The step's own `if:` expression when present (stripped of `${{ ... }}` wrappers), else null.
+function stepCondition(lines: string[], at: number, keyCol: number): string | null {
+  const start = stepStart(lines, at, keyCol);
+  for (let j = start; j < lines.length; j++) {
+    if (j > start && lines[j].trim() && indentOf(lines[j]) <= keyCol - 2) break;
+    const m = lines[j].match(/^\s*(?:-\s+)?if:\s*(.+?)\s*$/);
+    if (m && (indentOf(lines[j]) === keyCol || (j === start && /^\s*-\s+if:/.test(lines[j])))) {
+      return m[1].replace(/\s+#.*$/, "").replace(/^\$\{\{\s*|\s*\}\}$/g, "").trim();
+    }
+  }
+  return null;
+}
+
+// When a `run:` key is an action's input (under `with:`), returns the column of its `with:` key
+// (the enclosing step's key column); null when it is a step's own `run:`.
+function underWith(lines: string[], at: number): number | null {
+  const col = indentOf(lines[at]);
+  for (let j = at - 1; j >= 0; j--) {
+    const l = lines[j];
+    if (!l.trim() || l.trim().startsWith("#") || indentOf(l) >= col) continue;
+    const m = l.match(/^(\s*)(-\s+)?with:\s*$/);
+    return m ? m[1].length + (m[2]?.length ?? 0) : null;
+  }
+  return null;
+}
+
+// Trailing `$NAME` or `${NAME}` arguments the workflow sets only to an expression, such as
+// `pytest $PYTEST_OPTIONS` with `PYTEST_OPTIONS: ${{ matrix.extra }}`: extra flags that differ per
+// matrix cell, which no clean run can resolve. The command without them is the one every cell runs.
+export function dropExpressionArgs(command: string, exprs: ReadonlySet<string>): string {
+  let out = command.trim();
+  for (;;) {
+    const m = out.match(/\s+"?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"?$/);
+    if (!m || !exprs.has(m[1])) return out;
+    out = out.slice(0, m.index).trimEnd();
+  }
 }
 
 function stepDir(lines: string[], at: number, keyCol: number): string | null {
@@ -272,22 +326,65 @@ function unwrapSubshell(raw: string): { text: string; subshell: boolean } {
   return depth === 0 ? { text: s.slice(1, -1).trim(), subshell: true } : { text: s, subshell: false };
 }
 
+const PRIMARY_TRIGGERS = new Set(["push", "pull_request", "pull_request_target", "merge_group", "workflow_call"]);
+
+function isScheduleOrDispatchOnly(lines: string[]): boolean {
+  const triggers: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(?:["']?on["']?):\s*(.*?)\s*(?:#.*)?$/);
+    if (!m) continue;
+    const inline = m[1].trim();
+    if (inline) {
+      if (inline.startsWith("[") && inline.endsWith("]")) {
+        for (const item of inline.slice(1, -1).split(",")) {
+          const t = unquote(item.trim());
+          if (t) triggers.push(t);
+        }
+      } else {
+        const t = unquote(inline);
+        if (t) triggers.push(t);
+      }
+      break;
+    }
+    let eventIndent: number | null = null;
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j];
+      if (!l.trim() || /^\s*#/.test(l)) continue;
+      const ind = indentOf(l);
+      if (ind === 0) break;
+      if (eventIndent === null) eventIndent = ind;
+      if (ind > eventIndent) continue;
+      const key = l.trim().match(/^(?:-\s*)?["']?([\w-]+)["']?(?:\s*:|$)/);
+      if (key) triggers.push(key[1]);
+    }
+    break;
+  }
+  return triggers.length > 0 && !triggers.some((t) => PRIMARY_TRIGGERS.has(t));
+}
+
 export function parseWorkflowCommands(tree: string, files: string[]): CiCommand[] {
   const out: CiCommand[] = [];
   for (const file of files) {
     const path = join(tree, file);
     if (!exists(path)) continue;
     const lines = readText(path).split("\n");
+    const scheduleOrDispatchOnly = isScheduleOrDispatchOnly(lines);
     lines.forEach((l, i) => {
       const m = l.match(RUN);
       if (!m) return;
       const keyCol = m[1].length + (m[2]?.length ?? 0);
-      const dir = stepDir(lines, i, keyCol);
+      const withCol = !m[2] ? underWith(lines, i) : null;
+      const actionInput = withCol !== null;
+      const stepCol = withCol ?? keyCol;
+      const dir = stepDir(lines, i, stepCol);
       if (dir === null) return;
-      const env = stepEnv(lines, i, keyCol);
-      const nonLinux = jobNonLinux(lines, i, keyCol);
+      const exprs = new Set<string>();
+      const env = stepEnv(lines, i, stepCol, exprs);
+      const nonLinux = jobNonLinux(lines, i, stepCol);
+      const ifExpr = stepCondition(lines, i, stepCol);
+      const conditional = ifExpr !== null;
       const stepLine = i + 1;
-      const job = jobName(lines, i, keyCol);
+      const job = jobName(lines, i, stepCol);
       let stepCwd: string | null = dir;
       for (const c of stepCommands(lines, i, keyCol, m[3])) {
         if (stepCwd === null) break;
@@ -306,7 +403,7 @@ export function parseWorkflowCommands(tree: string, files: string[]): CiCommand[
             if (!subshell) stepCwd = next;
             continue;
           }
-          out.push({ file, line: c.line, stepLine, cwd, command: part, env, ...(nonLinux ? { nonLinux: true } : {}), ...(job ? { job } : {}) });
+          out.push({ file, line: c.line, stepLine, cwd, command: exprs.size ? dropExpressionArgs(part, exprs) : part, env, ...(nonLinux ? { nonLinux: true } : {}), ...(job ? { job } : {}), ...(conditional ? { conditional: true, ifExpr } : {}), ...(actionInput ? { actionInput: true } : {}), ...(scheduleOrDispatchOnly ? { scheduleOrDispatchOnly: true } : {}) });
         }
       }
     });
@@ -329,7 +426,7 @@ export function ciForPath(ci: CiCommand[] | undefined, tree: string, path: strin
   return all
     .map((c, index) => ({ c, index, rank: workflowRank(c.file) }))
     .filter(({ c }) => c.cwd === path && !c.nonLinux)
-    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .sort((a, b) => a.rank - b.rank || stepRank(a.c) - stepRank(b.c) || a.index - b.index)
     .map(({ c }) => c);
 }
 
@@ -419,13 +516,18 @@ export function isMakeTestInvocation(body: string): boolean {
   return TEST_TARGET_NAME.test(m[1]) && (!NON_TEST_TARGET.test(m[1]) || STRONG_TEST_NAME.test(m[1]));
 }
 
-// Finds a runnable `make <target>` test command in CI for `path`.
-export function ciMakeTest(steps: CiCommand[], tree: string, path: string, runnerRe?: RegExp): { command: string; target: string; source: string; env: Record<string, string> } | null {
+// Finds a runnable `make <target>` test command in CI for `path`, including the originating CI step
+// so callers can rank Makefile test steps alongside direct test-runner invocations.
+const OTHER_ECOSYSTEM_MAKE_RUNNER = /\b(?:yarn|npm|pnpm|bun|vitest|jest|mocha|playwright|cypress|cargo\s+test|go\s+test|dotnet\s+test|rspec|phpunit|mvn|gradle)\b/;
+
+export function ciMakeTestHit(steps: CiCommand[], tree: string, path: string, runnerRe?: RegExp): { command: string; target: string; source: string; env: Record<string, string>; step: CiCommand; index: number } | null {
   const mf = makefilePath(tree, path);
   if (!mf) return null;
   const rules = parseMakefileRules(readText(mf));
   const defaultTarget = [...rules.keys()].find((k) => !k.startsWith(".") && !k.includes("%")) ?? null;
-  for (const c of steps) {
+  const hits: { command: string; target: string; source: string; env: Record<string, string>; step: CiCommand; index: number; recipeMatch: boolean }[] = [];
+  for (let index = 0; index < steps.length; index++) {
+    const c = steps[index];
     if (workflowRank(c.file) >= 3) continue;
     if (!isRunnableCiCommand(c.command)) continue;
     const { body } = splitLeadingEnv(c.command);
@@ -436,9 +538,19 @@ export function ciMakeTest(steps: CiCommand[], tree: string, path: string, runne
     const nameMatch = TEST_TARGET_NAME.test(target) && (!NON_TEST_TARGET.test(target) || STRONG_TEST_NAME.test(target));
     const recipeMatch = runnerRe ? targetRuns(rules, target, runnerRe) : false;
     if (!nameMatch && !recipeMatch) continue;
-    return { command: c.command.trim(), target, source: `${c.file}:${c.line}`, env: c.env };
+    // When searching for a specific ecosystem's runner (e.g. Python pytest/unittest), reject a
+    // Makefile target whose recipe clearly runs another ecosystem (e.g. `make frontend-tests` -> yarn/vitest).
+    if (runnerRe && !recipeMatch && targetRuns(rules, target, OTHER_ECOSYSTEM_MAKE_RUNNER)) continue;
+    hits.push({ command: c.command.trim(), target, source: `${c.file}:${c.line}`, env: c.env, step: c, index, recipeMatch });
   }
-  return null;
+  hits.sort((a, b) => Number(!a.recipeMatch) - Number(!b.recipeMatch) || workflowRank(a.step.file) - workflowRank(b.step.file) || stepRank(a.step) - stepRank(b.step) || a.index - b.index);
+  return hits[0] ?? null;
+}
+
+// Finds a runnable `make <target>` test command in CI for `path`.
+export function ciMakeTest(steps: CiCommand[], tree: string, path: string, runnerRe?: RegExp): { command: string; target: string; source: string; env: Record<string, string> } | null {
+  const hit = ciMakeTestHit(steps, tree, path, runnerRe);
+  return hit ? { command: hit.command, target: hit.target, source: hit.source, env: hit.env } : null;
 }
 
 function makefileHasTestRule(tree: string, path: string, runnerRe?: RegExp): boolean {

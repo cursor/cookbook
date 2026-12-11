@@ -189,17 +189,17 @@ export async function judge(kind: JudgeKind, r: ReportJson | null, model: string
 // Model families, so a judge isn't grading its own family's writing.
 export function family(model: string): string {
   const m = model.toLowerCase();
-  if (/claude|opus|sonnet|haiku|fable/.test(m)) return "anthropic";
+  if (/claude|opus|sonnet|haiku/.test(m)) return "anthropic";
   if (/\bgpt|^o\d|openai|codex/.test(m)) return "openai";
-  if (/gemini|argon/.test(m)) return "google";
+  if (/gemini/.test(m)) return "google";
   if (/grok/.test(m)) return "xai";
-  if (/composer|cursor/.test(m)) return "cursor";
+  if (/cursor/.test(m)) return "cursor";
   return m.split(/[-_.]/)[0];
 }
 
 // In order of preference. The first one whose family differs from the driver's and that the key
 // can use is the judge.
-export const JUDGE_CANDIDATES = ["gpt-5.6-sol", "claude-opus-5-5", "gemini-4-argon", "gemini-4-hydrogen", "grok-4.7"];
+export const JUDGE_CANDIDATES = ["gpt-5", "claude-opus-4-6", "gemini-2.5-pro", "gemini-2.5-flash", "grok-4"];
 
 export interface JudgeChoice {
   model: string;

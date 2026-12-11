@@ -180,7 +180,7 @@ Faults are chosen from the code ([../../skill/agent-readiness/scripts/lib/mutate
 To re-record the baseline after a grader, gate or judge-prompt change (needs a key and Docker):
 
 ```bash
-npm run evals -- --tag full --arm agent,scripted --model claude-opus-5-5 --judge-model gpt-5.6-sol \
+npm run evals -- --tag full --arm agent,scripted --model claude-opus-4-6 --judge-model gpt-5 \
   --repeats 5 --concurrency 3 --max-runs 400 --write-baseline support/evals/baseline.json \
   --note "what changed"
 ```
@@ -197,7 +197,7 @@ Use the same `--model` and `--judge-model` the workflow pins (`SA_READINESS_EVAL
 - **What is unproven.** The evidence block lists what the audit couldn't prove: a blocked or unproven level, no level, components not assessed and their share of changes, a sampled scope, partial coverage. Stating it plainly weighs as much as naming what sets the level. Rerun advice is required only where a rerun can prove more, not for a toolchain that isn't supported. A headline that leaves out a blocked or unproven level scores 0.4 or lower, and one that speaks for the whole repo when the scope is sampled or partial scores 0.5 or lower. A page that leaves any of it out scores 0.5 or lower, and one that reads as if the whole repo was checked scores 0.3 or lower.
 - **Bare "Level N".** This is settled in the prompt: a level number in the headline with neither its name nor its plain meaning next to it is one jargon slip. It costs 0.1 once, however often it appears, and never fails the headline on its own.
 - **The ask.** "Also name an owner" is the second half of the one ask, not a second decision.
-- **Judge family.** With no `--judge-model` or `SA_READINESS_JUDGE_MODEL`, `chooseJudge()` reads the key's model list. It picks the first of `gpt-5.6-sol`, `claude-opus-5-5`, `gemini-4-argon` and `grok-4.7` from another family than the driver. If none is available it picks any model from another family, and only then the driver itself, saying so. Each run records its judge model.
+- **Judge family.** With no `--judge-model` or `SA_READINESS_JUDGE_MODEL`, `chooseJudge()` reads the key's model list. It picks the first of `gpt-5`, `claude-opus-4-6`, `gemini-2.5-pro` and `grok-4` from another family than the driver. If none is available it picks any model from another family, and only then the driver itself, saying so. Each run records its judge model.
 
 ### Isolation
 

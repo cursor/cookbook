@@ -29,10 +29,10 @@ import { expected, readiness } from "../support/tools/fixture.ts";
 import type { ExpectedRun } from "../support/tools/fixture.ts";
 
 function run(id: string, repeat: number, gates: Record<string, boolean>, judge: number | null = 0.9, page: number | null = 0.7, extra: Partial<CaseRun> = {}): CaseRun {
-  return { id, repeat, model: "claude-opus-5-5", driver: "sdk", arm: "agent", judgeModel: "gpt-5.6-sol", rubric: "2026-11-alpha", workspace: "", error: null, grade: { gates: Object.entries(gates).map(([name, pass]) => ({ name, pass, detail: "" })), soft: { judge, judgeReasons: [], page, pageReasons: [], wallMs: 1, toolCalls: 1, tokens: null } }, ...extra };
+  return { id, repeat, model: "claude-opus-4-6", driver: "sdk", arm: "agent", judgeModel: "gpt-5", rubric: "2026-11-alpha", workspace: "", error: null, grade: { gates: Object.entries(gates).map(([name, pass]) => ({ name, pass, detail: "" })), soft: { judge, judgeReasons: [], page, pageReasons: [], wallMs: 1, toolCalls: 1, tokens: null } }, ...extra };
 }
 
-const O = { model: "claude-opus-5-5", driver: "sdk", repeats: 3, judgePrompt: "abc" };
+const O = { model: "claude-opus-4-6", driver: "sdk", repeats: 3, judgePrompt: "abc" };
 
 function healthyBaseline(cases = ["a", "b", "c", "d", "e"], runs = 3): CaseRun[] {
   return cases.flatMap((id) => Array.from({ length: runs }, (_, i) => run(id, i + 1, { sealed: true, levels: true })));
@@ -70,8 +70,8 @@ describe("compare() matches the instrument and misses nothing", () => {
 
   test("a baseline recorded with another driver model, judge model, driver, rubric or judge prompt is refused", () => {
     const other = (patch: Partial<CaseRun>, o: Partial<typeof O> = {}) => compare(summarize(healthyBaseline().map((r) => ({ ...r, ...patch })), { ...O, ...o }), base).regressions.join("\n");
-    assert.match(other({ model: "composer-2" }, { model: "composer-2" }), /driver model differs .*claude-opus-5-5 in the baseline, composer-2 in this run/);
-    assert.match(other({ judgeModel: "claude-opus-5-5" }), /judge model differs/);
+    assert.match(other({ model: "cursor-small" }, { model: "cursor-small" }), /driver model differs .*claude-opus-4-6 in the baseline, cursor-small in this run/);
+    assert.match(other({ judgeModel: "claude-opus-4-6" }), /judge model differs/);
     assert.match(other({}, { driver: "external" }), /driver kind differs/);
     assert.match(other({ rubric: "2026-10-alpha" }), /rubric differs/);
     assert.match(other({}, { judgePrompt: "def" }), /judge prompt differs/);
@@ -79,11 +79,17 @@ describe("compare() matches the instrument and misses nothing", () => {
     assert.deepEqual(compare(base, base).regressions, []);
   });
 
-  test("an old-schema baseline must be re-recorded", () => {
-    const old = { schema: "agent-readiness/eval-baseline@1", model: "claude-opus-5-5", driver: "sdk", repeats: 3, cases: {}, totals: {} } as unknown as Baseline;
+  test("an old-schema baseline must be re-recorded, and redacted historical baseline trips instrument-mismatch guard against public defaults", () => {
+    const old = { schema: "agent-readiness/eval-baseline@1", model: "claude-opus-4-6", driver: "sdk", repeats: 3, cases: {}, totals: {} } as unknown as Baseline;
     assert.match(compare(base, old).regressions.join(), /re-record it with --write-baseline/);
     const committed = JSON.parse(readFileSync(join(LABELS_DIR, "..", "baseline.json"), "utf8")) as Baseline;
     assert.equal(committed.schema, "agent-readiness/eval-baseline@2", "the committed baseline is recorded at the current schema");
+    assert.equal(committed.instrument.driverModel, "redacted-driver", "historical baseline uses redacted driver placeholder");
+    assert.equal(committed.instrument.judgeModel, "redacted-judge-a,redacted-judge-b", "historical baseline uses redacted judge placeholders");
+    const publicRun = summarize(healthyBaseline().map((r) => ({ ...r, model: "claude-opus-4-6", judgeModel: "gemini-2.5-pro,gpt-5", rubric: committed.instrument.rubric })), { model: "claude-opus-4-6", driver: "sdk", repeats: 3, judgePrompt: committed.instrument.judgePrompt, judgeSamples: committed.instrument.judgeSamples });
+    const diff = compare(publicRun, committed);
+    assert.ok(diff.regressions.some((x) => /driver model differs.*redacted-driver.*claude-opus-4-6/.test(x)), `expected driver mismatch: ${diff.regressions.join("; ")}`);
+    assert.ok(diff.regressions.some((x) => /judge model differs.*redacted-judge-a,redacted-judge-b.*gemini-2\.5-pro,gpt-5/.test(x)), `expected judge mismatch: ${diff.regressions.join("; ")}`);
   });
 
   test("missing cases and renamed gates are regressions; new ones, and one judge short, are flags", () => {
@@ -337,13 +343,13 @@ describe("judges", () => {
   });
 
   test("the judge comes from another family than the driver when the key allows", () => {
-    assert.deepEqual([family("claude-opus-5-5"), family("gpt-5.6-sol"), family("gemini-4-argon"), family("composer-2"), family("grok-4.7")], ["anthropic", "openai", "google", "cursor", "xai"]);
-    assert.equal(chooseJudge("claude-opus-5-5", ["claude-opus-5-5", "gpt-5.6-sol", "gemini-4-argon"]).model, "gpt-5.6-sol");
-    assert.equal(chooseJudge("gpt-5.6-sol", ["claude-opus-5-5", "gpt-5.6-sol"]).model, "claude-opus-5-5");
-    assert.equal(chooseJudge("claude-opus-5-5", ["claude-opus-5-5", "grok-4.7-high"]).model, "grok-4.7");
-    assert.match(chooseJudge("claude-opus-5-5", ["claude-opus-5-5"]).why, /driver judges itself/);
-    assert.match(chooseJudge("claude-opus-5-5", null).why, /couldn't be read/);
-    assert.match(chooseJudge("claude-opus-5-5", [], "claude-sonnet-5-5").why, /same family/);
+    assert.deepEqual([family("claude-opus-4-6"), family("gpt-5"), family("gemini-2.5-pro"), family("cursor-small"), family("grok-4")], ["anthropic", "openai", "google", "cursor", "xai"]);
+    assert.equal(chooseJudge("claude-opus-4-6", ["claude-opus-4-6", "gpt-5", "gemini-2.5-pro"]).model, "gpt-5");
+    assert.equal(chooseJudge("gpt-5", ["claude-opus-4-6", "gpt-5"]).model, "claude-opus-4-6");
+    assert.equal(chooseJudge("claude-opus-4-6", ["claude-opus-4-6", "grok-4-high"]).model, "grok-4");
+    assert.match(chooseJudge("claude-opus-4-6", ["claude-opus-4-6"]).why, /driver judges itself/);
+    assert.match(chooseJudge("claude-opus-4-6", null).why, /couldn't be read/);
+    assert.match(chooseJudge("claude-opus-4-6", [], "claude-sonnet-4-6").why, /same family/);
     assert.ok(JUDGE_CANDIDATES.length >= 3);
   });
 });
@@ -531,7 +537,7 @@ describe("compare(): missing judge scores go through k-of-n and the infrastructu
 
 describe("the release policy", () => {
   const ids = Array.from({ length: 12 }, (_, i) => `c${i}`);
-  const PANEL = "gemini-4-argon,gpt-5.6-sol";
+  const PANEL = "gemini-2.5-pro,gpt-5";
   const R5 = { ...O, repeats: 5, judgeSamples: 3, binding: { commit: "f".repeat(40), dirty: false, scripts: "s1", rubric: "r1", evals: "e1" } };
   const CTX = { binding: R5.binding, calibration: { ranAt: "2026-11-15T00:00:00Z", judgePrompt: O.judgePrompt, models: PANEL.split(","), samples: 3, agree: 28, total: 30, auc: 1 } };
   // Twelve cases at 5 repeats; `short` sets how many runs of a case fail a gate, `judge` each run's

@@ -186,7 +186,7 @@ describe("report.html", () => {
       components: [{ id: "api", share: 0.5, faults: "pass" }, { id: "worker", share: 0.2, faults: "pass" }, { id: "shared", share: 0.1, faults: "pass" }],
     });
     audit.profile!.ownership = { changes: 100, unowned: 20, unownedShare: 0.2, unownedTop: ["docs/", "scripts/"], counted: true };
-    // Simulate Wave 2B optional reach fields on faults evidence.
+    // Simulate optional reach fields on faults evidence.
     const apiFaults = audit.evidence.find((e) => e.component === "api" && e.condition === "faults")!;
     (apiFaults as unknown as Record<string, unknown>).estimate = { planted: 10, decided: 10, caught: 9, rate: 0.9, low: 0.6, high: 0.99, verdict: "strong", carried: 0, filesReached: 4, sourceFiles: 12 };
     // Simulate flaky test rerun evidence (superseded fail followed by pass on same command/network).
@@ -228,9 +228,9 @@ describe("report.html", () => {
     assert.match(html, /Fault reach: api: faults planted in 4 of 12 source files\./);
   });
 
-  test("Wave 2B calibratedFaultEstimate with sourceFileReach flows directly into Wave 2C model.ts and renderers", () => {
+  test("calibratedFaultEstimate with sourceFileReach flows directly into model.ts and renderers", () => {
     const audit = makeAudit({
-      id: "aud-wave2-integration",
+      id: "aud-reach-integration",
       rubric: "2026-12-beta",
       components: [{ id: "api", share: 1, faults: "pass" }],
     });

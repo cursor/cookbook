@@ -3,7 +3,7 @@ import { dirname, join, normalize } from "node:path";
 import type { Component } from "../types.ts";
 import { listFiles, readText } from "../util.ts";
 import { inComponent } from "./coverage.ts";
-import { isTestFile } from "./test-paths.ts";
+import { isNonProductPath, isTestFile } from "./test-paths.ts";
 
 // Which files JavaScript, TypeScript and Python tests reach through their imports, for node.ts and
 // python.ts. `kind` picks the import syntax.
@@ -33,9 +33,52 @@ export function resolveJs(tree: string, fromFile: string, spec: string): string 
   return resolveJsPath(tree, join(dirname(fromFile), spec));
 }
 
-function resolvePy(tree: string, comp: Component, fromFile: string, mod: string): string | null {
-  const rel = mod.startsWith(".") ? normalize(join(dirname(fromFile), mod.replace(/^\.+/, "").replace(/\./g, "/"))) : mod.replace(/\./g, "/");
-  const roots = mod.startsWith(".") ? [""] : [comp.path === "." ? "" : comp.path, join(comp.path === "." ? "" : comp.path, "src")];
+function setuptoolsPackageDirs(tree: string, compPath: string): Map<string, string> {
+  const base = compPath === "." ? "" : compPath;
+  const pp = join(tree, base, "pyproject.toml");
+  const out = new Map<string, string>();
+  if (!isFile(pp)) return out;
+  const text = readText(pp);
+  // Inline table: [tool.setuptools] package-dir = { "" = "src", "foo" = "lib/foo" }
+  const inline = text.match(/^\[tool\.setuptools\][^\n]*\n(?:(?!^\[)[\s\S])*?^package-dir\s*=\s*\{([^}]*)\}/m);
+  if (inline) {
+    for (const m of inline[1].matchAll(/["']([^"']*)["']\s*=\s*["']([^"']+)["']/g)) {
+      out.set(m[1].trim(), m[2].trim().replace(/^\/+|\/+$/g, ""));
+    }
+  }
+  // Section table: [tool.setuptools.package-dir]\n"" = "src"\nfoo = "lib/foo"
+  const section = text.match(/^\[tool\.setuptools\.package-dir\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m);
+  if (section) {
+    for (const m of section[1].matchAll(/^\s*(?:["']([^"']*)["']|([\w.-]+))\s*=\s*["']([^"']+)["']/gm)) {
+      const k = (m[1] ?? m[2] ?? "").trim();
+      out.set(k, m[3].trim().replace(/^\/+|\/+$/g, ""));
+    }
+  }
+  return out;
+}
+
+function resolvePy(tree: string, comp: Component, fromFile: string, mod: string, pkgDirs?: Map<string, string>): string | null {
+  const base = comp.path === "." ? "" : comp.path;
+  if (mod.startsWith(".")) {
+    const rel = normalize(join(dirname(fromFile), mod.replace(/^\.+/, "").replace(/\./g, "/")));
+    for (const cand of [rel + ".py", join(rel, "__init__.py")]) if (isFile(join(tree, cand))) return cand;
+    return null;
+  }
+  const rel = mod.replace(/\./g, "/");
+  const roots: string[] = [base, join(base, "src")];
+  if (pkgDirs && pkgDirs.size > 0) {
+    const defaultDir = pkgDirs.get("");
+    if (defaultDir) roots.push(join(base, defaultDir));
+    const segs = mod.split(".");
+    for (let k = segs.length; k >= 1; k--) {
+      const prefix = segs.slice(0, k).join(".");
+      const mapped = pkgDirs.get(prefix);
+      if (!mapped) continue;
+      const tail = segs.slice(k).join("/");
+      const target = tail ? join(base, mapped, tail) : join(base, mapped);
+      for (const cand of [target + ".py", join(target, "__init__.py")]) if (isFile(join(tree, cand))) return cand;
+    }
+  }
   for (const root of roots) {
     for (const cand of [join(root, rel + ".py"), join(root, rel, "__init__.py")]) if (isFile(join(tree, cand))) return cand;
   }
@@ -156,21 +199,44 @@ function sourceOf(tree: string, file: string): string | null {
   return resolveJsPath(tree, src);
 }
 
-export const plantable = (f: string) => !isTestFile(f) && !f.includes("node_modules") && !/\.d\.[mc]?ts$|\.min\.js$/.test(f);
+export const plantable = (f: string, compPath?: string) => {
+  const rel = compPath && compPath !== "." && f.startsWith(`${compPath}/`) ? f.slice(compPath.length + 1) : f;
+  return !isTestFile(f, compPath) && !isNonProductPath(rel) && !f.includes("node_modules") && !/\.d\.[mc]?ts$|\.min\.js$/.test(f);
+};
+export const isNodeSource = (f: string, compPath?: string) => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(f) && plantable(f, compPath);
+export const isPythonSource = (f: string, compPath?: string) => /\.py$/.test(f) && plantable(f, compPath);
+
+// Strip TypeScript type-only imports and exports (`import type`, `export type`, and brace imports
+// where every specifier is `type X`) so runtime import graphs don't plant faults or attribute
+// runtime reach along compile-time-only edges.
+export function stripTypeOnlyImports(text: string): string {
+  return text
+    .replace(/^\s*(?:import|export)\s+type\s+(?:\{[\s\S]*?\}|[^;\n]*?)\s+from\s*['"][^'"]+['"]\s*;?/gm, "")
+    .replace(/^\s*(?:import|export)\s+\{([^}]*)\}\s*from\s*['"][^'"]+['"]\s*;?/gm, (full, body: string) => {
+      const items = body
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return items.length > 0 && items.every((s) => /^type\s+/.test(s)) ? "" : full;
+    });
+}
 
 const JS_IMPORT = /(?:from\s*|import\s*\(\s*|require\(\s*|import\s+)['"]([^'"]+)['"]/g;
-const JS_REEXPORT = /^\s*export\s+(?:\*(?:\s+as\s+\w+)?|(?:type\s+)?\{[^}]*\})\s*from\s*['"]([^'"]+)['"]/gm;
+const JS_REEXPORT = /^\s*export\s+(?:\*(?:\s+as\s+\w+)?|\{[^}]*\})\s*from\s*['"]([^'"]+)['"]/gm;
 const PY_IMPORT = /^\s*(?:from\s+(\S+)\s+import|import\s+([\w.]+))/gm;
 
 // The files the component's tests import, directly, through path aliases, or through barrel files
 // (an index.ts of `export * from` lines, an __init__.py of relative imports) that re-export them.
-export function importedFiles(tree: string, comp: Component, tests: string[], kind: ImportKind): string[] {
+export function importedFiles(tree: string, comp: Component, tests: string[], kind: ImportKind, excludeDirs?: readonly string[]): string[] {
   const aliases = kind === "py" ? { aliases: [], baseUrl: null } : jsAliases(tree, comp);
+  const pkgDirs = kind === "py" ? setuptoolsPackageDirs(tree, comp.path) : undefined;
   const targets = new Set<string>();
   const queue: string[] = [];
+  const withinComp = (f: string) => inComponent([f], comp.path, excludeDirs).length > 0;
+  const isSourceFile = (f: string) => (kind === "py" ? isPythonSource(f, comp.path) : isNodeSource(f, comp.path));
   const add = (f: string | null) => {
     const src = f ? sourceOf(tree, f) : null;
-    if (src && plantable(src) && !targets.has(src)) {
+    if (src && isSourceFile(src) && withinComp(src) && !targets.has(src)) {
       targets.add(src);
       queue.push(src);
     }
@@ -178,16 +244,16 @@ export function importedFiles(tree: string, comp: Component, tests: string[], ki
   const jsSpec = (from: string, spec: string) => (spec.startsWith(".") ? resolveJs(tree, from, spec) : resolveAlias(tree, spec, aliases));
   for (const t of tests) {
     const text = readText(join(tree, t));
-    if (kind === "py") for (const m of text.matchAll(PY_IMPORT)) add(resolvePy(tree, comp, t, m[1] ?? m[2]));
-    else for (const m of text.matchAll(JS_IMPORT)) add(jsSpec(t, m[1]));
+    if (kind === "py") for (const m of text.matchAll(PY_IMPORT)) add(resolvePy(tree, comp, t, m[1] ?? m[2], pkgDirs));
+    else for (const m of stripTypeOnlyImports(text).matchAll(JS_IMPORT)) add(jsSpec(t, m[1]));
   }
   for (let i = 0; i < queue.length && i < 500; i++) {
     const f = queue[i];
     const text = readText(join(tree, f));
     if (kind === "py") {
       if (!f.endsWith("__init__.py")) continue;
-      for (const m of text.matchAll(/^\s*from\s+(\.\S*)\s+import/gm)) add(resolvePy(tree, comp, f, m[1]));
-    } else for (const m of text.matchAll(JS_REEXPORT)) add(jsSpec(f, m[1]));
+      for (const m of text.matchAll(/^\s*from\s+(\.\S*)\s+import/gm)) add(resolvePy(tree, comp, f, m[1], pkgDirs));
+    } else for (const m of stripTypeOnlyImports(text).matchAll(JS_REEXPORT)) add(jsSpec(f, m[1]));
   }
   return [...targets].sort();
 }
@@ -207,7 +273,7 @@ export function reachingTests(tree: string, comp: Component, testList: string[],
   for (let i = 0; i < queue.length && i < 5000; i++) {
     const from = queue[i];
     const text = readText(join(tree, from));
-    const specs = kind === "py" ? [...text.matchAll(PY_IMPORT)].map((m) => resolvePy(tree, comp, from, m[1] ?? m[2])) : [...text.matchAll(JS_IMPORT)].map((m) => (m[1].startsWith(".") ? resolveJs(tree, from, m[1]) : resolveAlias(tree, m[1], aliases)));
+    const specs = kind === "py" ? [...text.matchAll(PY_IMPORT)].map((m) => resolvePy(tree, comp, from, m[1] ?? m[2])) : [...stripTypeOnlyImports(text).matchAll(JS_IMPORT)].map((m) => (m[1].startsWith(".") ? resolveJs(tree, from, m[1]) : resolveAlias(tree, m[1], aliases)));
     for (const to of specs) {
       if (!to || to.includes("node_modules")) continue;
       if (!importedBy.has(to)) importedBy.set(to, new Set());
