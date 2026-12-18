@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.2 (unreleased)
+
+- Bump plugin package and triple manifests (`.cursor-plugin/plugin.json`, `.claude-plugin/plugin.json`, `plugin.json`) to `0.3.2` (`agent-readiness-v0.3.2`) and sync [skills/agent-readiness/](skills/agent-readiness/SKILL.md) byte-for-byte with updated [RELEASE.json](skills/agent-readiness/RELEASE.json).
+- Add non-rubric-breaking `0.3.2` improvements on `Rubric 2027-01`: `service.boot_smoke` readiness-URL reuse warning, upgraded `drive_app` detection (`anydev`-style unified driver CLIs, `control-ui`/`control-cli` harnesses, offline capture readiness, policy `driveCommand`) and `draft-skill` `## Drive` template, `suppression_hygiene` signal + `readiness diff` suppression regression warning, `instruction_context_budget` always-loaded Cursor rules signal, and Level 4 review-capacity roadmap pointers (`walkthrough-artifacts`, `control-ui`, `control-cli`).
+
 ## 0.3.0 (2026-12-07)
 
 - Bump plugin package and triple manifests (`.cursor-plugin/plugin.json`, `.claude-plugin/plugin.json`, `plugin.json`) to `0.3.0` (`agent-readiness-v0.3.0`) with SPDX `"license": "MIT"` and [LICENSE](LICENSE) (`MIT License`, `Copyright (c) 2026 Cursor`) aligned with `cursor/plugins`.

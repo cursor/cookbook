@@ -226,7 +226,7 @@ const deepestFound = (xs: FoundManifest[], dir: string) => xs.filter((x) => with
 // Folders that hold tests, samples, benchmarks or repo tooling rather than the product. A manifest
 // there stays a satellite regardless of change share, and becomes a component only when the repo
 // has nothing else to assess.
-const UNAMBIGUOUS_SATELLITE_SEGMENT = /^_?(?:tests?\d*|__tests__|specs?|e2e|samples?|examples?|demos?|codelabs?|installers?|bench|benches|benchmarks?|tooling|dev|scripts?|fuzz|build-logic|buildSrc)$/i;
+export const UNAMBIGUOUS_SATELLITE_SEGMENT = /^_?(?:tests?\d*|__tests__|specs?|e2e|samples?|examples?|demos?|codelabs?|installers?|bench|benches|benchmarks?|tooling|dev|scripts?|fuzz|build-logic|buildSrc)$/i;
 // Folder names that are usually satellites, unless the folder holds enough of the repo's changes
 // that it is the product (such as a plugins/ folder holding most of the work).
 const AMBIGUOUS_SATELLITE_SEGMENT = /^(plugins?|utils?|configs?)$/i;

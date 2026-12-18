@@ -1156,6 +1156,28 @@ export async function runCheck(opts: CheckOptions): Promise<CheckReport> {
           fix: "Parameterize fixed ports (via env vars or dynamic port 0) and remove machine-specific absolute paths.",
           payoff: "Enables multiple agents to run tests in parallel worktrees without port collisions.",
         });
+      } else if (sig.id === "suppression_hygiene") {
+        findings.push({
+          layer: "layer0",
+          severity: "warn",
+          id: "signal.suppression_hygiene",
+          component: null,
+          location: null,
+          summary: `High inline suppression density: ${sig.detail}`,
+          fix: "Fix underlying lint/type violations and avoid adding new inline suppressions in product code.",
+          payoff: "Prevents coding agents from copying inline overrides that silently weaken lint and type checks.",
+        });
+      } else if (sig.id === "instruction_context_budget") {
+        findings.push({
+          layer: "layer0",
+          severity: "warn",
+          id: "signal.instruction_context_budget",
+          component: null,
+          location: ".cursor/rules",
+          summary: `Always-loaded instruction context exceeds budget: ${sig.detail}`,
+          fix: "Trim or ablate always-applied `.cursor/rules/` and root instruction files, scope path rules with `globs`, or move mechanical checks to lint/CI.",
+          payoff: "Keeps always-loaded agent context crisp so critical guardrails are not diluted.",
+        });
       }
     }
   } else {

@@ -1,10 +1,13 @@
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { verifySkills } from "./assets.ts";
 import { isNonProductPath, isTestFile } from "./languages/test-paths.ts";
+import { PRODUCT_SOURCE_EXT, findInlineSuppressions, hasGeneratedHeader, isGeneratedPath } from "./patterns.ts";
 import type { LoadedPolicy } from "./policy.ts";
+import { POLICY_FILE, componentPolicy } from "./policy.ts";
 import { classifyProfileArchetypes, extractPyprojectRuntimeDeps, readPackageJson } from "./profile.ts";
 import type { ContractCommand, Profile, Signal } from "./types.ts";
-import { listFiles, ownSkillPath, readText, wordCount } from "./util.ts";
+import { listFiles, ownSkillPath, readText, sha256, wordCount } from "./util.ts";
 
 // Static signals for part 4. They inform; none sets a level. Only drive_app adds a roadmap item, a
 // later rollout step for a component already at Level 2.
@@ -50,6 +53,10 @@ const FIXED_PORT = /(?:--port[= ]|\s-p\s+(?!(?:\d{1,3}\.){3}\d{1,3}:)|\bPORT=|lo
 const COMPOSE_PORT = /^\s*-\s*["']?(?:[\d.]+:)?(\d{2,5}):\d{2,5}/m;
 const ABSOLUTE_PATH = /(\/Users\/[\w.-]+\/|\/home\/[\w.-]+\/|[A-Z]:\\{1,2}Users\\{1,2})/;
 const LONG_AGENTS_MD = 900;
+const ALWAYS_LOADED_WORD_BUDGET = 2000;
+const MAX_ALWAYS_APPLIED_RULES = 8;
+const HIGH_SUPPRESSION_PER_KLOC = 5;
+const HIGH_SUPPRESSION_MIN_COUNT = 3;
 
 function envSignal(tree: string, files: string[]): Signal {
   const reads = new Set<string>();
@@ -166,12 +173,18 @@ export function refreshTargetedTestsSignal(audit: { profile: Profile | null; con
 }
 
 // Ways to start an app and use it as a user would, so an agent can show a change working in it.
-const DRIVER_FILES: { re: RegExp; what: string }[] = [
-  { re: /(^|\/)playwright\.config\.(m?[jt]s|cjs)$/, what: "Playwright config" },
-  { re: /(^|\/)cypress\.config\.(m?[jt]s|cjs)$|(^|\/)cypress\.json$/, what: "Cypress config" },
-  { re: /(^|\/)wdio\.conf\.(m?[jt]s|cjs)$/, what: "WebdriverIO config" },
-  { re: /(^|\/)scripts?\/[^/]*smoke[^/]*\.(sh|m?[jt]s|cjs|py)$/i, what: "smoke script" },
+const DRIVER_FILES: { re: RegExp; what: string; checkCapture?: boolean }[] = [
+  { re: /(^|\/)playwright\.config\.(m?[jt]s|cjs)$/, what: "Playwright config", checkCapture: true },
+  { re: /(^|\/)cypress\.config\.(m?[jt]s|cjs)$|(^|\/)cypress\.json$/, what: "Cypress config", checkCapture: true },
+  { re: /(^|\/)wdio\.conf\.(m?[jt]s|cjs)$/, what: "WebdriverIO config", checkCapture: true },
+  { re: /(^|\/)scripts?\/[^/]*smoke[^/]*\.(sh|m?[jt]s|cjs|py)$/i, what: "smoke script", checkCapture: true },
 ];
+// Unified driver CLIs must live at repo root or under bin/, scripts/, or tools/ (never under src/ or lib/).
+const UNIFIED_CLI_FILE = /^(?:(?:(?:packages|apps|services)\/[^/]+\/)?(?:bin|scripts|tools)\/)?(?:anydev|devctl|appctl|app-cli|drive(?:r)?|verify-app)(?:\.(?:sh|bash|m?[jt]s|cjs|py))?$/i;
+const UNIFIED_CLI_BIN_OR_SCRIPT = /^(?:anydev|devctl|appctl|app-cli|drive|app:drive|verify:app|dev:cli)$/i;
+const UNIFIED_CLI_SIGNAL = /^#!|--help\b|\busage:[ \t]|\b(?:subcommands?|argparse|commander|yargs)\b|process\.argv|\bcase\s+"?\$1"?\s+in\b/im;
+const CONTROL_HARNESS_FILE = /(^|\/)(?:\.(?:cursor|claude|agents|github)\/skills\/(control-(?:ui|cli))\/SKILL\.md|(?:scripts|tools|bin)\/[^/]*(control-(?:ui|cli))[^/]*\.(?:sh|bash|m?[jt]s|cjs|py))$/i;
+const OFFLINE_CAPTURE_RE = /\b(?:screenshot|screenshots|aria-snapshot|dom-snapshot|walkthrough-artifacts|record-?screen|playwright-cli|control-ui|control-cli)\b|\b(?:screenshot|video|trace)\s*:\s*["']?(?:on|retain-on-failure|only-on-failure|true)\b|\b(?:save|take|write|capture)[_-]?(?:screenshot|snapshot|transcript|recording)\b/i;
 const DRIVER_DEPS: Record<string, string> = { "@playwright/test": "Playwright", playwright: "Playwright", cypress: "Cypress", webdriverio: "WebdriverIO", puppeteer: "Puppeteer", "node-pty": "a terminal harness (node-pty)" };
 const PY_DRIVERS = /^\s*["']?(pytest-playwright|playwright|selenium|pexpect)\b/im;
 const DRIVER_SCRIPT = /^(e2e|test:e2e|smoke|test:smoke)$/;
@@ -234,35 +247,335 @@ export function hasConcreteDriveSection(markdown: string): boolean {
   }
   const body = bodyLines.join("\n").trim();
   if (!body || DRIVE_STUB_BODY.test(body)) return false;
-  return /```|^\s*(?:[-*+]|\d+[.)])\s+\S|https?:\/\/|localhost|127\.0\.0\.1|\b(?:curl|playwright|cypress|smoke)\b/im.test(body) || body.length >= 20;
+  return /```|^\s*(?:[-*+]|\d+[.)])\s+\S|https?:\/\/|localhost|127\.0\.0\.1|\b(?:curl|playwright|cypress|smoke|anydev|control-ui|control-cli)\b/im.test(body) || body.length >= 20;
+}
+
+export interface DetectedDriver {
+  path: string;
+  what: string;
+  tier: "strong" | "scripted" | "weak";
+  offlineCapture?: boolean;
+  componentId?: string;
 }
 
 // Each driver found, and where: a file under a component applies to it, one outside every
 // component (a root config, a repo-level verify skill) to all of them.
-function drivers(tree: string, files: string[], profile: Profile): { path: string; what: string }[] {
-  const out: { path: string; what: string }[] = [];
-  for (const f of files.filter((x) => !SKIP.test(x))) {
-    const hit = DRIVER_FILES.find((d) => d.re.test(f));
-    if (hit) out.push({ path: f, what: hit.what });
+function drivers(tree: string, files: string[], profile: Profile, policy: LoadedPolicy | null = null): DetectedDriver[] {
+  const out: DetectedDriver[] = [];
+  const seenPaths = new Set<string>();
+  const push = (d: DetectedDriver) => {
+    const key = `${d.componentId ?? ""}:${d.path}:${d.what}`;
+    if (seenPaths.has(key)) return;
+    seenPaths.add(key);
+    out.push(d);
+  };
+
+  if (policy?.policy?.components) {
+    const wildDrive = policy.policy.components["*"]?.driveCommand;
+    if (wildDrive) {
+      const cap = OFFLINE_CAPTURE_RE.test(wildDrive);
+      push({ path: POLICY_FILE, what: `declared driveCommand (\`${wildDrive}\`)${cap ? ", offline capture ready" : ""}`, tier: "strong", offlineCapture: cap });
+    }
+    for (const c of profile.components.filter((x) => x.assessed)) {
+      const ownDrive = policy.policy.components[c.id]?.driveCommand;
+      if (ownDrive) {
+        const cap = OFFLINE_CAPTURE_RE.test(ownDrive);
+        push({ path: c.path === "." ? POLICY_FILE : `${c.path}/${POLICY_FILE}`, componentId: c.id, what: `declared driveCommand (\`${ownDrive}\`)${cap ? ", offline capture ready" : ""}`, tier: "strong", offlineCapture: cap });
+      }
+    }
   }
+
   for (const v of verifySkills(files)) {
     const text = readText(join(tree, v.path));
     const drives = v.features > 0 || hasConcreteDriveSection(text);
-    if (drives) out.push({ path: v.path, what: v.features ? `a verify skill with a feature map of ${v.features} ${v.features === 1 ? "feature" : "features"}` : "a verify skill with a Drive section" });
+    if (drives) {
+      push({
+        path: v.path,
+        what: v.features ? `a verify skill with a feature map of ${v.features} ${v.features === 1 ? "feature" : "features"}` : "a verify skill with a Drive section",
+        tier: v.features > 0 ? "strong" : "scripted",
+        offlineCapture: v.features > 0 || OFFLINE_CAPTURE_RE.test(text),
+      });
+    }
   }
+
+  const SKIP_DRIVER_DIR = /(^|\/)(node_modules|dist|build|vendor|fixtures?|testdata|obj|target|\.git)\//;
+  for (const f of files.filter((x) => !SKIP_DRIVER_DIR.test(x))) {
+    const ctrl = f.match(CONTROL_HARNESS_FILE);
+    if (ctrl) {
+      const kind = (ctrl[2] ?? ctrl[3] ?? "control-ui").toLowerCase();
+      const text = readText(join(tree, f));
+      const cap = OFFLINE_CAPTURE_RE.test(text);
+      push({
+        path: f,
+        what: `${kind === "control-cli" ? "control-cli terminal harness" : "control-ui harness"}${cap ? ", offline capture ready" : ""}`,
+        tier: "strong",
+        offlineCapture: cap,
+      });
+      continue;
+    }
+    if (UNIFIED_CLI_FILE.test(f) && !isTestFile(f)) {
+      const text = readText(join(tree, f));
+      if (UNIFIED_CLI_SIGNAL.test(text)) {
+        const cap = OFFLINE_CAPTURE_RE.test(text);
+        push({
+          path: f,
+          what: `anydev-style unified driver CLI${cap ? ", offline capture ready" : ""}`,
+          tier: "strong",
+          offlineCapture: cap,
+        });
+        continue;
+      }
+    }
+    if (SKIP.test(f)) continue;
+    const hit = DRIVER_FILES.find((d) => d.re.test(f));
+    if (hit) {
+      const text = hit.checkCapture ? readText(join(tree, f)) : "";
+      const cap = hit.checkCapture ? OFFLINE_CAPTURE_RE.test(text) : false;
+      push({
+        path: f,
+        what: `${hit.what}${cap ? ", offline capture ready" : ""}`,
+        tier: "scripted",
+        offlineCapture: cap,
+      });
+    }
+  }
+
   for (const m of profile.manifests.filter((x) => /(^|\/)package\.json$/.test(x))) {
-    const pkg = readPackageJson(join(tree, m.replace(/\/?package\.json$/, "") || "."));
+    const dirRel = m.replace(/\/?package\.json$/, "") || ".";
+    const pkg = readPackageJson(join(tree, dirRel));
+    const binEntries = typeof pkg?.bin === "string" ? [[pkg.name ?? "cli", pkg.bin]] : Object.entries((pkg?.bin as Record<string, string> | undefined) ?? {});
+    const driverBin = binEntries.find(([name]) => UNIFIED_CLI_BIN_OR_SCRIPT.test(name));
+    if (driverBin) {
+      const targetRel = dirRel === "." ? driverBin[1].replace(/^\.\//, "") : `${dirRel}/${driverBin[1].replace(/^\.\//, "")}`;
+      const targetText = files.includes(targetRel) ? readText(join(tree, targetRel)) : "";
+      const cap = OFFLINE_CAPTURE_RE.test(targetText);
+      push({ path: m, what: `anydev-style unified driver CLI (\`${driverBin[0]}\`)${cap ? ", offline capture ready" : ""}`, tier: "strong", offlineCapture: cap });
+    }
+    const cliScript = Object.entries(pkg?.scripts ?? {}).find(([name, cmd]) => UNIFIED_CLI_BIN_OR_SCRIPT.test(name) || /\b(?:control-ui|control-cli|playwright-cli)\b/i.test(cmd));
+    if (cliScript) {
+      const isControl = /\b(control-(?:ui|cli))\b/i.exec(cliScript[1])?.[1]?.toLowerCase();
+      const cap = OFFLINE_CAPTURE_RE.test(cliScript[1]);
+      push({
+        path: m,
+        what: isControl
+          ? `${isControl === "control-cli" ? "control-cli terminal harness" : "control-ui harness"} via \`${cliScript[0]}\` script${cap ? ", offline capture ready" : ""}`
+          : `unified driver script \`${cliScript[0]}\`${cap ? ", offline capture ready" : ""}`,
+        tier: "strong",
+        offlineCapture: cap,
+      });
+    }
+    const script = Object.entries(pkg?.scripts ?? {}).find(([name, cmd]) => DRIVER_SCRIPT.test(name) || /\b(playwright|cypress|wdio)\b/.test(cmd));
+    if (script) {
+      const cap = OFFLINE_CAPTURE_RE.test(script[1]);
+      push({ path: m, what: `the \`${script[0]}\` script${cap ? ", offline capture ready" : ""}`, tier: "scripted", offlineCapture: cap });
+    }
+    const hasDirDriver = out.some((d) => dirRel === "." ? !d.path.includes("/") || d.path === m : d.path.startsWith(`${dirRel}/`));
     const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
     const dep = Object.keys(DRIVER_DEPS).find((d) => d in deps);
-    const script = Object.entries(pkg?.scripts ?? {}).find(([name, cmd]) => DRIVER_SCRIPT.test(name) || /\b(playwright|cypress|wdio)\b/.test(cmd));
-    if (dep) out.push({ path: m, what: DRIVER_DEPS[dep] });
-    else if (script) out.push({ path: m, what: `the \`${script[0]}\` script` });
+    if (dep && !hasDirDriver && !script && !cliScript && !driverBin) {
+      const isPty = dep === "node-pty";
+      push({
+        path: m,
+        what: isPty ? DRIVER_DEPS[dep] : `${DRIVER_DEPS[dep]} (bare dependency only — weak; add config, specs, or a driver CLI)`,
+        tier: isPty ? "scripted" : "weak",
+      });
+    }
   }
   for (const m of files.filter((x) => /(^|\/)(pyproject\.toml|requirements[^/]*\.txt)$/.test(x) && !SKIP.test(x))) {
+    const dirRel = m.includes("/") ? m.slice(0, m.lastIndexOf("/")) : ".";
+    const hasDirDriver = out.some((d) => (dirRel === "." ? true : d.path.startsWith(`${dirRel}/`)));
     const hit = readText(join(tree, m)).match(PY_DRIVERS)?.[1];
-    if (hit) out.push({ path: m, what: hit === "pexpect" ? "a terminal harness (pexpect)" : hit === "selenium" ? "Selenium" : "Playwright" });
+    if (hit && !hasDirDriver) {
+      const isPty = hit === "pexpect";
+      const name = isPty ? "a terminal harness (pexpect)" : hit === "selenium" ? "Selenium" : "Playwright";
+      push({
+        path: m,
+        what: isPty ? name : `${name} (bare dependency only — weak; add specs or a driver CLI)`,
+        tier: isPty ? "scripted" : "weak",
+      });
+    }
   }
   return out;
+}
+
+export function instructionContextBudgetSignal(tree: string, files: string[]): Signal {
+  // Scope always-loaded context budget to Cursor-loaded root files and alwaysApply .cursor/rules/
+  // (excluding other harnesses such as .github/copilot-instructions.md). Deduplicate symlinked,
+  // byte-identical, or single-line `@<file>` import-pointer mirrors (such as CLAUDE.md -> @AGENTS.md)
+  // so shared files are counted once.
+  const rootFiles = ["AGENTS.md", "CLAUDE.md", ".cursorrules"].filter((f) => files.includes(f));
+  const ruleFiles = files.filter((f) => /^\.cursor\/rules\/.+\.(?:mdc|md)$/i.test(f));
+
+  const alwaysRuleEntries: { path: string; body: string }[] = [];
+  let conditionalRules = 0;
+
+  for (const f of ruleFiles) {
+    const raw = readText(join(tree, f));
+    const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    const fmText = fm?.[1] ?? "";
+    const body = fm ? raw.slice(fm[0].length) : raw;
+    // In Cursor, only rules with explicit `alwaysApply: true` in frontmatter are loaded on every turn;
+    // files with `alwaysApply: false`, globs/description, or no frontmatter are manual or conditional.
+    const explicitAlways = Boolean(fm) && /^\s*alwaysApply\s*:[ \t]*["']?true["']?(?:[ \t]*#[^\r\n]*)?[ \t]*$/im.test(fmText);
+    if (explicitAlways) {
+      alwaysRuleEntries.push({ path: f, body });
+    } else {
+      conditionalRules++;
+    }
+  }
+
+  const candidatePaths = new Set<string>([...rootFiles, ...alwaysRuleEntries.map((r) => r.path)]);
+  const alwaysLoaded: { path: string; words: number; isRule: boolean }[] = [];
+  const seenRealPaths = new Set<string>();
+  const seenHashes = new Set<string>();
+  let dedupedCount = 0;
+
+  const isImportPointerToCounted = (relPath: string, body: string): boolean => {
+    const trimmed = body.trim();
+    const m = trimmed.match(/^@([^\s]+)$/);
+    if (!m) return false;
+    const target = m[1].replace(/^\.\//, "");
+    return target !== relPath && candidatePaths.has(target);
+  };
+
+  const tryCount = (relPath: string, body: string, isRule: boolean): void => {
+    if (isImportPointerToCounted(relPath, body)) {
+      dedupedCount++;
+      return;
+    }
+    const full = join(tree, relPath);
+    let real = full;
+    try {
+      real = realpathSync(full);
+    } catch {
+      // Keep logical path if realpath fails.
+    }
+    const digest = sha256(body.trim());
+    if (seenRealPaths.has(real) || seenHashes.has(digest)) {
+      dedupedCount++;
+      return;
+    }
+    seenRealPaths.add(real);
+    seenHashes.add(digest);
+    alwaysLoaded.push({ path: relPath, words: wordCount(body), isRule });
+  };
+
+  for (const f of rootFiles) {
+    tryCount(f, readText(join(tree, f)), false);
+  }
+  for (const r of alwaysRuleEntries) {
+    tryCount(r.path, r.body, true);
+  }
+
+  const label = "Always-loaded instruction context budget";
+  if (alwaysLoaded.length === 0) {
+    return {
+      id: "instruction_context_budget",
+      label,
+      found: null,
+      detail:
+        conditionalRules > 0
+          ? `0 always-loaded instruction files (${conditionalRules} scoped/conditional .cursor/rules/ ${conditionalRules === 1 ? "file" : "files"})`
+          : "no always-loaded instruction files at root or in .cursor/rules/",
+    };
+  }
+
+  const fmtWords = (n: number) => `${n} ${n === 1 ? "word" : "words"}`;
+  const totalWords = alwaysLoaded.reduce((s, x) => s + x.words, 0);
+  const rootEntries = alwaysLoaded.filter((x) => !x.isRule);
+  const alwaysRules = alwaysLoaded.filter((x) => x.isRule);
+  const rulesWords = alwaysRules.reduce((s, x) => s + x.words, 0);
+  const parts: string[] = rootEntries.map((r) => `${r.path}: ${fmtWords(r.words)}`);
+  if (alwaysRules.length > 0) {
+    parts.push(`${alwaysRules.length} always-applied .cursor/rules/ ${alwaysRules.length === 1 ? "file" : "files"}: ${fmtWords(rulesWords)}`);
+  }
+  const extraNotes: string[] = [];
+  if (dedupedCount > 0) extraNotes.push(`${dedupedCount} duplicate/symlinked ${dedupedCount === 1 ? "file" : "files"} deduplicated`);
+  if (conditionalRules > 0) extraNotes.push(`${conditionalRules} scoped/conditional rule ${conditionalRules === 1 ? "file" : "files"} excluded`);
+  const extraSuffix = extraNotes.length > 0 ? `; ${extraNotes.join("; ")}` : "";
+  const overWords = totalWords > ALWAYS_LOADED_WORD_BUDGET;
+  const overCount = alwaysRules.length > MAX_ALWAYS_APPLIED_RULES;
+  const overBudget = overWords || overCount;
+  const reason = overWords
+    ? `over ${ALWAYS_LOADED_WORD_BUDGET}-word budget`
+    : `over ${MAX_ALWAYS_APPLIED_RULES} always-applied rules`;
+
+  return {
+    id: "instruction_context_budget",
+    label,
+    found: !overBudget,
+    detail: overBudget
+      ? `${totalWords} always-loaded ${totalWords === 1 ? "word" : "words"} across ${alwaysLoaded.length} ${alwaysLoaded.length === 1 ? "file" : "files"} (${reason}; ${parts.join(", ")}${extraSuffix}); trim or ablate always-applied rules, scope them with globs, or promote mechanical rules to lint/CI`
+      : `${totalWords} always-loaded ${totalWords === 1 ? "word" : "words"} across ${alwaysLoaded.length} ${alwaysLoaded.length === 1 ? "file" : "files"} (${parts.join(", ")}${extraSuffix})`,
+  };
+}
+
+export function suppressionHygieneSignal(tree: string, files: string[], profile: Profile): Signal {
+  const activeScopes = (profile.scope?.scopePaths ?? (profile.scope?.scopePath ? [profile.scope.scopePath] : [])).filter((s) => s && s !== ".");
+  const inActiveScope = (rel: string) =>
+    activeScopes.length === 0 || activeScopes.some((sp) => rel === sp || rel.startsWith(`${sp}/`));
+  const productFiles = files.filter(
+    (f) => PRODUCT_SOURCE_EXT.test(f) && !isTestFile(f) && !isNonProductPath(f) && !isExcludedSignalPath(f, profile) && !isGeneratedPath(f) && inActiveScope(f),
+  );
+
+  const label = "Inline suppression hygiene";
+  if (productFiles.length === 0) {
+    return { id: "suppression_hygiene", label, found: null, detail: "no non-test product source files scanned" };
+  }
+
+  let scannedFiles = 0;
+  let productLines = 0;
+  let total = 0;
+  let filesWith = 0;
+  const byKind = new Map<string, number>();
+
+  for (const f of productFiles) {
+    const raw = readText(join(tree, f));
+    if (hasGeneratedHeader(raw)) continue;
+    scannedFiles++;
+    const lines = raw.split("\n");
+    let fileHits = 0;
+    for (const line of lines) {
+      if (line.trim().length > 0) productLines++;
+      const hits = findInlineSuppressions(line, f);
+      for (const h of hits) {
+        total++;
+        fileHits++;
+        byKind.set(h.kind, (byKind.get(h.kind) ?? 0) + 1);
+      }
+    }
+    if (fileHits > 0) filesWith++;
+  }
+
+  if (scannedFiles === 0 || productLines === 0) {
+    return { id: "suppression_hygiene", label, found: null, detail: "no non-empty product source lines scanned" };
+  }
+
+  const perKloc = Math.round((total / productLines) * 10000) / 10;
+  const highDensity = total >= HIGH_SUPPRESSION_MIN_COUNT && perKloc >= HIGH_SUPPRESSION_PER_KLOC;
+  if (total === 0) {
+    return {
+      id: "suppression_hygiene",
+      label,
+      found: true,
+      detail: `0 inline lint/type suppressions across ${scannedFiles} product source ${scannedFiles === 1 ? "file" : "files"} (${productLines} lines)`,
+    };
+  }
+
+  const breakdown = [...byKind.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 4)
+    .map(([k, n]) => `${k}: ${n}`)
+    .join(", ");
+
+  return {
+    id: "suppression_hygiene",
+    label,
+    found: !highDensity,
+    detail: highDensity
+      ? `${total} inline lint/type suppressions across ${filesWith} ${filesWith === 1 ? "file" : "files"} (${perKloc}/1k lines — high density; ${breakdown}); fix root causes or tighten lint/type rules instead of adding inline overrides`
+      : `${total} inline lint/type ${total === 1 ? "suppression" : "suppressions"} across ${filesWith} ${filesWith === 1 ? "file" : "files"} (${perKloc}/1k lines; ${breakdown})`,
+  };
 }
 
 // Matches CI test invocations (e.g. `npm test`, `pytest`, `go test`, `node --test`, `tox`, `nox`)
@@ -291,8 +604,10 @@ export function staticSignals(
   const length: Signal = agentsMd
     ? { id: "agents_md_length", label: "AGENTS.md length", found: words <= LONG_AGENTS_MD, detail: `${words} words${words > LONG_AGENTS_MD ? `, over ${LONG_AGENTS_MD}; agents load all of it on every task` : ""}` }
     : { id: "agents_md_length", label: "AGENTS.md length", found: null, detail: "no AGENTS.md at the root" };
+  const contextBudget = instructionContextBudgetSignal(tree, files);
+  const suppressions = suppressionHygieneSignal(tree, files, profile);
   const drive = scoreDriveApp(tree, profile, contract, policy, files).signal;
-  return [ci, targetedSignal(profile, contract), envSignal(tree, files), isolationSignal(tree, files, profile), length, drive];
+  return [ci, targetedSignal(profile, contract), envSignal(tree, files), isolationSignal(tree, files, profile), length, contextBudget, suppressions, drive];
 }
 
 export interface DriveAppScore {
@@ -302,7 +617,7 @@ export interface DriveAppScore {
   drivenApps: string[];
   undriven: { id: string; surface: string }[];
   exemptLibraries: string[];
-  drivers: { path: string; what: string }[];
+  drivers: DetectedDriver[];
 }
 
 // Scores the Drive-the-app signal using archetype classification (exempting pure libraries) and
@@ -330,9 +645,11 @@ export function scoreDriveApp(
       drivers: [],
     };
   }
-  const found = drivers(tree, files, profile);
+  const found = drivers(tree, files, profile, policy);
   const owner = (path: string) => comps.filter((c) => c.path !== "." && within(c, path)).sort((a, b) => b.path.length - a.path.length)[0];
-  const isDriven = (c: (typeof comps)[number]) => found.some((d) => within(c, d.path) || !owner(d.path));
+  const isDriven = (c: (typeof comps)[number]) =>
+    Boolean(componentPolicy(policy, c.id).driveCommand) ||
+    found.some((d) => (d.componentId ? d.componentId === c.id : within(c, d.path) || !owner(d.path)));
 
   const exemptLibraries: string[] = [];
   const exemptClis: string[] = [];
@@ -371,7 +688,7 @@ export function scoreDriveApp(
             exemptLibraries.length > 0 && exemptClis.length === 0 && exemptLibraries.length === comps.length
               ? "no app to drive: every assessed component is an exempt pure library"
               : exemptClis.length > 0 && exemptLibraries.length === 0 && exemptClis.length === comps.length
-                ? "no app to drive: every assessed component is a CLI"
+                ? "no app to drive: every assessed component is a CLI (optional: add a control-cli or PTY terminal harness for interactive flows)"
                 : exemptLibraries.length > 0 || exemptClis.length > 0
                   ? "no app to drive: every assessed component is a library or CLI"
                   : "no app to drive: no component has a start, dev, serve or preview script, a start command or a web framework",
@@ -381,7 +698,7 @@ export function scoreDriveApp(
             id: "drive_app",
             label,
             found: false,
-            detail: `none: no Playwright, Cypress or WebdriverIO specs, verify skill, smoke script or terminal harness, though there is an app to run in ${gaps}`,
+            detail: `none: no unified driver CLI, policy driveCommand, control-ui/control-cli harness, Playwright/Cypress/WebdriverIO specs, verify skill, smoke script or terminal harness, though there is an app to run in ${gaps}`,
             undriven,
           }
         : {

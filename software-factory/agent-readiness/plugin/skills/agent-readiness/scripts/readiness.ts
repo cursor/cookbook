@@ -4,7 +4,7 @@ import { inventory, orgSkillBuilders } from "./lib/assets.ts";
 import { applySelectiveRepoWideAttribution } from "./lib/attribute.ts";
 import { evaluateBlastRadius } from "./lib/blast-radius.ts";
 import { addContractCommand, applyOverrides, checkComponent, discoverContract } from "./lib/contract.ts";
-import { compareAudits, weakeningFlags } from "./lib/diff.ts";
+import { compareAudits, suppressionWarnings, weakeningFlags } from "./lib/diff.ts";
 import { changeCounts } from "./lib/discover/ownership.ts";
 import { DEFAULT_MAX_FILES, formatScanTelemetry, resolveMaxFiles, scanTreeFiles } from "./lib/discover/scan.ts";
 import { addEvidence, recordObservation } from "./lib/evidence.ts";
@@ -20,6 +20,7 @@ import { rubricL4Thresholds } from "./lib/levels.ts";
 import { MAX_PRS, componentsTouched, computeOutcomes, evaluateLevel4Outcomes, fetchPrs, isAgentPr, loadPrsFile, resolveSealedTeamTargets, sealTeamTargets } from "./lib/outcomes.ts";
 import type { Level4Thresholds } from "./lib/outcomes.ts";
 import { PREVIEW } from "./lib/preview.ts";
+import { agentHistory, computeScanAdvisory, formatProbeReport, formatScanAdvisory, probeRepo } from "./lib/probe.ts";
 import { buildProfile, classifyProfileArchetypes } from "./lib/profile.ts";
 import { redact } from "./lib/redact.ts";
 import { MEMORY_ENV, memoryOverride } from "./lib/container.ts";
@@ -163,14 +164,11 @@ function scenarioIds(a: Args): ScenarioId[] {
   return [...new Set(ids)] as ScenarioId[];
 }
 
-// Signs that agents already open PRs here: agent branch names in merges, or agent co-author trailers.
-function agentHistory(repo: string): string | null {
-  const r = git(["log", `--since=${windowStart(90)}`, "--format=%s%n%b", "-n", "500"], repo);
-  const text = r.stdout;
-  const branches = text.match(/\b(cursor|codex|claude|copilot|devin)\/[\w./-]+/gi) ?? [];
-  const trailers = text.match(/^Co-authored-by: .*(Cursor|Codex|Claude|Copilot|Devin)/gim) ?? [];
-  if (branches.length + trailers.length === 0) return null;
-  return [branches.length ? `${branches.length} agent branch ${branches.length === 1 ? "merge" : "merges"}` : "", trailers.length ? `${trailers.length} agent co-author ${trailers.length === 1 ? "trailer" : "trailers"}` : ""].filter(Boolean).join(" and ");
+function cmdProbe(a: Args): void {
+  const repo = repoOf(a);
+  const report = probeRepo(repo);
+  if (a.flags.json) log(JSON.stringify(report, null, 2));
+  else log(formatProbeReport(report));
 }
 
 function parseRegistryEnv(raw: string | undefined): string[] {
@@ -367,6 +365,7 @@ function cmdScan(a: Args): void {
     if (config.ignored) log(`Command config: ${config.ignored}.`);
     for (const r of config.rejected) log(`Command config ${r.at} refused: ${r.reason}`);
     audit.commandConfig = {
+      ...(config.source ? { source: config.source } : {}),
       digest: config.digest,
       entries: config.entries.map((entry) => ({
         component: entry.component,
@@ -488,6 +487,8 @@ function cmdScan(a: Args): void {
     log(scanExternalSystemsHint(agentWork, localForge));
   }
   log(`Contract: ${audit.contract.length} commands. Instructions: ${audit.instructions.length} items, ${instructionCounts(audit, rubric)}. Safety: ${blocking.length} blocking, ${heldForReview(audit).length} held for review, ${audit.safety.length - blocking.length - heldForReview(audit).length} listed.`);
+  const scanAdvisory = computeScanAdvisory(audit, rubric);
+  if (scanAdvisory) log(formatScanAdvisory(scanAdvisory));
   if (a.flags.strict) {
     // Only an item that holds a level fails the check; a wrong README or CONTRIBUTING line is listed in the report.
     const wrong = audit.instructions.filter((i) => i.result === "fail" && gatingInstruction(rubric, i));
@@ -1042,6 +1043,7 @@ function cmdStatus(a: Args): void {
   const preview = audit.profile ? buildSealedReport(JSON.parse(JSON.stringify(audit)) as Audit, rubric, readHistory(p), readRoadmap(p), repo, "") : null;
   const part1 = preview ? { heading: preview.report.executive.heading, headline: preview.report.executive.headline, ask: preview.report.executive.ask, gaps: preview.report.executive.gaps.map((g) => ({ itemId: g.itemId, text: g.text })), roadmapItems: preview.roadmap.items.map((i) => i.id) } : null;
   const levels = preview?.report.components.included ?? [];
+  const scanAdvisory = computeScanAdvisory(audit, rubric);
   const summary = {
     id: audit.id,
     tier: audit.tier,
@@ -1065,6 +1067,7 @@ function cmdStatus(a: Args): void {
     instructionsWrong: audit.instructions.filter((i) => i.result === "fail").map((i) => `${i.source}:${i.line} ${i.text}: ${i.reason}`),
     safety: audit.safety.map((s) => `${s.blocking ? "BLOCKING" : s.review && !s.waived ? "REVIEW" : "listed"} ${s.kind} ${s.file}${s.line ? ":" + s.line : ""}: ${s.detail}`),
     outcomes: audit.outcomes ? { window: audit.outcomes.window, agent: audit.outcomes.agent.opened, control: audit.outcomes.control.opened } : null,
+    scanAdvisory,
     part1,
     narration: preview ? { chosen: audit.narration, choices: preview.choices } : null,
   };
@@ -1074,6 +1077,7 @@ function cmdStatus(a: Args): void {
     for (const c of summary.components) log(`  ${c.id}: ${c.level}${Object.keys(c.scenarios).length ? `; scenarios ${Object.entries(c.scenarios).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}\n    ${Object.entries(c.conditions).map(([k, v]) => `${k} ${v}`).join("\n    ")}`);
     if (summary.instructionsWrong.length) log(`Wrong instructions:\n  ${summary.instructionsWrong.join("\n  ")}`);
     if (summary.safety.length) log(`Safety:\n  ${summary.safety.join("\n  ")}`);
+    if (scanAdvisory) log(formatScanAdvisory(scanAdvisory));
     if (part1) {
       log(`Part 1 now: ${part1.heading}\n  Headline: ${part1.headline}\n  Ask: ${part1.ask}`);
       if (part1.gaps.length) log(`Part 1 gaps:\n  ${part1.gaps.map((g) => `${g.itemId}: ${g.text}`).join("\n  ")}`);
@@ -1145,6 +1149,7 @@ function cmdDiff(a: Args): void {
     for (const l of d.levels) log(`  ${l.component} ${l.activity}: ${l.from} -> ${l.to}`);
     const flags = weakeningFlags(d.weakening);
     log(flags.length ? `  Review: ${flags.join(", ")}` : "  No weakened-test flags.");
+    for (const warn of suppressionWarnings(d.weakening)) log(`  Warning: ${warn}`);
   }
   if (weakeningFlags(d.weakening).some((f) => f !== "CI changed")) process.exitCode = 1;
 }
@@ -1499,6 +1504,24 @@ interface SubcommandHelp {
 const HELP_GROUPS: HelpGroup[] = ["Audit", "After an audit", "Session & safety"];
 
 const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
+  probe: {
+    group: "Audit",
+    summary: "Fast read-only pre-flight (bounded): detects monorepo size, active scope candidates, stacks and environment signals before init.",
+    usage: "readiness probe [--json] [--repo <path>]",
+    options: [
+      "--json          Emit machine-readable JSON (schema: agent-readiness/probe@1)",
+      "--repo <path>   Target repository path (default: current directory)",
+    ],
+    notes: [
+      "Strictly read-only: never runs repo commands, never exports the tree, and never writes .agent-readiness/.",
+      "Use before `readiness init` to check whether scoping with --scope or environment setup is warranted.",
+    ],
+    examples: [
+      "readiness probe",
+      "readiness probe --json",
+      "readiness probe --json --repo /path/to/repo",
+    ],
+  },
   check: {
     group: "Audit",
     summary: "Fast unsealed local check (60-120s): static hygiene, diff-scoped tests & untested lines, never writes .agent-readiness/.",
@@ -2085,7 +2108,8 @@ function subcommandOf(argv: string[]): string | undefined {
 }
 
 function logInvocation(argv: string[], code: number, cmd?: string): void {
-  if ((cmd ?? subcommandOf(argv)) === "check") return;
+  const name = cmd ?? subcommandOf(argv);
+  if (name === "check" || name === "probe") return;
   try {
     const repo = resolveRepo(process.cwd());
     const p = paths(repo);
@@ -2144,6 +2168,7 @@ async function main(): Promise<void> {
     registryFileMounts(process.env);
   }
   const table: Record<string, (a: Args) => void | Promise<void>> = {
+    probe: cmdProbe,
     check: cmdCheck,
     init: cmdInit,
     scan: cmdScan,

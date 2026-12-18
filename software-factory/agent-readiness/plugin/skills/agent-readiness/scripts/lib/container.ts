@@ -32,6 +32,13 @@ export function detectRuntime(preference: string = "auto"): Runtime | null {
   return r.status === 0 ? { bin: "docker" } : null;
 }
 
+// Fast bounded availability check for pre-init probing (never throws, respects SA_READINESS_RUNTIME=none).
+export function dockerAvailable(timeoutMs: number = 1000): boolean {
+  if ((process.env.SA_READINESS_RUNTIME || "auto") === "none") return false;
+  const r = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], { encoding: "utf8", timeout: timeoutMs });
+  return r.status === 0;
+}
+
 // Labels on every container an audit starts: the process that started it and the machine it ran on,
 // so the next init or replay can remove one whose process was killed before it could.
 export const OWNER_PID_LABEL = "sa.readiness.pid";

@@ -90,6 +90,7 @@ export interface ComponentPolicy {
   commands?: PolicyCommandInput[];
   servicesFile?: string;
   readinessProbe?: ReadinessProbe;
+  driveCommand?: string;
   backingStores?: string[];
   externalApis?: ExternalApiMode;
   contractPath?: string;
@@ -160,6 +161,7 @@ export interface ResolvedComponentPolicy {
   archetype?: Archetype;
   servicesFile?: string;
   readinessProbe?: ReadinessProbe;
+  driveCommand?: string;
   backingStores: string[];
   externalApis?: ExternalApiMode;
   contractPath?: string;
@@ -362,6 +364,15 @@ export function parsePolicyText(text: string, profile?: Profile, workingCopy: st
         out.rejected.push({ at: `components.${compId}.contractPath`, reason: `"contractPath" must be a relative path inside the repository, not ${JSON.stringify(compPolicy.contractPath)}` });
         delete compPolicy.contractPath;
       }
+      if (compPolicy.driveCommand !== undefined) {
+        const trimmedDrive = compPolicy.driveCommand.trim();
+        if (!trimmedDrive) {
+          out.rejected.push({ at: `components.${compId}.driveCommand`, reason: `"driveCommand" must not be blank` });
+          delete compPolicy.driveCommand;
+        } else {
+          compPolicy.driveCommand = trimmedDrive;
+        }
+      }
       if (compPolicy.commands) {
         compPolicy.commands.forEach((raw, i) => {
           validateCommandEntry(raw as unknown as Record<string, unknown>, `components.${compId}.commands[${i}]`, compId, POLICY_COMMAND_KINDS, assessed, profile, seen, lines, POLICY_FILE, out);
@@ -467,6 +478,7 @@ export function componentPolicy(loaded: LoadedPolicy | null, componentId: string
     ...(own?.archetype ?? wild?.archetype ? { archetype: own?.archetype ?? wild?.archetype } : {}),
     ...(own?.servicesFile ?? wild?.servicesFile ? { servicesFile: own?.servicesFile ?? wild?.servicesFile } : {}),
     ...(own?.readinessProbe ?? wild?.readinessProbe ? { readinessProbe: own?.readinessProbe ?? wild?.readinessProbe } : {}),
+    ...(own?.driveCommand ?? wild?.driveCommand ? { driveCommand: own?.driveCommand ?? wild?.driveCommand } : {}),
     backingStores: [...backingStores],
     ...(own?.externalApis ?? wild?.externalApis ? { externalApis: own?.externalApis ?? wild?.externalApis } : {}),
     ...(own?.contractPath ?? wild?.contractPath ? { contractPath: own?.contractPath ?? wild?.contractPath } : {}),
