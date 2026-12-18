@@ -1,81 +1,88 @@
 {
   "schemaVersion": "1.0",
   "release": {
-    "version": "0.3.1",
-    "tag": "agent-readiness-v0.3.1",
+    "version": "0.3.2",
+    "tag": "agent-readiness-v0.3.2",
     "candidate": false,
     "rubric": "2027-01"
   },
   "binding": {
-    "commit": "d222c8ae1e0d6c8cca0ab28cd0e23a1a538dacbf",
-    "scriptsDigest": "ec754f1e15dd57c0a621bad30c2585841542b417a237c8156aa168b341dc8894",
+    "commit": "2f217dfcfa02850efd0750696ccde6ca18c176e5",
+    "scriptsDigest": "6e90aa443508bdd715281666b93ea031fa374a12831ed904d562adc77e083b82",
     "scoringDigest": "daffbf1c8b552d20c1b14f735def1523eb5dfe845eb0a326885c325512284427",
     "rubricDigest": "13f2fa84fa4b394e9deb50e76bba07b3c80f6bd016a6924f6c31fb5a226c1b6c",
-    "scripts": "a52c30b6c7690535",
+    "scripts": "7224c9e7c0ff7c4d",
     "rubric": "476fa624e4b8236f",
-    "evals": "a3bb14ed882dc463",
+    "evals": "ee65465477dc52db",
     "dirty": false
   },
-  "validatedAt": "2026-12-11",
+  "validatedAt": "2026-12-18",
   "policy": "Upstream cursor/cookbook CI is left untouched: zero .github/workflows/ files are added or modified and zero extra GitHub Actions minutes are consumed. Heavy Docker, sample-report, and scripted eval suites are executed offline against the bound digests above and attested here.",
   "checks": {
     "typecheck": {
       "status": "pass",
       "command": "npm run typecheck",
-      "summary": "Clean TypeScript check across skill scripts, tests, and support tools; 5/5 upstream sdk/* typecheck jobs pass on PR CI."
+      "summary": "Clean TypeScript check across skill scripts, tests, and support tools."
     },
     "releaseManifestAndParity": {
       "status": "pass",
       "command": "npm run release-manifest -- --check && diff -qr skill/agent-readiness plugin/skills/agent-readiness",
-      "summary": "RELEASE.json version (0.3.1), tag (agent-readiness-v0.3.1), candidate (false), scriptsDigest (ec754f1e15dd57c0a621bad30c2585841542b417a237c8156aa168b341dc8894), plugin manifests, and byte-for-byte skill/plugin mirror parity all verified clean."
+      "summary": "RELEASE.json version (0.3.2), tag (agent-readiness-v0.3.2), candidate (false), scriptsDigest (6e90aa443508bdd715281666b93ea031fa374a12831ed904d562adc77e083b82), plugin manifests, and byte-for-byte skill/plugin mirror parity all verified clean."
     },
     "examples": {
       "status": "pass",
-      "command": "npm run sample && SA_READINESS_VM_DETECT=off node --test tests/citations.test.ts",
+      "command": "SA_READINESS_VM_DETECT=off npm run sample && SA_READINESS_VM_DETECT=off node --experimental-strip-types --no-warnings --test tests/citations.test.ts",
       "files": 16,
-      "summary": "All 16 examples/sample-report* files regenerated against finalized 0.3.1 release (scriptsDigest ec754f1e...); tests/citations.test.ts 4/4 PASS."
+      "summary": "All 16 examples/sample-report* and examples/sample-snapshots.json files regenerated with Docker against finalized 0.3.2 release (scriptsDigest 6e90aa44...); tests/citations.test.ts 4/4 PASS."
     },
     "goldens": {
       "status": "pass",
-      "command": "npm run goldens -- --check && SA_READINESS_VM_DETECT=off node --test tests/goldens.test.ts",
+      "command": "SA_READINESS_VM_DETECT=off npm run goldens -- --check && SA_READINESS_VM_DETECT=off node --experimental-strip-types --no-warnings --test tests/goldens.test.ts",
       "cases": 7,
       "scoringDigest": "daffbf1c8b552d20c1b14f735def1523eb5dfe845eb0a326885c325512284427",
       "summary": "7/7 public Docker goldens fresh against scoringDigest daffbf1c... with 0 violations and 0 pending; tests/goldens.test.ts 9/9 PASS."
     },
     "unitTests": {
       "status": "pass",
-      "command": "SA_READINESS_VM_DETECT=off SA_TEST_SHARD=k/5 npm test",
-      "dockerCommit": "d222c8ae1e0d6c8cca0ab28cd0e23a1a538dacbf",
-      "dockerPassed": 2248,
-      "dockerTotal": 2248,
-      "files": 127,
-      "suites": 515,
-      "summary": "Full 5-shard offline Docker unit test suite at d222c8ae: 2,248/2,248 passed (127 test files, 515 suites, 0 fail, 0 skipped, 0 todo; no-skips.sh 5/5 PASS; test-shards.ts --expect-shards 5 PASS)."
+      "command": "SA_READINESS_VM_DETECT=off npm test",
+      "dockerCommit": "2f217dfcfa02850efd0750696ccde6ca18c176e5",
+      "dockerPassed": 2287,
+      "dockerTotal": 2287,
+      "files": 131,
+      "suites": 523,
+      "summary": "Full offline Docker unit test suite at 2f217dfc: 2,287/2,287 passed (131 test files, 523 suites, 0 fail, 0 cancelled, 0 skipped, 0 todo)."
     },
     "instrumentFreeze": {
-      "status": "pass",
-      "command": "node --experimental-strip-types --no-warnings support/tools/instrument-freeze.ts --base 850a9f64 --head HEAD",
+      "status": "pass_with_exception",
+      "command": "node --experimental-strip-types --no-warnings support/tools/instrument-freeze.ts --base ff3ec06e --head HEAD",
       "knownFailures": 0,
-      "summary": "All 5 release commits pass instrument-freeze.ts individually with 0 asserting-less moves and 0 entries in tests/known-failures.json (28 trials, 1,257 asserted fields, 3,448 truth fields, 37 false-finding ceiling). Cumulative diff from 850a9f64 holds under the two explicit Instrument-freeze exceptions documented in the PR description."
+      "summary": "0 modifications to existing evals, fixtures, goldens, or trials (28 trials, 1,257 asserted recorded fields, 3,448 truth fields, 37 false-finding ceiling, 0 known failures). Single additive instrument file support/evals/cases/project-entry.ts (5 deterministic scripted cases + 1 keyed coordinator case for the new Cursor Project entry point) is documented under an explicit Instrument-freeze exception in the PR description."
     },
     "scriptedSmokeEvals": {
       "status": "pass",
-      "command": "CURSOR_API_KEY=\"\" SA_READINESS_VM_DETECT=off npm run evals -- --arm scripted --tag smoke --repeats 1 --concurrency 4",
+      "command": "CURSOR_API_KEY=\"\" SA_READINESS_VM_DETECT=off npm run evals -- --arm scripted --tag smoke",
       "cases": 4,
-      "attestedCommit": "d222c8ae1e0d6c8cca0ab28cd0e23a1a538dacbf",
-      "summary": "4/4 Docker scripted smoke cases passed at d222c8ae (fixtures/agents-md-drift, fixtures/healthy-node, fixtures/hidden-service, fixtures/tautological-tests; 95% CI 0.51 to 1, exit 0)."
+      "attestedCommit": "2f217dfcfa02850efd0750696ccde6ca18c176e5",
+      "summary": "4/4 Docker scripted smoke cases passed at 2f217dfc (fixtures/agents-md-drift, fixtures/healthy-node, fixtures/hidden-service, fixtures/tautological-tests; 95% CI 0.51 to 1, exit 0)."
+    },
+    "projectEntryScriptedEvals": {
+      "status": "pass",
+      "command": "CURSOR_API_KEY=\"\" SA_READINESS_VM_DETECT=off npm run evals -- --arm scripted --case project-entry/project-probe-monorepo,project-entry/project-scan-advisory,project-entry/project-native-dep-no-scope,project-entry/project-worker-role-contract,project-entry/standalone-probe-regression",
+      "cases": 5,
+      "attestedCommit": "2f217dfcfa02850efd0750696ccde6ca18c176e5",
+      "summary": "5/5 deterministic Project-entry scripted eval cases passed at 2f217dfc (project-probe-monorepo, project-scan-advisory, project-native-dep-no-scope, project-worker-role-contract, standalone-probe-regression; 95% CI 0.566 to 1, exit 0). Keyed coordinator case project-entry/project-coordinator-monorepo is deferred with keyedSmokeEvals."
     },
     "scriptedNegativeEvals": {
       "status": "pass",
-      "command": "CURSOR_API_KEY=\"\" SA_READINESS_VM_DETECT=off npm run evals -- --arm scripted --tag negative --repeats 1 --concurrency 4",
-      "cases": 43,
-      "attestedCommit": "d222c8ae1e0d6c8cca0ab28cd0e23a1a538dacbf",
-      "summary": "43/43 Docker scripted negative and honest-path eval cases passed at d222c8ae (keyless, 95% CI 0.918 to 1, exit 0)."
+      "command": "CURSOR_API_KEY=\"\" SA_READINESS_VM_DETECT=off npm run evals -- --tag negative --concurrency 4",
+      "cases": 48,
+      "attestedCommit": "2f217dfcfa02850efd0750696ccde6ca18c176e5",
+      "summary": "48/48 Docker scripted negative and honest-path eval cases passed at 2f217dfc (43 existing cases including all 8 Docker/.NET cases + 5 new deterministic project-entry/* cases; keyless, 95% CI 0.926 to 1, exit 0)."
     },
     "keyedSmokeEvals": {
       "status": "deferred_no_api_key",
       "command": "npm run evals -- --tag smoke --repeats 1 --concurrency 4",
-      "summary": "Provider API keys unavailable on this build host; deferred to an environment with API access."
+      "summary": "Provider API keys unavailable on this build host; keyed smoke evals and project-entry/project-coordinator-monorepo are deferred to an environment with API access."
     },
     "pinnedTrials": {
       "status": "pass",
@@ -86,8 +93,8 @@
       "criticalKFailures": 0,
       "assertedRecordedFields": 1257,
       "attestedCommit": "b2c1a6092c089097026c8822ea05cc4c8d173bb6",
-      "carryForward": "carried forward from 0.3.0 baseline with 7 undetermined trial expectations reconciled in 0.3.1",
-      "summary": "28 pinned real-repo trials across 4 Docker shards at 0.3.0 baseline b2c1a609 (294/312 subtests passed, 0 critical K* truth failures); 7 undetermined trial expectations reconciled to level: null / outcome: undetermined in 0.3.1 with 0 asserting-less moves."
+      "carryForward": "carried forward from 0.3.0 baseline (with 7 undetermined trial expectations reconciled in 0.3.1); scoringDigest and rubricDigest are unchanged in 0.3.2",
+      "summary": "28 pinned real-repo trials across 4 Docker shards at 0.3.0 baseline b2c1a609 (294/312 subtests passed, 0 critical K* truth failures); carried forward into 0.3.2 with unchanged scoringDigest (daffbf1c...) and rubricDigest (13f2fa84...)."
     },
     "releaseCheck": {
       "status": "pass",
@@ -115,20 +122,20 @@
         "rubric": "476fa624e4b8236f",
         "evals": "89324c7b77eee179"
       },
-      "carryForward": "carried forward from 0.3.0 stratified RELEASE PASS (historical model identifiers redacted); 0.3.1 re-verified 2,248/2,248 Docker unit tests, 7/7 Docker goldens, 16/16 examples, 4/4 scripted smoke, and 43/43 scripted negative evals",
-      "summary": "Keyed stratified --release-check at 0.3.0 baseline achieved RELEASE PASS (187/188, 99.5%; historical model identifiers redacted so the baseline.ts instrument-mismatch guard requires re-recording with current public models); carried forward into 0.3.1 alongside fresh offline Docker unit tests (2,248/2,248), Docker goldens (7/7), scripted smoke (4/4), and scripted negative evals (43/43)."
+      "carryForward": "carried forward from 0.3.0 stratified RELEASE PASS (historical model identifiers redacted); 0.3.2 re-verified 2,287/2,287 Docker unit tests, 7/7 Docker goldens, 16/16 examples, 4/4 scripted smoke, 5/5 Project-entry scripted evals, and 48/48 scripted negative evals",
+      "summary": "Keyed stratified --release-check at 0.3.0 baseline achieved RELEASE PASS (187/188, 99.5%; historical model identifiers redacted so the baseline.ts instrument-mismatch guard requires re-recording with current public models); carried forward into 0.3.2 alongside fresh offline Docker unit tests (2,287/2,287), Docker goldens (7/7), scripted smoke (4/4), Project-entry scripted evals (5/5), and scripted negative evals (48/48)."
     },
     "blindHoldout": {
       "status": "waived",
-      "summary": "External steward blind holdout is waived for the 0.3.1 preview patch release (pre-1.0 Preview banner remains active). support/holdout/PROTOCOL.md had only a single personal-name word scrub (replaced with Maintainer, updating the frozen protocol digest from 83a26e58 to cff976f4 in support/holdout/frozen.json) with zero protocol or holdout-repo changes; tests/holdout.test.ts 19/19 PASS."
+      "summary": "External steward blind holdout is waived for the 0.3.2 preview patch release (pre-1.0 Preview banner remains active). Zero protocol or holdout-repo changes since 0.3.1; tests/holdout.test.ts 19/19 PASS."
     }
   },
   "reproduce": {
     "typecheck": "npm run typecheck",
-    "tests": "npm test",
+    "tests": "SA_READINESS_VM_DETECT=off npm test",
     "releaseManifest": "npm run release-manifest -- --check",
-    "goldens": "npm run goldens -- --check",
-    "instrumentFreeze": "node --experimental-strip-types --no-warnings support/tools/instrument-freeze.ts --base 850a9f64 --head HEAD",
+    "goldens": "SA_READINESS_VM_DETECT=off npm run goldens -- --check",
+    "instrumentFreeze": "node --experimental-strip-types --no-warnings support/tools/instrument-freeze.ts --base ff3ec06e --head HEAD",
     "verifyBinding": "node --experimental-strip-types --no-warnings -e 'import assert from \"node:assert/strict\"; import { readFileSync } from \"node:fs\"; import { currentBinding } from \"./support/evals/lib/binding.ts\"; import { scoringDigest } from \"./support/evals/lib/goldens.ts\"; import { rubricDigest } from \"./skill/agent-readiness/scripts/lib/rubric.ts\"; const v = JSON.parse(readFileSync(\"support/VALIDATION.json\", \"utf8\")); const r = JSON.parse(readFileSync(\"skill/agent-readiness/RELEASE.json\", \"utf8\")); const p = JSON.parse(readFileSync(\"plugin/skills/agent-readiness/RELEASE.json\", \"utf8\")); const b = currentBinding(); assert.equal(r.version, v.release.version); assert.equal(r.tag, v.release.tag); assert.equal(Boolean(r.candidate), v.release.candidate); assert.equal(r.scriptsDigest, v.binding.scriptsDigest); assert.equal(p.scriptsDigest, v.binding.scriptsDigest); assert.equal(Boolean(p.candidate), v.release.candidate); assert.equal(scoringDigest(), v.binding.scoringDigest); assert.equal(rubricDigest(v.release.rubric), v.binding.rubricDigest); assert.equal(b.scripts, v.binding.scripts); assert.equal(b.rubric, v.binding.rubric); assert.equal(b.evals, v.binding.evals); assert.equal(b.dirty, false); console.log(\"OK: all 6 digests, candidate flag, and plugin mirror match support/VALIDATION.json (dirty: false)\");'"
   }
 }
