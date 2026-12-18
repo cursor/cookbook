@@ -39,7 +39,7 @@ Share of changes: the component's share of changed files over the last 90 days.
 - **Commands:** `bash scripts/agent-install.sh` (install; from .cursor/environment.json install); `bash scripts/agent-start.sh` (start; from .cursor/environment.json start); `npm run lint` (lint, api, in packages/api; from packages/api/package.json scripts.lint; from the manifest, declared); `npm run test` (test, api, in packages/api; from packages/api/package.json scripts.test; from the manifest, declared); `npm run lint` (lint, shared, in packages/shared; from packages/shared/package.json scripts.lint; from the manifest, declared); `npm run test` (test, shared, in packages/shared; from packages/shared/package.json scripts.test; from the manifest, declared); `npm run lint` (lint, worker, in packages/worker; from packages/worker/package.json scripts.lint; from the manifest, declared); `npm run test` (test, worker, in packages/worker; from packages/worker/package.json scripts.test; from the manifest, declared).
 - **Where they ran:** docker container, node:22-bookworm; the network is on for the install and build and switched off for tests, type-checks and planted faults, so a test that needs the internet fails here.
 - **Toolchains the doctor found:** node:22-bookworm: v22.23.5, 10.9.9.
-- **Reruns:** every step that ran has a command in part 5 that reruns it from a clean checkout of 96f424a.
+- **Reruns:** every step that ran has a command in part 5 that reruns it from a clean checkout of 1466633.
 
 </details>
 
@@ -288,6 +288,8 @@ Missing: hooks.
 | Sample env file | n/a | the code reads no environment variables of its own |
 | Worktree and port isolation | yes | no fixed ports or machine-specific absolute paths in the setup and scripts |
 | AGENTS.md length | yes | 35 words |
+| Always-loaded instruction context budget | yes | 47 always-loaded words across 2 files (AGENTS.md: 35 words, 1 always-applied .cursor/rules/ file: 12 words) |
+| Inline suppression hygiene | yes | 0 inline lint/type suppressions across 4 product source files (129 lines) |
 | A scripted way to drive the app | n/a | no app to drive: every assessed component is an exempt pure library |
 | Flaky test reruns | no | no flaky test reruns observed during this audit |
 
@@ -373,7 +375,7 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | AGENTS.md:6 | checks out | `npm run test -w shared` | in a clean docker container (node:22-bookworm) | it exited 0 | A command that passes the static checks runs in a copy of the repo and must exit 0. |
 | AGENTS.md:7 | checks out | `npm test` | in a clean docker container (node:22-bookworm) | it exited 0 | A command that passes the static checks runs in a copy of the repo and must exit 0. |
 | .cursor/skills/verify/SKILL.md:15 | checks out | `node --version && npm --version` | in a clean docker container (node:22-bookworm) | it exited 0 | A command that passes the static checks runs in a copy of the repo and must exit 0. |
-| .cursor/skills/verify/SKILL.md:70 | checks out | `npm run test` | in a clean docker container (node:22-bookworm) | it exited 0 | A command that passes the static checks runs in a copy of the repo and must exit 0. |
+| .cursor/skills/verify/SKILL.md:72 | checks out | `npm run test` | in a clean docker container (node:22-bookworm) | it exited 0 | A command that passes the static checks runs in a copy of the repo and must exit 0. |
 
 </details>
 
@@ -420,9 +422,9 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | `ev-023` | `context.instructions_verified` | repo | npm run test -w shared (ran in a clean container, under 1 s) | pass: AGENTS.md:6 `npm run test -w shared` replays |
 | `ev-024` | `context.instructions_verified` | repo | npm test (ran in a clean container, under 1 s) | pass: AGENTS.md:7 `npm test` replays |
 | `ev-025` | `context.instructions_verified` | repo | node --version && npm --version (ran in a clean container, under 1 s) | pass: .cursor/skills/verify/SKILL.md:15 `node --version && npm --version` replays |
-| `ev-026` | `context.instructions_verified` | repo | npm run test (ran in a clean container, under 1 s) | pass: .cursor/skills/verify/SKILL.md:70 `npm run test` replays |
+| `ev-026` | `context.instructions_verified` | repo | npm run test (ran in a clean container, under 1 s) | pass: .cursor/skills/verify/SKILL.md:72 `npm run test` replays |
 
-Rerun a step from a clean checkout of `96f424a`. Each command keeps the network on, where the audit ran tests and planted faults offline, and it writes into the folder it runs in: run it in a fresh clone, not your working checkout.
+Rerun a step from a clean checkout of `1466633`. Each command keeps the network on, where the audit ran tests and planted faults offline, and it writes into the folder it runs in: run it in a fresh clone, not your working checkout.
 
 - `ev-004`: `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e CI=1 -v "$PWD":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH="$PATH" exec bash -lc '\''export PATH="$SA_READINESS_IMAGE_PATH:$PATH"; unset SA_READINESS_IMAGE_PATH; mkdir -p "$HOME" && node --version && npm --version'\'''`
 - `ev-005`: `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e CI=1 -v "$PWD":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH="$PATH" exec bash -lc '\''export PATH="$SA_READINESS_IMAGE_PATH:$PATH"; unset SA_READINESS_IMAGE_PATH; mkdir -p "$HOME" && bash scripts/agent-install.sh'\'''`
@@ -445,19 +447,19 @@ Evidence strength, weakest to strongest: stated in docs, read from files, ran on
 
 ## About this report
 
-Audited Nov 30, 2026 at 96f424a. Eval run with a pinned seed; not a production result. Eval run with its clock set by SA_READINESS_NOW; not a production result. Outcomes come from a recorded PR file, not GitHub; not a production result. Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it.
+Audited Nov 30, 2026 at 1466633. Eval run with a pinned seed; not a production result. Eval run with its clock set by SA_READINESS_NOW; not a production result. Outcomes come from a recorded PR file, not GitHub; not a production result. Scripts match the agent-readiness-v0.3.2 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it.
 
-- **Audit:** aud-2026-11-30-96f424a-9e1c
-- **Commit:** 96f424a (clean tree)
+- **Audit:** aud-2026-11-30-1466633-a419
+- **Commit:** 1466633 (clean tree)
 - **Rubric:** 2027-01
 - **Permission tier:** local-exec
-- **Seal:** Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it
+- **Seal:** Scripts match the agent-readiness-v0.3.2 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** ec754f1e15dd
+- **Skill digest:** 6e90aa443508
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** docker container, node:22-bookworm; the network is on for the install and build and switched off for tests, type-checks and planted faults, so a test that needs the internet fails here
 - **Environment self-check:** passed: mount visible, mount writable, run user, git identity, network cut
-- **Stored in:** .agent-readiness/history/audits/aud-2026-11-30-96f424a-9e1c
+- **Stored in:** .agent-readiness/history/audits/aud-2026-11-30-1466633-a419
 
 ---
 

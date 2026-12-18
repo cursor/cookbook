@@ -934,6 +934,28 @@ export async function checkBootSmoke(input: BootSmokeInput): Promise<ServiceChec
     };
   }
 
+  const normalizeHttpUrl = (raw: string): string => {
+    try {
+      const u = new URL(raw.trim());
+      const host = u.hostname.toLowerCase() === "localhost" || u.hostname === "[::1]" ? "127.0.0.1" : u.hostname.toLowerCase();
+      const port = u.port || (u.protocol === "https:" ? "443" : "80");
+      const path = (u.pathname || "/").replace(/\/+$/, "") || "/";
+      return `${u.protocol}//${host}:${port}${path}${u.search}`;
+    } catch {
+      return raw.trim().replace(/\/+$/, "").toLowerCase();
+    }
+  };
+  const smokeFallbackToReadiness =
+    "url" in probe &&
+    (!input.smoke ||
+      (input.smoke.kind === "http" &&
+        typeof input.smoke.url === "string" &&
+        (!input.smoke.method || input.smoke.method.toUpperCase() === "GET") &&
+        normalizeHttpUrl(input.smoke.url) === normalizeHttpUrl(probe.url)));
+  const fallbackWarning =
+    smokeFallbackToReadiness && "url" in probe
+      ? `smoke check reused the readiness probe URL (${probe.url}) rather than a separate smoke path; verify a real user or API journey offline (for example via a verify-<app> skill or unified driver CLI)`
+      : null;
   const smoke: SmokeRequestSpec | null =
     input.smoke ?? ("url" in probe ? { kind: "http", url: probe.url, expectedStatus: probe.expectedStatus ?? 200 } : null);
   if (!smoke) {
@@ -991,6 +1013,8 @@ export async function checkBootSmoke(input: BootSmokeInput): Promise<ServiceChec
       probeAttempts: parsed.probeAttempts,
       smokePassed: parsed.smokeOk,
       smokeDetail: parsed.smokeDetail,
+      smokeFallbackToReadiness,
+      ...(fallbackWarning ? { warning: fallbackWarning } : {}),
       zeroOrphans: orphans.length === 0,
       orphans,
       durationMs,
@@ -1030,7 +1054,7 @@ export async function checkBootSmoke(input: BootSmokeInput): Promise<ServiceChec
       checkId: "service.boot_smoke",
       component: input.classification.component,
       outcome: "pass",
-      summary: `booted offline, passed readiness probe (${parsed.probeDetail}), verified E2E smoke (${parsed.smokeDetail}), and tore down with zero orphans`,
+      summary: `booted offline, passed readiness probe (${parsed.probeDetail}), verified E2E smoke (${parsed.smokeDetail}), and tore down with zero orphans${fallbackWarning ? ` (warning: ${fallbackWarning})` : ""}`,
       details,
     };
   }
@@ -1099,6 +1123,8 @@ export async function checkBootSmoke(input: BootSmokeInput): Promise<ServiceChec
     probeAttempts: probeResult.attempts,
     smokePassed: smokeResult.ok,
     smokeDetail: smokeResult.detail,
+    smokeFallbackToReadiness,
+    ...(fallbackWarning ? { warning: fallbackWarning } : {}),
     zeroOrphans: orphanReport.clean,
     orphans: orphanReport.orphans,
     durationMs,
@@ -1139,7 +1165,7 @@ export async function checkBootSmoke(input: BootSmokeInput): Promise<ServiceChec
     checkId: "service.boot_smoke",
     component: input.classification.component,
     outcome: "pass",
-    summary: `booted offline, passed readiness probe (${probeResult.detail}), verified E2E smoke (${smokeResult.detail}), and tore down with zero orphans`,
+    summary: `booted offline, passed readiness probe (${probeResult.detail}), verified E2E smoke (${smokeResult.detail}), and tore down with zero orphans${fallbackWarning ? ` (warning: ${fallbackWarning})` : ""}`,
     details,
   };
 }

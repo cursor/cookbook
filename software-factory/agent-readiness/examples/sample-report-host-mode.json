@@ -9,10 +9,10 @@
     "dirtyTree": false,
     "rubric": "2027-01",
     "tier": "local-exec",
-    "scriptsDigest": "ec754f1e15dd57c0a621bad30c2585841542b417a237c8156aa168b341dc8894",
+    "scriptsDigest": "6e90aa443508bdd715281666b93ea031fa374a12831ed904d562adc77e083b82",
     "seedPinned": true,
     "clockPinned": true,
-    "sealStatus": "Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it",
+    "sealStatus": "Scripts match the agent-readiness-v0.3.2 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it",
     "staleCopy": null,
     "previous": null,
     "storedAt": ".agent-readiness/history/audits/aud-2026-10-27-32729fb-cc66",
@@ -668,6 +668,18 @@
         "detail": "27 words"
       },
       {
+        "id": "instruction_context_budget",
+        "label": "Always-loaded instruction context budget",
+        "found": true,
+        "detail": "27 always-loaded words across 1 file (AGENTS.md: 27 words)"
+      },
+      {
+        "id": "suppression_hygiene",
+        "label": "Inline suppression hygiene",
+        "found": true,
+        "detail": "0 inline lint/type suppressions across 3 product source files (55 lines)"
+      },
+      {
         "id": "drive_app",
         "label": "A scripted way to drive the app",
         "found": null,
@@ -737,7 +749,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "doctor passed",
-        "durationMs": 98,
+        "durationMs": 86,
         "repro": "bash -lc 'node --version && npm --version'",
         "supersededBy": null
       },
@@ -749,7 +761,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "install passed",
-        "durationMs": 303,
+        "durationMs": 345,
         "repro": "bash -lc 'npm ci'",
         "supersededBy": null
       },
@@ -761,7 +773,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 114,
+        "durationMs": 113,
         "repro": "bash -lc 'npm ci && npm run lint'",
         "supersededBy": null
       },
@@ -773,7 +785,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "build passed",
-        "durationMs": 119,
+        "durationMs": 109,
         "repro": "bash -lc 'npm ci && npm run build'",
         "supersededBy": null
       },
@@ -785,7 +797,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "test passed (5 of 5 tests)",
-        "durationMs": 176,
+        "durationMs": 169,
         "repro": "bash -lc 'npm ci && npm run build && npm run test'",
         "supersededBy": null
       },
@@ -845,7 +857,7 @@
       },
       {
         "label": "Seal",
-        "value": "Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it"
+        "value": "Scripts match the agent-readiness-v0.3.2 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it"
       },
       {
         "label": "Integrity",
@@ -853,7 +865,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "ec754f1e15dd"
+        "value": "6e90aa443508"
       },
       {
         "label": "Planted faults",

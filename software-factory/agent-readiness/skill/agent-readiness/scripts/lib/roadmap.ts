@@ -43,6 +43,57 @@ interface Candidate {
 
 const EFFORT_ORDER: Record<Effort, number> = { small: 0, medium: 1, large: 2 };
 
+const REVIEW_CAPACITY_TEMPLATE: RubricTemplate = {
+  title: "Adopt reviewer proof artifacts to relieve Level 4 review bottlenecks",
+  effort: "small",
+  size: "Small: PR proof skills and verify-<app> feature maps",
+  ownerRole: "Engineering lead",
+  why: "Level 4 review-capacity telemetry tripped ({detail}). Attaching compact runtime proof artifacts compresses human review time.",
+  doneWhen: "A new audit measures merge latency ratio <= 1.5x and PR backlog ratio <= 1.5x under Level 4 outcomes.",
+  steps: [
+    {
+      title: "Attach reviewer proof artifacts on agent PRs",
+      detail: "Use companion proof skills (`walkthrough-artifacts`, `control-ui`, `control-cli`) so agent PRs include concise screenshots, recordings, DOM/ARIA snapshots, or terminal transcripts proving the change works.",
+    },
+    {
+      title: "Add or expand verify-<app> feature maps",
+      detail: "Document key user journeys under `.cursor/skills/verify-<app>/features/*.md` so agents drive the exact affected flows offline before opening a PR.",
+    },
+    {
+      title: "Re-measure review capacity",
+      detail: "Run `readiness outcomes` in the next window and confirm merge latency and PR backlog return within 1.5x.",
+    },
+  ],
+};
+
+export function trippedReviewCapacityDetail(audit: Audit, active?: ReadonlySet<string>): string | null {
+  const map = audit.level4Outcomes;
+  if (!map) return null;
+  const keys = active && active.size > 0 ? [...new Set([...active, "*"])] : Object.keys(map);
+  const reasons: string[] = [];
+  for (const key of keys) {
+    const rec = map[key];
+    const rc = rec?.reviewCapacity;
+    if (!rc || rc.met) continue;
+    for (const r of rc.reasons ?? []) {
+      if (!reasons.includes(r)) reasons.push(r);
+    }
+    if ((rc.reasons ?? []).length === 0) {
+      if (typeof rc.latencyRatio === "number" && rc.latencyRatio > (rc.maxLatencyRatio ?? 1.5)) {
+        reasons.push(`merge latency ratio ${rc.latencyRatio}x exceeds ${rc.maxLatencyRatio ?? 1.5}x`);
+      }
+      if (typeof rc.backlogRatio === "number" && rc.backlogRatio > (rc.maxBacklogRatio ?? 1.5)) {
+        reasons.push(`PR backlog ratio ${rc.backlogRatio}x exceeds ${rc.maxBacklogRatio ?? 1.5}x`);
+      }
+      if (typeof rc.staleOpenRate === "number" && rc.staleOpenRate > (rc.maxStaleOpenRate ?? 0.15)) {
+        reasons.push(`stale open PR share ${Math.round(rc.staleOpenRate * 100)}% exceeds ${Math.round((rc.maxStaleOpenRate ?? 0.15) * 100)}%`);
+      }
+      if (reasons.length === 0) reasons.push("Level 4 review-capacity guard was not met");
+    }
+  }
+  return reasons.length > 0 ? reasons.join("; ") : null;
+}
+
 function stateMaps(ctx: RoadmapContext): Map<string, StateMap> {
   const out = new Map<string, StateMap>();
   for (const [id, detail] of ctx.states) {
@@ -311,6 +362,7 @@ function expectedFor(c: Candidate, ctx: RoadmapContext): RoadmapItem["expected"]
   if (c.template === "toolchain" || c.template === "lockfile") return { outcome: "Agents, CI and laptops build with the same versions, preventing environment-only CI failures.", watch: watchFor("first_time_ci_pass", "repo", outcomes, rubric) };
   if (c.template === "delegate") return { outcome: `The next report has real agent PR numbers for ${scope}, which Level 3 is measured on.`, watch: watchFor("merged", scope, outcomes, rubric) };
   if (c.template === "drive") return { outcome: `Agents can show a change working in the running ${scope}, not only in its tests, so fewer merged agent PRs need reverting.`, watch: watchFor("reverted", scope, outcomes, rubric) };
+  if (c.template === "review_capacity") return { outcome: "Human review latency and open PR backlog return within the 1.5x Level 4 review-capacity guard as agent PR volume scales.", watch: watchFor("merged", "repo", outcomes, rubric) };
   if (c.template === "targets") return { outcome: "Each report shows how far agent PRs are from Level 3.", watch: watchFor("merged", "repo", outcomes, rubric) };
   return { outcome: "Approvals and targets have a named owner.", watch: watchFor("merged", "repo", outcomes, rubric) };
 }
@@ -440,6 +492,8 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
   const decisions: Candidate[] = [];
   decisions.push({ id: "owner", template: "owner", kind: "decision", component: "*", fixes: [], vars: {}, evidence: [] });
   const drive = rubric.templates.drive ? audit.signals?.find((s) => s.id === "drive_app") : undefined;
+  const anyAtLevel3Plus = ctx.components.some((x) => ctx.active.has(x.id) && (effectiveLevels.get(x.id) ?? 0) >= 3);
+  const reviewCapDetail = !ctx.decisionsOnly && anyAtLevel3Plus ? trippedReviewCapacityDetail(audit, ctx.active) : null;
   if (!ctx.decisionsOnly) {
     for (const c of ctx.components.filter((x) => ctx.active.has(x.id) && provenLevels.get(x.id) === 2)) {
       if ((effectiveLevels.get(c.id) ?? 2) === 2) {
@@ -447,6 +501,9 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
       }
       const undriven = drive?.undriven?.find((u) => u.id === c.id);
       if (undriven) decisions.push({ id: `drive:${c.id}`, template: "drive", kind: "rollout", component: c.id, fixes: [], vars: { component: c.id, surface: undriven.surface }, evidence: [] });
+    }
+    if (reviewCapDetail) {
+      decisions.push({ id: "review_capacity:repo", template: "review_capacity", kind: "rollout", component: "*", fixes: [], vars: { detail: reviewCapDetail }, evidence: [] });
     }
   }
   if (targetsDecideL3) {
@@ -458,7 +515,8 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
   const newOnes: RoadmapItem[] = [];
   for (const c of [...cands, ...decisions]) {
     currentIds.add(c.id);
-    const t = rubric.templates[c.template];
+    const t = rubric.templates[c.template] ?? (c.template === "review_capacity" ? REVIEW_CAPACITY_TEMPLATE : undefined);
+    if (!t) continue;
     const filled = placeWording(fromTemplate(t, c.vars), c, audit);
     if (c.template === "faults") {
       // Align roadmap target percentage with rubric.mutation.estimate.strongRate (e.g. 65% under 2027-01)
@@ -496,7 +554,7 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
     };
     if (existing) {
       Object.assign(existing, base);
-      if (existing.status === "done" && (c.kind === "fix" || c.template === "drive")) {
+      if (existing.status === "done" && (c.kind === "fix" || c.template === "drive" || c.template === "review_capacity")) {
         existing.status = "later";
         existing.closedAt = null;
         existing.closedBy = null;
@@ -546,6 +604,13 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
       const comp = item.id.split(":").pop()!;
       const nowDriven = drive !== undefined && ctx.components.some((c) => c.id === comp && c.assessed) && provenLevels.get(comp) === 2 && !drive.undriven?.some((u) => u.id === comp);
       if (nowDriven) {
+        item.status = "done";
+        item.closedAt = date;
+        item.closedBy = audit.id;
+      } else item.status = "later";
+    }
+    if (item.template === "review_capacity" && item.status !== "done") {
+      if (anyAtLevel3Plus && audit.level4Outcomes && Object.keys(audit.level4Outcomes).length > 0 && !reviewCapDetail) {
         item.status = "done";
         item.closedAt = date;
         item.closedBy = audit.id;
@@ -662,12 +727,14 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
     else if (item.template === "targets") item.unlocks = targetsDecideL3 ? "a definition of Level 3 for this repo" : "optional Level 4 team targets";
     else if (item.template === "delegate") item.unlocks = `measured agent work in ${item.id.split(":").pop()}`;
     else if (item.template === "drive") item.unlocks = `a way for agents to show a change working in the running ${item.id.split(":").pop()}; it changes no level`;
+    else if (item.template === "review_capacity") item.unlocks = "faster human review via walkthrough-artifacts, control-ui, control-cli, and verify-<app> feature maps to unblock Level 4 review capacity";
   }
   // Number newly added roadmap items in the same Level 1 -> 2 -> 3 -> 4 -> every-level order that
   // Section 4 displays (keeping `owner` first until recorded), so step numbers read monotonically.
   const levelBucket = (i: RoadmapItem): number => {
     if (i.template === "owner") return 0;
     if (i.template === "drive") return 5;
+    if (i.template === "review_capacity") return 4;
     if (i.template === "targets") return rubric.level3.teamTargetsDecide === false ? 4 : 3;
     if (i.kind === "rollout") return 3;
     const conds = i.fixes.map((f) => f.condition);
@@ -834,6 +901,7 @@ export function riskOf(item: RoadmapItem, ctx?: Pick<RoadmapContext, "components
   if (t === "toolchain") return { level: "medium", rationale: "Unpinned toolchain versions let agents, CI, and laptops drift onto incompatible runtimes." };
   if (t === "lockfile") return { level: "medium", rationale: "Unreproducible installs let dependency drift break agent runs independently of code changes." };
   if (t === "drive") return { level: "medium", rationale: "Without a scripted app-driving harness, unit tests can pass while the running app is broken." };
+  if (t === "review_capacity") return { level: "medium", rationale: "Observed review latency or open PR backlog exceeded 1.5x, bottlenecking autonomous throughput at Level 4." };
 
   if (t === "owner") return { level: "low", rationale: "Naming an owner establishes accountability for setup approvals, targets, and recurring rechecks." };
   if (t === "targets") return { level: "low", rationale: "Recording Level 3 targets defines the outcome bar for delegating work to agents." };

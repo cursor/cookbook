@@ -146,6 +146,8 @@ Missing: an environment setup, skills and hooks.
 | Sample env file | n/a | the code reads no environment variables of its own |
 | Worktree and port isolation | yes | no fixed ports or machine-specific absolute paths in the setup and scripts |
 | AGENTS.md length | yes | 27 words |
+| Always-loaded instruction context budget | yes | 27 always-loaded words across 1 file (AGENTS.md: 27 words) |
+| Inline suppression hygiene | yes | 0 inline lint/type suppressions across 3 product source files (55 lines) |
 | A scripted way to drive the app | n/a | no app to drive: every assessed component is an exempt pure library |
 
 These don't set a level. Only the drive-the-app signal can add a roadmap step: a later one, for a component already at Level 2.
@@ -224,15 +226,15 @@ Evidence strength, weakest to strongest: stated in docs, read from files, ran on
 
 ## About this report
 
-Audited Oct 27, 2026 at 32729fb. Eval run with a pinned seed; not a production result. Eval run with its clock set by SA_READINESS_NOW; not a production result. Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it.
+Audited Oct 27, 2026 at 32729fb. Eval run with a pinned seed; not a production result. Eval run with its clock set by SA_READINESS_NOW; not a production result. Scripts match the agent-readiness-v0.3.2 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it.
 
 - **Audit:** aud-2026-10-27-32729fb-cc66
 - **Commit:** 32729fb (clean tree)
 - **Rubric:** 2027-01
 - **Permission tier:** local-exec
-- **Seal:** Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it
+- **Seal:** Scripts match the agent-readiness-v0.3.2 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** ec754f1e15dd
+- **Skill digest:** 6e90aa443508
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** none: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container
 - **Stored in:** .agent-readiness/history/audits/aud-2026-10-27-32729fb-cc66

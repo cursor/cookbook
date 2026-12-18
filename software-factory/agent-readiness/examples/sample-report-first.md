@@ -253,6 +253,8 @@ Missing: an environment setup and hooks.
 | Sample env file | n/a | the code reads no environment variables of its own |
 | Worktree and port isolation | yes | no fixed ports or machine-specific absolute paths in the setup and scripts |
 | AGENTS.md length | yes | 42 words |
+| Always-loaded instruction context budget | yes | 54 always-loaded words across 2 files (AGENTS.md: 42 words, 1 always-applied .cursor/rules/ file: 12 words) |
+| Inline suppression hygiene | yes | 0 inline lint/type suppressions across 4 product source files (129 lines) |
 | A scripted way to drive the app | n/a | no app to drive: every assessed component is an exempt pure library |
 | Flaky test reruns | no | no flaky test reruns observed during this audit |
 
@@ -394,15 +396,15 @@ Evidence strength, weakest to strongest: stated in docs, read from files, ran on
 
 ## About this report
 
-Audited Oct 27, 2026 at b246b91. Eval run with a pinned seed; not a production result. Eval run with its clock set by SA_READINESS_NOW; not a production result. Outcomes come from a recorded PR file, not GitHub; not a production result. Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it.
+Audited Oct 27, 2026 at b246b91. Eval run with a pinned seed; not a production result. Eval run with its clock set by SA_READINESS_NOW; not a production result. Outcomes come from a recorded PR file, not GitHub; not a production result. Scripts match the agent-readiness-v0.3.2 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it.
 
 - **Audit:** aud-2026-10-27-b246b91-3534
 - **Commit:** b246b91 (clean tree)
 - **Rubric:** 2027-01
 - **Permission tier:** local-exec
-- **Seal:** Scripts match the agent-readiness-v0.3.1 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it
+- **Seal:** Scripts match the agent-readiness-v0.3.2 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** ec754f1e15dd
+- **Skill digest:** 6e90aa443508
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** docker container, node:22-bookworm; the network is on for the install and build and switched off for tests, type-checks and planted faults, so a test that needs the internet fails here
 - **Environment self-check:** passed: mount visible, mount writable, run user, git identity, network cut

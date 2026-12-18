@@ -539,9 +539,9 @@ export interface Audit {
   signals?: Signal[];
   // Read by the scan from the audited commit's waiver file; sealed with the rest of the audit.
   waivers?: WaiverRecord;
-  // The commands a maintainer named in the audited commit's .agent-readiness/config.json, which
-  // replaced the scan's of the same component and kind.
-  commandConfig?: { digest: string | null; entries: { component: string; kind: CommandKind; cmd: string; cwd: string; reason: string; by: string }[]; rejected: { at: string; reason: string }[]; ignored: string | null };
+  // The commands a maintainer named in the audited commit's .agent-readiness/policy.json (or legacy
+  // config.json), which replaced the scan's of the same component and kind.
+  commandConfig?: { source?: string; digest: string | null; entries: { component: string; kind: CommandKind; cmd: string; cwd: string; reason: string; by: string; sourceFile?: string }[]; rejected: { at: string; reason: string }[]; ignored: string | null };
   // Secret-shaped values in the repo's own text that the seal masked as [redacted:<type>].
   masked?: MaskedValue[];
   // Written by `readiness replay --held-out`; absent without the flag.
@@ -616,7 +616,21 @@ export interface AuditLevel4OutcomeRecord {
   agent: { opened: number; merged: number };
   control: { opened: number; merged: number };
   revertGate?: { met: boolean; measured: boolean; reasons: string[]; unavailable?: string };
-  reviewCapacity?: { met: boolean; reasons: string[] };
+  reviewCapacity?: {
+    met: boolean;
+    agentMedianDaysToMerge?: number | null;
+    controlMedianDaysToMerge?: number | null;
+    latencyRatio?: number | null;
+    maxLatencyRatio?: number;
+    openPrBacklog?: number;
+    baselineOpenPrBacklog?: number | null;
+    backlogRatio?: number | null;
+    maxBacklogRatio?: number;
+    staleOpenCount?: number;
+    staleOpenRate?: number;
+    maxStaleOpenRate?: number;
+    reasons: string[];
+  };
   teamTargets?: { applied: boolean; validSeal: boolean; met: boolean; reasons: string[] } | null;
   reasons: string[];
 }
@@ -655,7 +669,7 @@ export interface AuditLedgerRecord {
 
 // found is null when the signal doesn't apply, for example no AGENTS.md to measure.
 export interface Signal {
-  id: "ci" | "targeted_tests" | "env_sample" | "isolation" | "agents_md_length" | "drive_app" | "flaky_tests";
+  id: "ci" | "targeted_tests" | "env_sample" | "isolation" | "agents_md_length" | "instruction_context_budget" | "suppression_hygiene" | "drive_app" | "flaky_tests";
   label: string;
   found: boolean | null;
   detail: string;
@@ -945,7 +959,7 @@ export interface FaultReach {
   total: number;
 }
 
-export type PostLevel2GapKind = "toolchain" | "env_sample" | "missed_faults" | "targeted_tests" | "cursor_setup" | "drive_app" | "lockfile";
+export type PostLevel2GapKind = "toolchain" | "env_sample" | "missed_faults" | "targeted_tests" | "cursor_setup" | "drive_app" | "lockfile" | "suppression_hygiene" | "instruction_context_budget" | "review_capacity";
 
 export interface PostLevel2Gap {
   id: string;

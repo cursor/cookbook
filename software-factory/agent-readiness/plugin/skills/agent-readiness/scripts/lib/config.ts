@@ -22,6 +22,7 @@ export interface ConfigCommand {
 }
 
 export interface CommandConfig {
+  source?: string;
   digest: string | null;
   entries: ConfigCommand[];
   rejected: { at: string; reason: string }[];
@@ -39,6 +40,7 @@ export function loadCommandConfig(
   const loaded = loadPolicy(tree, profile, { policy: workingPolicy, config: workingCopy });
   if (!loaded) return null;
   return {
+    source: loaded.source,
     digest: loaded.digest,
     entries: loaded.commands,
     rejected: loaded.rejected,

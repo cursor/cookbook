@@ -11,6 +11,7 @@ import { universalToolchainPin } from "./toolchain-pins.ts";
 
 export interface PackageJson {
   name?: string;
+  bin?: string | Record<string, string>;
   scripts?: Record<string, string>;
   workspaces?: string[] | { packages?: string[] };
   engines?: Record<string, string>;

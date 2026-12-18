@@ -139,6 +139,7 @@
         },
         "servicesFile": { "type": "string", "minLength": 1 },
         "readinessProbe": { "$ref": "#/$defs/readinessProbe" },
+        "driveCommand": { "type": "string", "minLength": 1 },
         "backingStores": {
           "type": "array",
           "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" }

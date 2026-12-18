@@ -296,7 +296,7 @@ describe("a scripted way to drive the app (informational)", () => {
   test("an app with nothing to drive it is a gap, a library has nothing to drive, and a harness or verify skill counts", () => {
     const bare = signal(gitRepo(app));
     assert.deepEqual([bare.found, bare.undriven], [false, [{ id: "web", surface: "a `dev` script" }]]);
-    assert.match(bare.detail, /^none: no Playwright, Cypress or WebdriverIO specs, verify skill, smoke script or terminal harness, though there is an app to run in web \(a `dev` script\)$/);
+    assert.match(bare.detail, /^none: no unified driver CLI, policy driveCommand, control-ui\/control-cli harness, Playwright\/Cypress\/WebdriverIO specs, verify skill, smoke script or terminal harness, though there is an app to run in web \(a `dev` script\)$/);
     const lib = signal(gitRepo({ "package.json": JSON.stringify({ name: "lib", scripts: { test: "node --test" } }), "package-lock.json": "{}", "src/a.js": "export const a = 1;\n" }));
     assert.equal(lib.found, null);
     const pw = signal(gitRepo({ ...app, "playwright.config.ts": "export default {};\n" }));

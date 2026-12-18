@@ -215,7 +215,7 @@ export function canonicalRepoSlug(repo: string): string {
   return basename(repo);
 }
 
-function repoName(repo: string): string {
+export function repoName(repo: string): string {
   const remote = git(["config", "--get", "remote.origin.url"], repo);
   if (remote.ok && remote.stdout.trim()) {
     const raw = remote.stdout.trim().replace(/\/+$/, "");

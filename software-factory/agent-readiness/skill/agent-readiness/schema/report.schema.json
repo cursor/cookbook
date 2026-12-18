@@ -181,7 +181,7 @@
           "items": {
             "type": "object",
             "required": ["id", "label", "found", "detail"],
-            "properties": { "id": { "enum": ["ci", "targeted_tests", "env_sample", "isolation", "agents_md_length", "drive_app", "flaky_tests"] }, "found": { "type": ["boolean", "null"] } }
+            "properties": { "id": { "enum": ["ci", "targeted_tests", "env_sample", "isolation", "agents_md_length", "instruction_context_budget", "suppression_hygiene", "drive_app", "flaky_tests"] }, "found": { "type": ["boolean", "null"] } }
           }
         },
         "engineeringGaps": {
@@ -190,7 +190,7 @@
             "type": "object",
             "required": ["id", "kind", "title", "why", "payoff", "action"],
             "properties": {
-              "kind": { "enum": ["toolchain", "env_sample", "missed_faults", "targeted_tests", "cursor_setup", "drive_app", "lockfile"] }
+              "kind": { "enum": ["toolchain", "env_sample", "missed_faults", "targeted_tests", "cursor_setup", "drive_app", "lockfile", "suppression_hygiene", "instruction_context_budget", "review_capacity"] }
             }
           }
         },
