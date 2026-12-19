@@ -94,7 +94,7 @@ record="$(
 mkdir -p "$LOG_DIR"
 printf '%s\n' "$record" >>"$LOG_FILE"
 
-event="$(jq -r '.event' <<<"$record")"
+event="$(jq -r '.event' <<<"$record" | tr -d '\r')"
 case "$event" in
   beforeSubmitPrompt)
     printf '{"continue":true}\n'

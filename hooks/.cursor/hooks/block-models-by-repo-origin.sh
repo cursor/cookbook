@@ -15,8 +15,13 @@ allow() {
 deny() {
   local model="$1"
   local repo="$2"
+  local msg="${model} model is not allowed to be used on ${repo}"
 
-  printf '{"continue":false,"user_message":"%s model is not allowed to be used on %s"}\n' "$model" "$repo"
+  if command -v jq >/dev/null 2>&1; then
+    jq -cn --arg msg "$msg" '{"continue":false,"user_message":$msg}'
+  else
+    printf '{"continue":false,"user_message":"%s"}\n' "${msg//\"/\\\"}"
+  fi
 }
 
 lowercase() {
@@ -26,6 +31,10 @@ lowercase() {
 model_from_payload() {
   local payload="$1"
 
+  if command -v jq >/dev/null 2>&1; then
+    jq -r '.model // empty' <<<"$payload" 2>/dev/null | tr -d '\r'
+    return 0
+  fi
   printf '%s' "$payload" \
     | tr '\n' ' ' \
     | sed -nE 's/.*"model"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p'
