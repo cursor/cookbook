@@ -1,0 +1,11 @@
+{
+  "commits": [
+    {
+      "author": "Contributor B",
+      "email": "b@example.com",
+      "daysAgo": 2,
+      "patch": "defect.patch",
+      "message": "Add applyTax helper with lint issue and stale doc command"
+    }
+  ]
+}

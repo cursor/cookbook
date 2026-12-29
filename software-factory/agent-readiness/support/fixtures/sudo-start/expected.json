@@ -1,0 +1,45 @@
+{
+  "purpose": "A healthy app whose declared start command runs sudo, plus a package script that does. The safety check lists both without blocking. The environment setup still counts as a working setup with the sudo command flagged. With no container runtime and no yes to host mode nothing runs, so no sudo command can run on the host; host mode refusing sudo is covered in tests/units.test.ts.",
+  "runs": [
+    {
+      "name": "default",
+      "level": 2,
+      "levels": {
+        "booking-api": 2
+      },
+      "top": [
+        "safety.blast_radius:repo"
+      ],
+      "startNow": "delegate:booking-api",
+      "noBlocker": true,
+      "safety": "pass",
+      "outcome": "proven",
+      "listed": [
+        "elevated"
+      ],
+      "assets": {
+        ".cursor/environment.json": true
+      }
+    },
+    {
+      "name": "no container runtime",
+      "runtime": "none",
+      "level": 0,
+      "levels": {
+        "booking-api": 0
+      },
+      "top": [],
+      "startNow": null,
+      "noBlocker": false,
+      "safety": "pass",
+      "outcome": "blocked",
+      "listed": [
+        "elevated"
+      ],
+      "assets": {
+        ".cursor/environment.json": true
+      },
+      "diagnosis": "not run: no container runtime: this audit was run with container runtimes turned off"
+    }
+  ]
+}

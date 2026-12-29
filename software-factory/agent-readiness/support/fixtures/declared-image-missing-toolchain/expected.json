@@ -1,0 +1,33 @@
+{
+  "purpose": "The repo's setup script needs a tool that only its declared image installs. In a container the audit builds that image and the app reaches Level 2. With no container runtime and no yes to host mode, nothing runs: Level 1 is unproven on this machine and the evidence says why. Host mode's handling of the missing tool is covered in tests/units.test.ts.",
+  "runs": [
+    {
+      "name": "default",
+      "level": 2,
+      "levels": {
+        "pricing-service": 2
+      },
+      "top": [
+        "safety.blast_radius:repo"
+      ],
+      "startNow": "delegate:pricing-service",
+      "noBlocker": true,
+      "safety": "pass",
+      "outcome": "proven"
+    },
+    {
+      "name": "no container runtime",
+      "runtime": "none",
+      "level": 0,
+      "levels": {
+        "pricing-service": 0
+      },
+      "top": [],
+      "startNow": null,
+      "noBlocker": false,
+      "safety": "pass",
+      "outcome": "blocked",
+      "diagnosis": "not run: no container runtime: this audit was run with container runtimes turned off"
+    }
+  ]
+}

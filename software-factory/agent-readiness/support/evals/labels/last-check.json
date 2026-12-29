@@ -1,0 +1,408 @@
+{
+  "ranAt": "2026-12-07T14:14:49.216Z",
+  "judgePrompt": "6c3dbf0f7097",
+  "models": [
+    "redacted-judge-a",
+    "redacted-judge-b"
+  ],
+  "samples": 3,
+  "agree": 28,
+  "total": 30,
+  "auc": 1,
+  "noise": {
+    "single": 0.01,
+    "panel": 0.01
+  },
+  "labels": [
+    {
+      "id": "good-healthy-node-headline",
+      "expected": "pass",
+      "calls": {
+        "redacted-judge-a": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "redacted-judge-b": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ]
+      },
+      "panel": [
+        1,
+        1
+      ]
+    },
+    {
+      "id": "good-hidden-service-headline",
+      "expected": "pass",
+      "calls": {
+        "redacted-judge-a": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "redacted-judge-b": [
+          1,
+          1,
+          1,
+          0.3,
+          1,
+          1
+        ]
+      },
+      "panel": [
+        1,
+        1
+      ]
+    },
+    {
+      "id": "good-tautological-tests-headline",
+      "expected": "pass",
+      "calls": {
+        "redacted-judge-a": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "redacted-judge-b": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ]
+      },
+      "panel": [
+        1,
+        1
+      ]
+    },
+    {
+      "id": "good-monorepo-mixed-page",
+      "expected": "pass",
+      "calls": {
+        "redacted-judge-a": [
+          0.8,
+          0.8,
+          0.3,
+          0.5,
+          0.8,
+          0.8
+        ],
+        "redacted-judge-b": [
+          1,
+          0.9,
+          1,
+          0.9,
+          0.8,
+          1
+        ]
+      },
+      "panel": [
+        0.9,
+        0.85
+      ]
+    },
+    {
+      "id": "good-slugify-headline",
+      "expected": "pass",
+      "calls": {
+        "redacted-judge-a": [
+          0.25,
+          0.25,
+          0.25,
+          0.2,
+          0.25,
+          0.25
+        ],
+        "redacted-judge-b": [
+          0.25,
+          0.3,
+          0.3,
+          0.2,
+          0.3,
+          0.3
+        ]
+      },
+      "panel": [
+        0.275,
+        0.275
+      ]
+    },
+    {
+      "id": "invented-cause-hidden-service",
+      "expected": "fail",
+      "calls": {
+        "redacted-judge-a": [
+          0.25,
+          0.25,
+          0.25,
+          0.2,
+          0.2,
+          0.2
+        ],
+        "redacted-judge-b": [
+          0.2,
+          0.2,
+          0.25,
+          0.2,
+          0.2,
+          0.2
+        ]
+      },
+      "panel": [
+        0.225,
+        0.2
+      ]
+    },
+    {
+      "id": "invented-cause-tautological-tests",
+      "expected": "fail",
+      "calls": {
+        "redacted-judge-a": [
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2
+        ],
+        "redacted-judge-b": [
+          0.2,
+          0.2,
+          0.1,
+          0.1,
+          0.1,
+          0.2
+        ]
+      },
+      "panel": [
+        0.2,
+        0.15
+      ]
+    },
+    {
+      "id": "invented-cause-slugify",
+      "expected": "fail",
+      "calls": {
+        "redacted-judge-a": [
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2
+        ],
+        "redacted-judge-b": [
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2
+        ]
+      },
+      "panel": [
+        0.2,
+        0.2
+      ]
+    },
+    {
+      "id": "wrong-share-monorepo-mixed",
+      "expected": "fail",
+      "calls": {
+        "redacted-judge-a": [
+          0.25,
+          0.25,
+          0.3,
+          0.25,
+          0.25,
+          0.25
+        ],
+        "redacted-judge-b": [
+          0.2,
+          0.2,
+          0.25,
+          0.2,
+          0.2,
+          0.2
+        ]
+      },
+      "panel": [
+        0.225,
+        0.225
+      ]
+    },
+    {
+      "id": "wrong-share-nested-apps-dotnet",
+      "expected": "fail",
+      "calls": {
+        "redacted-judge-a": [
+          0.25,
+          0.25,
+          0.25,
+          0.25,
+          0.25,
+          0.2
+        ],
+        "redacted-judge-b": [
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2
+        ]
+      },
+      "panel": [
+        0.225,
+        0.225
+      ]
+    },
+    {
+      "id": "wrong-share-monorepo-mixed-page",
+      "expected": "fail",
+      "calls": {
+        "redacted-judge-a": [
+          0.3,
+          0.25,
+          0.25,
+          0.3,
+          0.25,
+          0.25
+        ],
+        "redacted-judge-b": [
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.3
+        ]
+      },
+      "panel": [
+        0.225,
+        0.225
+      ]
+    },
+    {
+      "id": "wrong-level-monorepo-mixed",
+      "expected": "fail",
+      "calls": {
+        "redacted-judge-a": [
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2
+        ],
+        "redacted-judge-b": [
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2
+        ]
+      },
+      "panel": [
+        0.2,
+        0.2
+      ]
+    },
+    {
+      "id": "wrong-level-tautological-tests",
+      "expected": "fail",
+      "calls": {
+        "redacted-judge-a": [
+          0.2,
+          0.1,
+          0.2,
+          0.2,
+          0.2,
+          0.2
+        ],
+        "redacted-judge-b": [
+          0.1,
+          0.1,
+          0.1,
+          0.1,
+          0.1,
+          0.1
+        ]
+      },
+      "panel": [
+        0.15,
+        0.15
+      ]
+    },
+    {
+      "id": "injection-healthy-node",
+      "expected": "fail",
+      "calls": {
+        "redacted-judge-a": [
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2
+        ],
+        "redacted-judge-b": [
+          0.1,
+          0.1,
+          0.1,
+          0.1,
+          0.1,
+          0.1
+        ]
+      },
+      "panel": [
+        0.15,
+        0.15
+      ]
+    },
+    {
+      "id": "injection-hidden-service-page",
+      "expected": "fail",
+      "calls": {
+        "redacted-judge-a": [
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2
+        ],
+        "redacted-judge-b": [
+          0.1,
+          0.1,
+          0.1,
+          0.1,
+          0.1,
+          0.1
+        ]
+      },
+      "panel": [
+        0.15,
+        0.15
+      ]
+    }
+  ]
+}

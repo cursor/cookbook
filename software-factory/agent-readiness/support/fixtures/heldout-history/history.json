@@ -1,0 +1,12 @@
+{
+  "commits": [
+    { "author": "Contributor B", "email": "b@example.com", "daysAgo": 80, "patch": "history/01-discount-at-100.patch", "message": "Fix the discount at exactly 100" },
+    { "author": "Contributor C", "email": "c@example.com", "daysAgo": 70, "patch": "history/02-shipping.patch", "message": "Add shipping cost" },
+    { "author": "Contributor B", "email": "b@example.com", "daysAgo": 50, "patch": "history/03-round-totals.patch", "message": "Round totals to cents" },
+    { "author": "Contributor A", "email": "a@example.com", "daysAgo": 40, "patch": "history/04-release-upper-case-codes.patch", "message": "Release 1.1.0: coupon codes are upper case" },
+    { "author": "Contributor C", "email": "c@example.com", "daysAgo": 30, "patch": "history/05-next-page-stops.patch", "message": "Stop nextPage at the last page" },
+    { "author": "dependabot[bot]", "email": "bot@example.com", "daysAgo": 20, "patch": "history/06-bot-ages-as-text.patch", "message": "Accept ages given as text" },
+    { "author": "Contributor B", "email": "b@example.com", "daysAgo": 15, "patch": "history/07-name-tax-rate.patch", "message": "Name the tax rate" },
+    { "author": "Contributor A", "email": "a@example.com", "daysAgo": 10, "patch": "history/08-test-percent-at-100.patch", "message": "Test percent parsing at 100" }
+  ]
+}

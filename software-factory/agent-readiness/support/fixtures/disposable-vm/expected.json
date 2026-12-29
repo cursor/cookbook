@@ -1,0 +1,32 @@
+{
+  "purpose": "The disposable-VM path end to end: with no container runtime, on a machine that shows a clear sign of being disposable, auto-detected cloud VM trust proves Level 2 on the VM with high confidence, labels every row by where it ran, and passes the 2027-01 lint canary. Where the VM can't cut the tests' network, as on GitHub-hosted runners, the offline condition is blocked there, so Level 2 is blocked rather than met.",
+  "runs": [
+    {
+      "name": "default",
+      "machine": "disposable_vm",
+      "level": 2,
+      "levels": {
+        "disposable-vm": 2
+      },
+      "top": [
+        "safety.blast_radius:repo"
+      ],
+      "startNow": "delegate:disposable-vm",
+      "noBlocker": true,
+      "safety": "pass",
+      "outcome": "proven",
+      "confidence": "high",
+      "networkOn": {
+        "level": 1,
+        "levels": {
+          "disposable-vm": 1
+        },
+        "top": [],
+        "startNow": null,
+        "noBlocker": false,
+        "outcome": "blocked",
+        "confidence": "low"
+      }
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+diff --git a/src/cart.js b/src/cart.js
+index 8e7ab7e..2591c6a 100644
+--- a/src/cart.js
++++ b/src/cart.js
+@@ -25,7 +25,10 @@ export function isAdult(age) {
+ }
+ 
+ export function nextPage(page, lastPage) {
+-  return page + 1;
++  if (page < lastPage) {
++    return page + 1;
++  }
++  return lastPage;
+ }
+ 
+ export function parsePercent(text) {
+diff --git a/test/cart.test.js b/test/cart.test.js
+index 493657b..c63e203 100644
+--- a/test/cart.test.js
++++ b/test/cart.test.js
+@@ -29,6 +29,7 @@ test("isAdult is true from 18", () => {
+ 
+ test("nextPage moves forward", () => {
+   assert.equal(nextPage(1, 3), 2);
++  assert.equal(nextPage(3, 3), 3);
+ });
+ 
+ test("parsePercent divides by 100 and rejects text", () => {

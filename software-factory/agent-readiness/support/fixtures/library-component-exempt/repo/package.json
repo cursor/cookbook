@@ -1,0 +1,17 @@
+{
+  "name": "library-component-exempt",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./src/pricing.js",
+  "exports": {
+    ".": "./src/pricing.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "lint": "node scripts/lint.mjs",
+    "test": "node --test"
+  }
+}

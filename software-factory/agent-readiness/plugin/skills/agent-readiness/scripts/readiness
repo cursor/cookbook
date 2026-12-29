@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+
+target="$0"
+while [ -L "$target" ]; do
+  link="$(readlink "$target")"
+  case "$link" in
+    /*) target="$link" ;;
+    *) target="$(dirname "$target")/$link" ;;
+  esac
+done
+dir="$(CDPATH="" cd -- "$(dirname "$target")" && pwd)"
+script="$dir/readiness.ts"
+
+if ! command -v node >/dev/null 2>&1; then
+  printf 'readiness: Node.js 22.14 or later is required, and `node` was not found on PATH.\n' >&2
+  exit 1
+fi
+
+ver="$(node -p 'process.versions.node')"
+major="${ver%%.*}"
+rest="${ver#*.}"
+minor="${rest%%.*}"
+
+if [ "$major" -lt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -lt 14 ]; }; then
+  printf 'readiness: The audit needs Node.js 22.14 or later for type stripping; this is %s. Install a newer Node (for example `nvm install 22`) and run it again.\n' "$ver" >&2
+  exit 1
+fi
+
+if { [ "$major" -eq 22 ] && [ "$minor" -lt 18 ]; } || { [ "$major" -eq 23 ] && [ "$minor" -lt 6 ]; }; then
+  exec node --experimental-strip-types --disable-warning=ExperimentalWarning "$script" "$@"
+fi
+
+exec node --disable-warning=ExperimentalWarning "$script" "$@"

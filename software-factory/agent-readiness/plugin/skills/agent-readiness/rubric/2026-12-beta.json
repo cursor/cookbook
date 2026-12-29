@@ -1,0 +1,925 @@
+{
+  "version": "2026-12-beta",
+  "changes": [
+    "Type-check canary (canary.typecheck): when a component's type-check command passes, the audit adds one known type error to the most recently changed TypeScript or Python file the component's tests import, in a throwaway copy. The type-check must fail on it and pass again once it is removed before the commands condition is met. A type-check that passes with the error in place doesn't check that file, so it no longer counts at Level 2. A component with no TypeScript or Python file its tests import is exempt, and the report says so.",
+    "Revert rate (outcomes.revertDays): part 3 reports the share of merged agent PRs, and of other PRs, that were reverted within 14 days of merging. Reverts are detected from revert PR bodies and titles and from \"This reverts commit\" lines on the default branch. The rate is reported only: no level, target or roadmap status depends on it.",
+    "A scripted way to drive the app: a new informational signal, never scored. It looks for Playwright, Cypress or WebdriverIO specs, a verify skill (and its feature map, if it has one), a smoke script or a terminal harness. When a Level 2 component has an app to run and none of these, the roadmap adds a later step, \"Give agents a way to drive\" it, after \"Give agents work in\" it.",
+    "\"Whether the lint command catches anything\" is listed as not assessed: the audit doesn't plant a lint error yet.",
+    "Proof environments (proof.environments): a pass proves Level 1 in a clean container or on a disposable machine, after the user's yes to host mode: one the audit detects from a clear sign (a Cursor Cloud Agent VM, a container, a GitHub-hosted runner), or one the user declares disposable when the audit can't tell. There the tests run with the network cut where it can be, or with it on, which the report states and which caps confidence at medium. Before any repo command a self-check of the environment runs; when it fails, every condition it would decide is blocked, never not met.",
+    "Planted faults (mutation.estimate): faults are planted in batches of 5 until the share the tests catch is decided, up to 20 with a clear result. Strong (met) when the one-sided 97.5% Wilson lower bound is at least 40% and the share caught at least 60%; weak (not met) when the one-sided 95% upper bound is below 70%; otherwise inconclusive, which leaves the faults condition undetermined rather than not met. At 5 faults, 5 caught is strong, 0 or 1 is weak, and 2 to 4 plant more. A suite that catches 40% of faults passes under 5% of the time and one that catches 80% fails under 2% (tests/level2-gates.test.ts). This replaces mutation.killRate, under which a 40% suite passed and a 60% suite failed about a third of the time. A run with a planted fault gets 10 times the clean run's duration, at least 30 seconds and never more than mutation.runTimeoutSec (mutation.timeoutFactor, mutation.minRunSec), so a fault that makes the suite hang doesn't spend the budget. A caught fault runs once (mutation.caughtRuns), each fault runs only the tests that import its file where a direct pytest or node --test run takes paths (mutation.scoped), and each fault is ranked by its own file, line and operator (mutation.identity \"fault\"), so editing a test never redraws the set, and a re-audit plants the last sealed audit's faults again first, missed ones first, but decides nothing before a whole batch of faults no sealed report has named.",
+    "Secret classes (safety.blockingSecretClasses): only a provider-shaped token, a private key with a body and a literal password in a URL for a real host block Level 2 in shipped code. A long value assigned to a name that sounds secret is shown with its name and length, never its value, since public client keys an app ships, test values and placeholders look the same. In the app's shipped code it holds Level 2 until it is fixed or waived (safety.reviewSecretClasses, amended for 0.2.1); in CI workflows and scripts, a docs site's config, seed data and generated files it is listed only: the safety condition is not met with \"N values need review: fix or waive\", and the value is never marked blocking. In tests, examples and documentation, and for a documented example key or a key header with no key, it is listed for review only. A waiver can name a value by file and name (src/config.py#API_KEY), so a line shift doesn't orphan it, and up to 200 waivers count, up from 50. Template URLs ({x}, {{x}}, %(x)s, ${x}) are placeholders. The secret step no longer says to add files to .gitignore: a tracked source or config file keeps its place and loses the value, and only a dotenv file is told to stop being tracked. The safety condition states the patterns and files it covered.",
+    "Instruction severities (severities.instructions \"agent_commands_and_paths\", amended for 0.2.1 from \"agent_commands\"): a wrong command or a wrong path in a file written for agents (AGENTS.md, CLAUDE.md, Cursor rules and skills, Copilot instructions) holds Level 2. Paths are read only from code spans and links, never from prose. Wrong README and CONTRIBUTING items are listed for the reader and don't gate.",
+    "Shares are of every counted change (components.unowned \"counted\"): changes that lie in no component or satellite are reported as the unowned share and count toward partial coverage, where earlier rubrics left them out of the denominator, so a repo whose components hold little of its work no longer reads as fully covered.",
+    "A folder name such as plugins/, tests/ or docs/ demotes the projects under it to satellites only while that folder holds less than components.satelliteHintShare (50%) of the changes, so a plugins/ folder holding most of the work stays components. Earlier rubrics demoted on the name alone.",
+    "Level 0 needs a repo failure (attribution.level0 \"attributed\"): a failed install, build or test holds Level 1 only when it is the repo's, either because an experiment showed it or because the step ran in an environment whose self-check passed and failed on its own terms. A failure the audit's own choices could explain, such as a test runner or system library missing from an image the audit picked, or an install that fails there without saying why, leaves Level 1 undetermined, with the one fact that would settle it. A component with test files and no test command the audit found is undetermined, not \"no tests\": no tests is a finding only when no test command is found and no file matches the language's test-file rule. Each failed test run gets at most one experiment (attribution.reruns): one that failed with the network cut runs once more with it on, and when it then passes, the failure is the audit's environment, Level 1 holds with the network on, the report says so, confidence is capped at medium, and its planted faults run with the network on as well; one that failed because git is missing from an image the audit picked runs again once the audit adds git, since the audit already sets the git identity tests use. An undetermined Level 1 is reported as undetermined, beside unproven, never as Level 0.",
+    "One verdict per result: every step that ran reads as passed, failed, blocked, undetermined or not run, the same word in the report, its counts, the roadmap, `readiness status` and the recheck, and \"failed\" means the repo's fault only. A place where a pass doesn't prove a check can't prove a failure either: a failed install, build or test in host mode, or on a VM this rubric doesn't count, is blocked on this machine rather than Level 0, unless an experiment there showed it the repo's. A recheck judges its steps by the same rule, with the audit's experiments, so only a step that fails for the repo lowers a level or fails the recheck. An instruction replayed in a clean container that fails for a reason the audit's image could explain is unproven, not wrong, and one that fails under `readiness run --instructions` on the host is never wrong. Make instructions are checked against GNUmakefile, makefile or Makefile, in the order make reads them, and the files they include; a target the audit can't rule out is replayed rather than called missing.",
+    "A repo fault needs a ground: a static fact of the audited commit, an experiment with a control, or a faithful run. A run is faithful when it ran in a place that proves the check, with the toolchain the repo declares (the toolchain check passed and every tool the audit added was added, or the image is the repo's own), from a command the repo declares, failing on its own terms: tests that fail by name or count, a compiler or linter diagnostic, the package manager's own error about the manifest or lockfile, or a refused connection in a test run. A known limit of this machine or of the audit's choices is blocked, and a credential or registry the audit wasn't given is blocked as access it needs; anything else is undetermined, with what would settle it. A wholesale install or build failure in an image the audit picked, for a repo that pins no toolchain, is undetermined until the repo pins it or declares its image; a test run where some tests pass and others fail by name stays the repo's. A command the audit guessed can't accuse the repo. A test run that ran no tests proves nothing. A failure again with the network on is judged as a run of its own. A declared image accuses only when one of its Dockerfile steps fails. A credential a failing step's output asks for is listed, never blocking. A secret blocks only in a file shown to be shipped, where no language's test-file rule and no test, mock, fixture, example, sample or story name matches; a URL password for a private address, or a production credential a test reads with a local default, is listed. No tests is a finding only when there is also no test runner among the component's dependencies, no script named for tests and no CI step in its folder. Confidence is at most medium when a deciding command was guessed or replaced, the image was overridden, a deciding result is a rerun after a failure, or Level 1 was proved on a disposable VM.",
+    "Done when, for the commands, faults and instructions steps: each names a new audit, never `readiness run`, which runs on the host and needs the user's yes. The faults step is done when an audit rates the tests strong, at least 60% of planted faults caught over enough faults to be sure, which is the estimate's own rule; 60% of too few faults is inconclusive. Its last step says what this rubric does: editing the tests never redraws the faults, and the next audit plants the missed ones again first.",
+    "Narration slots (part1): templates write the headline, the ask and the gaps from the audit's own records. An agent narrates by choosing ids from the report model: the component the headline names first, the condition and evidence it gives as the cause, passing steps it names as already working, and the roadmap item the ask is about, or what settles a level that isn't proven. The seal checks those ids and reads no narrated text, so part1 drops maxGapWords and levelNames, and maxHeadlineWords is the word limit the templates keep to. The headline names the components found but not assessed. The Level 1 condition labels say \"in a clean environment\", which is a clean container or a disposable VM the audit detects.",
+    "Amended Nov 28, 2026 (0.2.1; no audit had been released under this rubric). Not yet measured (level3.unmeasured \"not_measured\"): a fifth condition state, beside met, not met, blocked and unknown. A Level 3 or 4 the audit lacked an input for reads \"not yet measured\", never \"not met\": no Level 3 targets or owner recorded, no PR outcomes read, a window holding more PRs than gh returns at once, a window of the wrong length, or, for Level 4, too few back-to-back windows so far. Missed targets, too few agent PRs, and agent PR volume or change requests that miss Level 4's bar stay not met. Not yet measured never counts against the repo and never counts as met; unproven on this machine and undetermined stay level results, and a time-limit cutoff stays blocked. Owner (level3.owner \"required\"): Level 3 also needs an owner recorded with `readiness roadmap owner`; without one the targets are still measured and reported, and the component stays at Level 2 with the owner named as not yet measured.",
+    "Amended Nov 28, 2026 (0.2.1). Lockfile per component (conditions.lockfile.scope \"component\"): the lockfile condition is recorded for each component, from the installs that install it (its own, or the repo-wide one when it has none) and the lockfiles in its folder and theirs, so one unpinned package no longer fails every component. An audit replayed before this has one row for the repo, which stands for every component. A pip component pins only with a `requirements.txt` that pins every package with `==`: a `pyproject.toml` alone no longer counts as pinned. No standard level needs the condition; only the repo-wide scenario does.",
+    "Amended Nov 28, 2026 (0.2.1): offline tests at Level 2 (conditions \"clean.offline\", option 5A). Level 2, and the bug-fix, feature and repo-wide scenarios, need a component's tests to pass with the network cut. A test run that failed with the network cut and passed once it was on is run once more with it cut: only when that run fails again do the tests need the network, which holds the component at Level 1 citing all three runs. A pass there is a flaky failure, and a test run that failed fetching a dependency or plugin from a package registry is a gap in the install, not tests that need the network; both leave the condition undetermined. Where the machine can't cut the network (a disposable VM without it, or host mode), the condition is blocked, so the component reads Level 1 that could be Level 2. Planted faults still run with the network on when the tests need it, and their result says so. The first-PR scenario doesn't include it. An eval or release run bound to an earlier 2026-12-beta digest needs a new run."
+  ],
+  "scale": [
+    {
+      "level": 0,
+      "name": "Not bootable",
+      "plain": "not bootable",
+      "meaning": "A clean checkout can't install, build and pass its tests.",
+      "measuredBy": "audit"
+    },
+    {
+      "level": 1,
+      "name": "Bootable",
+      "plain": "bootable",
+      "meaning": "A clean checkout installs, builds and passes every test.",
+      "measuredBy": "audit"
+    },
+    {
+      "level": 2,
+      "name": "Verifiable",
+      "plain": "verifiable",
+      "meaning": "Agents can check their own work: the commands pass, the tests catch planted faults, the instructions are accurate and normal work needs no production access.",
+      "measuredBy": "audit"
+    },
+    {
+      "level": 3,
+      "name": "Delegable",
+      "plain": "delegable",
+      "meaning": "Agent PRs meet the outcome targets your team set, over at least 20 agent PRs in the window (never fewer than 10), and the repo has a recorded owner.",
+      "measuredBy": "outcomes"
+    },
+    {
+      "level": 4,
+      "name": "Scalable",
+      "plain": "scalable",
+      "meaning": "Those targets held over two back-to-back windows while agent PR volume at least doubled.",
+      "measuredBy": "outcomes"
+    }
+  ],
+  "strengths": [
+    "asserted",
+    "static",
+    "executed",
+    "clean_replay",
+    "outcome_validated"
+  ],
+  "strengthLabels": {
+    "asserted": "stated in docs",
+    "static": "read from files",
+    "executed": "ran on host",
+    "clean_replay": "ran in a clean container",
+    "outcome_validated": "confirmed by outcomes"
+  },
+  "checks": [
+    {
+      "id": "scope.profile",
+      "title": "Components and where changes land",
+      "scope": "repo",
+      "informational": true,
+      "why": "Levels follow the work, so the audit finds each package and its share of recent changes.",
+      "sources": []
+    },
+    {
+      "id": "scope.agent_assets",
+      "title": "Agent assets in the repo",
+      "scope": "repo",
+      "informational": true,
+      "why": "Shows what agent setup already exists and who maintains it. Not scored.",
+      "sources": []
+    },
+    {
+      "id": "bootstrap.cold_replay",
+      "title": "Setup works from a clean checkout",
+      "scope": "component",
+      "minStrengthForPass": "clean_replay",
+      "why": "Every agent starts from a clean checkout, so setup that only works on a prepared machine breaks every agent run.",
+      "sources": [
+        {
+          "claim": "In the BootstrapAgent study, a reusable, verified setup cut later agents' token use by 25.9% and build time by 22.3%.",
+          "caveat": "Measured on the study's benchmark repositories.",
+          "url": "https://arxiv.org/abs/2605.15815"
+        }
+      ]
+    },
+    {
+      "id": "verify.canonical_interface",
+      "title": "Build, lint, type-check and test commands pass",
+      "scope": "component",
+      "minStrengthForPass": "executed",
+      "why": "Agents need one known way to check their own work, and a type-check counts only once the audit has seen it fail on a type error it planted.",
+      "sources": []
+    },
+    {
+      "id": "verify.behavioral_oracle",
+      "title": "Tests catch planted faults",
+      "scope": "component",
+      "minStrengthForPass": "executed",
+      "why": "Green tests aren't proof that a change is right.",
+      "sources": [
+        {
+          "claim": "OpenAI estimated about 30% of SWE-Bench Pro's 731 public tasks were broken, including low-coverage tests that let incomplete fixes pass.",
+          "caveat": "An audit of one benchmark, not of customer repositories.",
+          "url": "https://openai.com/index/separating-signal-from-noise-coding-evaluations"
+        }
+      ]
+    },
+    {
+      "id": "context.instructions_verified",
+      "title": "Agent instructions are accurate",
+      "scope": "repo",
+      "minStrengthForPass": "executed",
+      "why": "Agents follow AGENTS.md, rules and skills literally, so a stale command costs more than a missing one. No outcome study yet measures how much these files help.",
+      "sources": []
+    },
+    {
+      "id": "safety.execution_boundary",
+      "title": "Normal work needs no production access",
+      "scope": "repo",
+      "minStrengthForPass": "static",
+      "why": "Agents run with whatever access setup gives them, so normal work must never need production credentials.",
+      "sources": []
+    }
+  ],
+  "conditions": {
+    "clean.install": {
+      "check": "bootstrap.cold_replay",
+      "scope": "component",
+      "label": "installs in a clean environment"
+    },
+    "clean.build": {
+      "check": "bootstrap.cold_replay",
+      "scope": "component",
+      "label": "builds in a clean environment"
+    },
+    "clean.test": {
+      "check": "bootstrap.cold_replay",
+      "scope": "component",
+      "label": "passes every test in a clean environment"
+    },
+    "clean.offline": {
+      "check": "bootstrap.cold_replay",
+      "scope": "component",
+      "label": "tests pass with the network cut"
+    },
+    "commands": {
+      "check": "verify.canonical_interface",
+      "scope": "component",
+      "label": "build, lint, type-check and test commands pass"
+    },
+    "faults": {
+      "check": "verify.behavioral_oracle",
+      "scope": "component",
+      "label": "tests catch planted faults"
+    },
+    "instructions": {
+      "check": "context.instructions_verified",
+      "scope": "repo",
+      "label": "agent instructions are accurate"
+    },
+    "safety": {
+      "check": "safety.execution_boundary",
+      "scope": "repo",
+      "label": "normal work needs no production access"
+    },
+    "toolchain": {
+      "check": "bootstrap.cold_replay",
+      "scope": "repo",
+      "label": "toolchain versions are pinned"
+    },
+    "lockfile": {
+      "check": "bootstrap.cold_replay",
+      "scope": "component",
+      "label": "a frozen install reproduces the lockfile"
+    }
+  },
+  "level1": [
+    "clean.install",
+    "clean.build",
+    "clean.test"
+  ],
+  "level2": [
+    "clean.offline",
+    "commands",
+    "faults",
+    "instructions",
+    "safety"
+  ],
+  "scenarios": [
+    {
+      "id": "first_pr",
+      "label": "First PR",
+      "level2": [
+        "commands",
+        "instructions",
+        "safety"
+      ]
+    },
+    {
+      "id": "bug_fixes",
+      "label": "Bug fixes",
+      "level2": [
+        "clean.offline",
+        "commands",
+        "faults",
+        "safety"
+      ]
+    },
+    {
+      "id": "features",
+      "label": "Features and refactors",
+      "level2": [
+        "clean.offline",
+        "commands",
+        "faults",
+        "safety",
+        "instructions"
+      ]
+    },
+    {
+      "id": "repo_wide",
+      "label": "Repo-wide changes",
+      "level2": [
+        "clean.offline",
+        "commands",
+        "faults",
+        "safety",
+        "toolchain",
+        "lockfile"
+      ]
+    }
+  ],
+  "level3": {
+    "minAgentPRs": 20,
+    "absoluteMinAgentPRs": 10,
+    "windowDays": 30,
+    "rule": "measured-window",
+    "floor": "at least 20 agent PRs in the window, and never fewer than 10 even when the team lowers the minimum",
+    "owner": "required",
+    "unmeasured": "not_measured"
+  },
+  "level4": {
+    "consecutiveWindows": 2,
+    "volumeMultiplier": 2,
+    "rule": "streak"
+  },
+  "components": {
+    "maxAssessed": 10,
+    "historyDays": 90,
+    "botAuthorPatterns": [
+      "[bot]",
+      "dependabot",
+      "renovate",
+      "github-actions"
+    ],
+    "generatedPatterns": [
+      "dist/",
+      "build/",
+      "coverage/",
+      ".min.js",
+      ".generated.",
+      "__generated__/"
+    ],
+    "lockfiles": [
+      "package-lock.json",
+      "pnpm-lock.yaml",
+      "yarn.lock",
+      "uv.lock",
+      "poetry.lock",
+      "Pipfile.lock"
+    ],
+    "unowned": "counted",
+    "satelliteHintShare": 0.5
+  },
+  "repoLevel": {
+    "activeShare": 0.1,
+    "hysteresisAudits": 2,
+    "partialCoverageShare": 0.2,
+    "rule": "the lowest level among active components, the assessed components with at least 10% of changes over 90 days; a component joins or leaves that set only after two audits on the same side of the line, except that one the last audit didn't have joins at once; when no assessed component reaches 10%, the largest sets it; and components the audit can't assess never set it",
+    "newComponentsJoin": true
+  },
+  "mutation": {
+    "perComponent": 5,
+    "minForPass": 3,
+    "estimate": {
+      "batch": 5,
+      "maxDecided": 20,
+      "maxPlanted": 30,
+      "strongConfidence": 0.975,
+      "strongLow": 0.4,
+      "strongRate": 0.6,
+      "weakConfidence": 0.95,
+      "weakHigh": 0.7
+    },
+    "seedFrom": "code",
+    "identity": "fault",
+    "languages": [
+      "ts",
+      "js",
+      "py",
+      "go",
+      "rust",
+      "java",
+      "kotlin",
+      "csharp",
+      "php",
+      "ruby"
+    ],
+    "operators": [
+      "boundary_flip",
+      "negate_condition",
+      "shift_by_one",
+      "swap_return",
+      "drop_throw_or_return",
+      "change_constant"
+    ],
+    "runTimeoutSec": 300,
+    "timeoutFactor": 10,
+    "minRunSec": 30,
+    "flakeRuns": 2,
+    "caughtRuns": 1,
+    "scoped": true,
+    "targeting": "files the component's tests cover (the files they import, or the source their language file names), most recently changed first"
+  },
+  "budgets": {
+    "commandTimeoutSec": 600,
+    "componentMinutes": 15,
+    "totalMinutes": 60
+  },
+  "safety": {
+    "blockingSecretClasses": [
+      "provider_token",
+      "private_key",
+      "url_credential"
+    ],
+    "reviewSecretClasses": [
+      "generic_assignment"
+    ]
+  },
+  "severities": {
+    "instructions": "agent_commands_and_paths"
+  },
+  "outcomes": {
+    "windowDays": 30,
+    "minRateN": 5,
+    "defaultFilter": {
+      "branchPrefixes": [
+        "cursor/"
+      ],
+      "labels": [],
+      "authors": [],
+      "coAuthorTrailers": []
+    },
+    "metrics": [
+      "opened",
+      "merged",
+      "first_time_ci_pass",
+      "changes_requested",
+      "median_days_to_merge",
+      "reverted_within_days",
+      "prs_adding_path",
+      "merged_by_activity_label"
+    ],
+    "activityLabels": {
+      "bug_fixes": [
+        "bug",
+        "fix",
+        "bugfix"
+      ],
+      "features": [
+        "feature",
+        "enhancement",
+        "refactor"
+      ]
+    },
+    "revertDays": 14
+  },
+  "part1": {
+    "maxHeadlineWords": 40,
+    "maxGaps": 3,
+    "bannedTerms": [
+      "first-push",
+      "oracle",
+      "replay",
+      "bootstrap",
+      "canonical",
+      "clean_replay",
+      "mutant",
+      "mutation",
+      "seal",
+      "evidence id",
+      "CI parity",
+      "trajectory"
+    ]
+  },
+  "effortX": {
+    "small": 0.2,
+    "medium": 0.45,
+    "large": 0.85
+  },
+  "matrixQuadrants": [
+    "Do first",
+    "Big unlocks",
+    "Quick fills",
+    "Later"
+  ],
+  "matrixImpact": "relative",
+  "templates": {
+    "owner": {
+      "title": "Name an owner for agent readiness",
+      "kind": "decision",
+      "effort": "small",
+      "size": "Small: one decision",
+      "ownerRole": "Engineering lead",
+      "decision": "Who owns agent readiness for this repo",
+      "why": "Someone has to approve setup changes, set outcome targets and watch the weekly recheck. Level 3 needs a recorded owner.",
+      "doneWhen": "An owner is recorded with `readiness roadmap owner`.",
+      "steps": [
+        {
+          "title": "Pick an owner",
+          "detail": "A person or team who approves setup changes and sets outcome targets."
+        },
+        {
+          "title": "Record it",
+          "detail": "`readiness roadmap owner \"<team or role>\"` stores it in `.agent-readiness/roadmap.json`."
+        }
+      ]
+    },
+    "clean.install": {
+      "title": "Make {component} install in a clean environment",
+      "effort": "small",
+      "size": "Small: install setup only",
+      "ownerRole": "Repo maintainer",
+      "why": "In a clean container, the frozen install for {component} fails: {diagnosis}.",
+      "doneWhen": "`readiness replay --component {component}` installs without errors.",
+      "steps": [
+        {
+          "title": "Reproduce it",
+          "detail": "Run `readiness replay --component {component}` and read the install output in the evidence log."
+        },
+        {
+          "title": "Fix the install",
+          "detail": "Commit the lockfile, declare missing system packages in the setup script, or pass registry variables with `--registry-env`."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Rerun `readiness replay --component {component}`."
+        }
+      ]
+    },
+    "clean.build": {
+      "title": "Make {component} build in a clean container",
+      "effort": "small",
+      "size": "Small: build setup only",
+      "ownerRole": "Repo maintainer",
+      "why": "In a clean container, the build for {component} fails: {diagnosis}.",
+      "doneWhen": "`readiness replay --component {component}` builds without errors.",
+      "steps": [
+        {
+          "title": "Reproduce it",
+          "detail": "Run `readiness replay --component {component}` and read the build output."
+        },
+        {
+          "title": "Fix the build",
+          "detail": "Usually a missing generated file, tool or environment variable that a prepared machine already has."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Rerun `readiness replay --component {component}`."
+        }
+      ]
+    },
+    "clean.test:service": {
+      "title": "Set up {service} for agents in {component}",
+      "effort": "small",
+      "size": "Small: setup scripts and environment config, no source changes",
+      "ownerRole": "Repo maintainer",
+      "decision": "Approve committing the setup files",
+      "why": "In a clean container, {component}'s tests fail because nothing starts {service}: {diagnosis}.",
+      "doneWhen": "`readiness replay --component {component}` passes every test.",
+      "steps": [
+        {
+          "title": "Ask the agent to fix it",
+          "detail": "Say \"fix the primary blocker\". It drafts install and start scripts and a `.cursor/environment.json` with `readiness draft-env`."
+        },
+        {
+          "title": "The agent proves it",
+          "detail": "`readiness replay --component {component}` must pass every test before the fix is offered."
+        },
+        {
+          "title": "Review and merge",
+          "detail": "Check that the start script only starts local services and names no production URLs."
+        },
+        {
+          "title": "Point Cloud Agents at it",
+          "detail": "A team admin sets the Cloud Agent environment to read `.cursor/environment.json`; committing the file alone changes no environment."
+        },
+        {
+          "title": "Re-audit",
+          "detail": "The next audit confirms Level 1 and can now plant faults in {component}."
+        }
+      ]
+    },
+    "clean.test:credential": {
+      "title": "Remove the production credential from {component}'s tests",
+      "effort": "medium",
+      "size": "Medium: test setup in {component}",
+      "ownerRole": "Repo maintainer",
+      "decision": "Which fake or sandbox value tests should use",
+      "why": "{component}'s tests fail without a production credential: {diagnosis}.",
+      "doneWhen": "`readiness replay --component {component}` passes every test with no credentials provided.",
+      "steps": [
+        {
+          "title": "Find the read",
+          "detail": "Look for the environment variable named in the test failure."
+        },
+        {
+          "title": "Use a test double",
+          "detail": "Fake the client in tests, or read a sandbox value from a checked-in test config."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Rerun `readiness replay --component {component}` with no credentials set."
+        }
+      ]
+    },
+    "clean.test:missing": {
+      "title": "Add tests and a test command to {component}",
+      "effort": "medium",
+      "size": "Medium: a test runner and first tests in {component}",
+      "ownerRole": "Component owner",
+      "decision": "Which behavior the first tests should pin down",
+      "why": "{component} has no test command, so neither agents nor reviewers can check a change automatically.",
+      "doneWhen": "`readiness replay --component {component}` runs the new tests and they pass.",
+      "researchCheck": "verify.behavioral_oracle",
+      "steps": [
+        {
+          "title": "Pick a runner the repo can install",
+          "detail": "For example `node --test`, Vitest or pytest, added as the `test` script."
+        },
+        {
+          "title": "Test the most changed code first",
+          "detail": "Assert results and edge cases for the files that change most often."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Run a new audit. It runs the tests in a clean container and plants faults they should catch."
+        }
+      ]
+    },
+    "clean.test": {
+      "title": "Make {component}'s tests pass from a clean checkout",
+      "effort": "medium",
+      "size": "Medium: test setup in {component}",
+      "ownerRole": "Repo maintainer",
+      "why": "In a clean container, {component}'s tests fail: {diagnosis}.",
+      "doneWhen": "`readiness replay --component {component}` passes every test.",
+      "steps": [
+        {
+          "title": "Reproduce it",
+          "detail": "Run `readiness replay --component {component}` and read the failing test output."
+        },
+        {
+          "title": "Fix what a prepared machine was hiding",
+          "detail": "Usually a missing service, tool, fixture file or environment variable."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Rerun `readiness replay --component {component}`."
+        }
+      ]
+    },
+    "clean.offline": {
+      "title": "Make {component}'s tests pass without the network",
+      "effort": "medium",
+      "size": "Medium: test setup in {component}",
+      "ownerRole": "Component owner",
+      "decision": "Which external calls the tests should stub, record or serve locally",
+      "why": "{component}'s tests pass only with the network on: they failed twice with it cut ({diagnosis}) and passed with it on in between, so an agent in a sandbox without internet gets red tests for a change that is right.",
+      "doneWhen": "An audit after the change runs {component}'s tests with the network cut, and they pass the first time.",
+      "steps": [
+        {
+          "title": "Find the calls",
+          "detail": "Run the tests with the network off, for example in `readiness replay --component {component}`, and note each host the failing tests reach."
+        },
+        {
+          "title": "Make them local",
+          "detail": "Stub or record each external call, or serve the file from the repo, so the tests decide pass or fail on the code alone."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Run a new audit. It runs the tests in a clean container with the network switched off."
+        }
+      ]
+    },
+    "commands": {
+      "title": "Fix the failing {kinds} command in {component}",
+      "effort": "small",
+      "size": "Small: one command in {component}",
+      "ownerRole": "Repo maintainer",
+      "why": "The {kinds} command for {component} fails at HEAD: {diagnosis}.",
+      "doneWhen": "A new audit runs every discovered command for {component} from a clean checkout, and each one passes.",
+      "steps": [
+        {
+          "title": "Reproduce it",
+          "detail": "Run `readiness run --component {component}` and read the failing command's output."
+        },
+        {
+          "title": "Fix it at HEAD",
+          "detail": "Agents rely on these commands to check their own work, so they must pass on a clean main branch."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Run a new audit. It runs every discovered command again from a clean checkout."
+        }
+      ]
+    },
+    "commands:canary": {
+      "title": "Make {component}'s type-check cover {file}",
+      "effort": "small",
+      "size": "Small: type-check config in {component}",
+      "ownerRole": "Repo maintainer",
+      "why": "The type-check command for {component} passed with a type error the audit planted in {file}, so it doesn't check that file.",
+      "doneWhen": "An audit after the change sees the type-check fail on the type error it plants in {component}, and pass once it is removed.",
+      "steps": [
+        {
+          "title": "Reproduce it",
+          "detail": "Add `{canary}` at the end of {file} and run `{command}` from {cwd}. It should fail; today it passes."
+        },
+        {
+          "title": "Point the type-check at the code",
+          "detail": "Include {file} and the rest of {component}'s source in the checker's config (the tsconfig `include` or `files` for TypeScript, the checked paths for mypy or pyright), and make sure the script runs a type checker rather than only loading the code."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Remove the line and run a new audit. It plants the same error and expects the type-check to fail on it."
+        }
+      ]
+    },
+    "faults": {
+      "title": "Make {component}'s tests catch wrong behavior",
+      "effort": "medium",
+      "size": "Medium: tests in {component} only",
+      "ownerRole": "Component owner",
+      "decision": "What the untested behavior in {files} should be",
+      "why": "The audit planted {planted} faults in {component} in a throwaway copy, and the tests caught {caught}.",
+      "doneWhen": "An audit after the change rates {component}'s tests strong: at least 60% of planted faults caught, over enough faults to be sure.",
+      "steps": [
+        {
+          "title": "Decide the intended behavior",
+          "detail": "For the files named here, write down what correct behavior is, including edge cases."
+        },
+        {
+          "title": "Write tests that pin it down",
+          "detail": "Assert results and edge cases, not just that code runs."
+        },
+        {
+          "title": "Prove it with a new audit",
+          "detail": "Run a new audit. Each fault is ranked by its own file, line and operator, so editing the tests never redraws them: the next audit plants the faults this one missed again first, then at least one batch of faults no report has named, so tests aimed only at the named faults don't carry a weak suite."
+        },
+        {
+          "title": "Review",
+          "detail": "`readiness diff` flags any deleted test or new skip marker, so nothing was weakened to pass."
+        }
+      ]
+    },
+    "instructions": {
+      "title": "Fix the stale agent instructions",
+      "effort": "small",
+      "size": "Small: {fileCount} instruction files",
+      "ownerRole": "Repo maintainer",
+      "why": "{failedCount} instructions agents would follow are wrong: {diagnosis}.",
+      "doneWhen": "A new audit replays every instruction command and checks every path, and each one passes.",
+      "steps": [
+        {
+          "title": "Fix each listed item",
+          "detail": "{itemList}"
+        },
+        {
+          "title": "Prove it",
+          "detail": "Run a new audit. It replays every instruction command and checks every path."
+        }
+      ]
+    },
+    "safety:secret": {
+      "title": "Remove committed secrets",
+      "effort": "small",
+      "size": "Small: {fileCount} files, plus rotating the secrets",
+      "ownerRole": "Security owner",
+      "decision": "Rotate the exposed secrets",
+      "why": "The repo contains {count} committed secrets ({types}); agents and their logs can read them.",
+      "doneWhen": "`readiness scan` reports no committed secrets.",
+      "steps": [
+        {
+          "title": "Rotate first",
+          "detail": "Treat every listed secret as exposed and rotate it before removing it."
+        },
+        {
+          "title": "Move the values out",
+          "detail": "{removal}"
+        },
+        {
+          "title": "Prove it",
+          "detail": "Rerun `readiness scan`."
+        }
+      ]
+    },
+    "safety:review": {
+      "title": "Review the values that look like secrets",
+      "effort": "small",
+      "size": "Small: {count} values in {fileCount} files",
+      "ownerRole": "Security owner",
+      "decision": "Whether each value is a secret",
+      "why": "Shipped code assigns {count} long values to names that sound secret. The audit can't tell a real secret from a public client key or a placeholder, so a reviewer decides: {itemList}.",
+      "doneWhen": "A new audit finds no value held for review: each is gone from the code or waived.",
+      "steps": [
+        {
+          "title": "Decide each value",
+          "detail": "For each listed value, decide whether it grants access. Public client keys, test values and placeholders don't."
+        },
+        {
+          "title": "Fix the real ones",
+          "detail": "Read a value that grants access from an environment variable or the secret store at run time and delete the literal; the file stays in the repository."
+        },
+        {
+          "title": "Waive the rest",
+          "detail": "Commit an entry to `.agent-readiness/waivers.json` with \"check\": \"safety.execution_boundary\" and \"match\": \"<file>#<name>\", which survives a line shift, with the reason and the reviewer."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Run a new audit. It reads the waivers from its commit."
+        }
+      ]
+    },
+    "safety:hook": {
+      "title": "Remove the network-piped install hook",
+      "effort": "small",
+      "size": "Small: package scripts",
+      "ownerRole": "Security owner",
+      "decision": "Whether the hook's script can be vendored and reviewed",
+      "why": "An install hook downloads and runs a script ({detail}); every agent install would run it unreviewed.",
+      "doneWhen": "`readiness scan` reports no network-piped hooks.",
+      "steps": [
+        {
+          "title": "Vendor or delete the script",
+          "detail": "Commit the script it downloads, reviewed, or remove the hook."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Rerun `readiness scan`."
+        }
+      ]
+    },
+    "safety:credential": {
+      "title": "Stop normal work from needing production credentials",
+      "effort": "medium",
+      "size": "Medium: test and build setup",
+      "ownerRole": "Security owner",
+      "decision": "Which sandbox credentials agents may use",
+      "why": "Normal build or test commands read production credentials ({detail}).",
+      "doneWhen": "`readiness scan` reports no production credential reads in normal work.",
+      "steps": [
+        {
+          "title": "Replace with sandbox values",
+          "detail": "Tests and builds use fakes or sandbox accounts."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Rerun `readiness scan` and `readiness replay`."
+        }
+      ]
+    },
+    "toolchain": {
+      "title": "Pin the toolchain versions",
+      "effort": "small",
+      "size": "Small: one or two version files",
+      "ownerRole": "Repo maintainer",
+      "why": "The repo doesn't pin {missing}, so agents and CI can build with different versions.",
+      "doneWhen": "`readiness scan` finds the pins.",
+      "steps": [
+        {
+          "title": "Add the pins",
+          "detail": "{advice}"
+        },
+        {
+          "title": "Prove it",
+          "detail": "Rerun `readiness scan` and `readiness replay`."
+        }
+      ]
+    },
+    "lockfile": {
+      "title": "Make the install reproducible from a lockfile",
+      "effort": "small",
+      "size": "Small: lockfile and install command",
+      "ownerRole": "Repo maintainer",
+      "why": "A frozen install doesn't reproduce exact dependencies: {diagnosis}.",
+      "doneWhen": "`readiness replay` reports a frozen install with the lockfile unchanged.",
+      "steps": [
+        {
+          "title": "Commit a lockfile",
+          "detail": "{advice}"
+        },
+        {
+          "title": "Prove it",
+          "detail": "Rerun `readiness replay`."
+        }
+      ]
+    },
+    "delegate": {
+      "title": "Give agents work in {component}",
+      "kind": "rollout",
+      "effort": "small",
+      "size": "Small: pick the work",
+      "ownerRole": "Component owner",
+      "decision": "Which tasks go to agents first, and who reviews them",
+      "why": "{component} is already at Level 2, so agents can check their own work there.",
+      "doneWhen": "Agent PRs in {component} appear in the outcome numbers.",
+      "steps": [
+        {
+          "title": "Pick 3 to 5 real tasks",
+          "detail": "Well-scoped tasks that touch only {component}."
+        },
+        {
+          "title": "Hand them to agents",
+          "detail": "Agents run the verify skill before they push."
+        },
+        {
+          "title": "Review as usual",
+          "detail": "The next audit counts these PRs by component."
+        }
+      ]
+    },
+    "drive": {
+      "title": "Give agents a way to drive {component}",
+      "kind": "rollout",
+      "effort": "medium",
+      "size": "Medium: one harness or verify skill",
+      "ownerRole": "Component owner",
+      "decision": "Which user journeys in {component} an agent must be able to show working",
+      "why": "{component} is at Level 2, so agents can run its tests and commands, but the audit found no scripted way to start it and use it as a user would ({surface}). Unit tests can pass while the running app is broken.",
+      "doneWhen": "The next audit's \"A scripted way to drive the app\" signal finds a harness or verify skill for {component}.",
+      "steps": [
+        {
+          "title": "Pick a harness",
+          "detail": "Playwright or Cypress for a web UI, an HTTP smoke script for a service, or a terminal harness for a CLI."
+        },
+        {
+          "title": "Write a verify skill around it",
+          "detail": "It launches the app, checks that it is ready, drives one real journey, keeps the evidence (a screenshot, a response or a transcript) and cleans up. List each feature with how a user reaches it and what proves it works."
+        },
+        {
+          "title": "Prove it once",
+          "detail": "Run it end to end from a clean checkout before agents rely on it. The audit lists it but doesn't score it yet."
+        }
+      ]
+    },
+    "targets": {
+      "title": "Set your Level 3 targets",
+      "kind": "decision",
+      "effort": "small",
+      "size": "Small: one decision",
+      "ownerRole": "Engineering lead",
+      "decision": "The merge rate, first-time CI pass rate and review load that mean agents handle work here",
+      "why": "Level 3 is measured against targets your team sets, and none are recorded yet.",
+      "doneWhen": "Targets are recorded with `readiness roadmap targets`.",
+      "steps": [
+        {
+          "title": "Agree the measures",
+          "detail": "Merge rate, first-time CI pass rate and reviewer change requests, over at least 20 agent PRs."
+        },
+        {
+          "title": "Record them",
+          "detail": "`readiness roadmap targets --merge-rate 0.7 --first-pass 0.6 --max-changes-requested 0.3`."
+        },
+        {
+          "title": "Read the next report",
+          "detail": "It shows the distance to each target."
+        }
+      ]
+    }
+  },
+  "notAssessed": [
+    "Whether CI matches the local commands",
+    "Flaky tests",
+    "The quality of error messages",
+    "How easily code can be found",
+    "Outcome checks on held-out tasks",
+    "Whether the lint command catches anything"
+  ],
+  "canary": {
+    "typecheck": true
+  },
+  "proof": {
+    "environments": [
+      "container",
+      "disposable_vm"
+    ]
+  },
+  "attribution": {
+    "level0": "attributed",
+    "reruns": [
+      "network",
+      "tool"
+    ]
+  }
+}

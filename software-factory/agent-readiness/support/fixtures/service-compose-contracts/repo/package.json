@@ -1,0 +1,16 @@
+{
+  "name": "service-compose-contracts",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "lint": "node scripts/lint.mjs",
+    "start": "node src/server.js",
+    "db:migrate": "node scripts/migrate.mjs",
+    "test": "node --test"
+  }
+}

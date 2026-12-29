@@ -1,0 +1,25 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 1111111..2222222 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -5,3 +5,4 @@ Pricing helpers. Source is in `src/pricing.js` and tests are in `test/`.
+ - Test: `npm test`
+ - Build: `npm run build`
+ - Lint: `npm run lint`
++- Ghost check: `npm run ghost-check`
+diff --git a/src/pricing.js b/src/pricing.js
+index 1111111..2222222 100644
+--- a/src/pricing.js
++++ b/src/pricing.js
+@@ -29,3 +29,11 @@ export function parsePercent(text) {
+   }
+   return n / 100;
+ }
++
++export function applyTax(amount, rate) {
++  console.log("applying tax", amount, rate);
++  if (amount <= 0) {
++    return 0;
++  }
++  return Math.round(amount * (1 + rate));
++}

@@ -1,0 +1,18 @@
+{
+  "purpose": "Pure library component (exempt: library_component) under 2027-01 D3=A: exports library helpers with no server or backing stores and reaches Level 2 without service runtime gates.",
+  "runs": [
+    {
+      "name": "default",
+      "level": 2,
+      "levels": {
+        "library-component-exempt": 2
+      },
+      "top": [
+        "safety.blast_radius:repo"
+      ],
+      "startNow": "delegate:library-component-exempt",
+      "noBlocker": true,
+      "safety": "pass"
+    }
+  ]
+}

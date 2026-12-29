@@ -1,0 +1,171 @@
+{
+  "schema": "agent-readiness/goldens@1",
+  "rank": [
+    [
+      "starlette:starlette",
+      "uuid:uuid",
+      "serilog:Serilog"
+    ],
+    [
+      "slugify:slugify",
+      "express:express",
+      "cli-progress:cli-progress"
+    ],
+    [
+      "create-t3-turbo:nextjs",
+      "create-t3-turbo:ui"
+    ]
+  ],
+  "goldens": [
+    {
+      "id": "slugify",
+      "repo": "sindresorhus/slugify",
+      "sha": "3b17b2e84b97624a683aafaa38184bf2746fab22",
+      "license": "MIT",
+      "toolchains": [
+        "js-ts"
+      ],
+      "shape": "single",
+      "reason": "A small, well-tested npm library with no services and no secrets, and no committed package-lock.json: under rubric 2027-01 (D2=A), per-component lockfile gating holds it at Level 1.",
+      "expect": {
+        "included": [
+          "slugify"
+        ],
+        "excluded": [],
+        "levels": {
+          "slugify": 1
+        }
+      }
+    },
+    {
+      "id": "express",
+      "repo": "expressjs/express",
+      "sha": "1c6f1b0fe4000977b9a7b4f34097e4d527dd9824",
+      "license": "MIT",
+      "toolchains": [
+        "js-ts"
+      ],
+      "shape": "single",
+      "reason": "A widely used npm package with lint and a large test suite, and no committed package-lock.json: under rubric 2027-01 (D2=A), per-component lockfile gating holds it at Level 1.",
+      "expect": {
+        "included": [
+          "express"
+        ],
+        "excluded": [],
+        "levels": {
+          "express": 1
+        }
+      }
+    },
+    {
+      "id": "cli-progress",
+      "repo": "npkgz/cli-progress",
+      "sha": "e2347a35a6c0922cfb0a077cf5ed21696fba46da",
+      "license": "MIT",
+      "toolchains": [
+        "js-ts"
+      ],
+      "shape": "single",
+      "reason": "A real mocha suite that tests only the formatter, so it catches too few planted faults: of the 11 places the audit can plant a fault in the files its tests import, the suite catches 1 (cli-progress-faults.json), so any draw of 5 is weak. It installs from yarn.lock and passes its 6 tests in a clean container: Level 1, the low middle.",
+      "expect": {
+        "included": [
+          "cli-progress"
+        ],
+        "excluded": [],
+        "levels": {
+          "cli-progress": 1
+        }
+      }
+    },
+    {
+      "id": "starlette",
+      "repo": "encode/starlette",
+      "sha": "2745bbc5afa2f8ce900d290bedca2bc5d3f3cfe8",
+      "license": "BSD-3-Clause",
+      "toolchains": [
+        "python"
+      ],
+      "shape": "single",
+      "reason": "A Python library that installs with uv from a lockfile and tests with pytest: the Python case.",
+      "expect": {
+        "included": [
+          "starlette"
+        ],
+        "excluded": [],
+        "levels": {
+          "starlette": 2
+        }
+      }
+    },
+    {
+      "id": "create-t3-turbo",
+      "repo": "t3-oss/create-t3-turbo",
+      "sha": "8f945b7bb3bfb3ca8358d48b1ff0214079bc11ee",
+      "license": "MIT",
+      "toolchains": [
+        "js-ts"
+      ],
+      "shape": "monorepo",
+      "reason": "A pnpm and Turborepo monorepo with nested apps (Expo, Next.js, TanStack Start) and shared packages, plus config packages under tooling/ that must be satellites: the monorepo with nested apps, and the low end, since none of its apps has a test command.",
+      "expect": {
+        "included": [
+          "expo",
+          "nextjs",
+          "tanstack-start",
+          "auth",
+          "db",
+          "ui"
+        ],
+        "excluded": [],
+        "levels": {
+          "expo": 0,
+          "nextjs": 0,
+          "tanstack-start": 0,
+          "auth": 0,
+          "db": 0,
+          "ui": 0
+        }
+      }
+    },
+    {
+      "id": "uuid",
+      "repo": "google/uuid",
+      "sha": "2d3c2a9cc518326daf99a383f07c4d3c44317e4d",
+      "license": "BSD-3-Clause",
+      "toolchains": [
+        "go"
+      ],
+      "shape": "single",
+      "reason": "A Go module with no dependencies: scored in the newest pinned Go image (it has no go line), it builds, passes its tests offline and its tests catch the planted faults, so Level 2.",
+      "expect": {
+        "included": [
+          "uuid"
+        ],
+        "excluded": [],
+        "levels": {
+          "uuid": 2
+        }
+      }
+    },
+    {
+      "id": "serilog",
+      "repo": "serilog/serilog",
+      "sha": "43105b35095337d77f022561a8f2d3db2f9a7937",
+      "license": "Apache-2.0",
+      "toolchains": [
+        "dotnet"
+      ],
+      "shape": "single",
+      "reason": "A .NET solution with source, test, approval, performance and NativeAOT projects, on the .NET 10 SDK with tests that also target net8.0 and net9.0. The audit adds the 8.0 and 9.0 runtimes and clang and zlib1g-dev (for the NativeAOT test app) to the SDK image; it builds, passes every test on every target offline, uses exact pinned PackageReference versions (D2=A), and its tests catch the planted faults: Level 2.",
+      "expect": {
+        "included": [
+          "Serilog"
+        ],
+        "excluded": [],
+        "levels": {
+          "Serilog": 2
+        }
+      }
+    }
+  ]
+}

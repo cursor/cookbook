@@ -1,0 +1,9 @@
+{
+  "schema": "agent-readiness/policy@1",
+  "components": {
+    "service-mocked-only": {
+      "archetype": "service",
+      "backingStores": ["postgres"]
+    }
+  }
+}

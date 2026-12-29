@@ -1,0 +1,12 @@
+diff --git a/test/cart.test.js b/test/cart.test.js
+index 312eb53..4d0c0e7 100644
+--- a/test/cart.test.js
++++ b/test/cart.test.js
+@@ -35,6 +35,7 @@ test("nextPage moves forward", () => {
+ 
+ test("parsePercent divides by 100 and rejects text", () => {
+   assert.equal(parsePercent("50"), 0.5);
++  assert.equal(parsePercent("100"), 1);
+   assert.throws(() => parsePercent("abc"), TypeError);
+ });
+ 

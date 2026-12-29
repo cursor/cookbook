@@ -1,0 +1,17 @@
+{
+  "schema": "agent-readiness/policy@1",
+  "components": {
+    "service-compose-contracts": {
+      "archetype": "service",
+      "backingStores": ["postgres"],
+      "externalApis": "contract_pinned",
+      "contractPath": "contracts/upstream.openapi.json",
+      "readinessProbe": {
+        "url": "http://127.0.0.1:18765/health",
+        "expectedStatus": 200,
+        "timeoutSec": 10,
+        "intervalMs": 100
+      }
+    }
+  }
+}

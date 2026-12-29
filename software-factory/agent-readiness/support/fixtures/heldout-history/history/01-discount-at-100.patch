@@ -1,0 +1,23 @@
+diff --git a/src/cart.js b/src/cart.js
+index 78ea9b4..3eb9b64 100644
+--- a/src/cart.js
++++ b/src/cart.js
+@@ -1,5 +1,5 @@
+ export function discount(amount) {
+-  if (amount > 100) {
++  if (amount >= 100) {
+     return amount - 10;
+   }
+   return amount;
+diff --git a/test/cart.test.js b/test/cart.test.js
+index 44b6ad8..eff273d 100644
+--- a/test/cart.test.js
++++ b/test/cart.test.js
+@@ -4,6 +4,7 @@ import { discount, isAdult, isValidCode, nextPage, parsePercent, tax, total } fr
+ 
+ test("discount takes 10 off large orders", () => {
+   assert.equal(discount(99), 99);
++  assert.equal(discount(100), 90);
+   assert.equal(discount(150), 140);
+ });
+ 
