@@ -1,6 +1,6 @@
 # DAG Task Runner
 
-Decompose a task into a JSON DAG, run each node as a Cursor SDK local subagent in topological order, and stream live status into a [Cursor Canvas](https://cursor.com/docs/canvases) that hot-reloads on every state change.
+Decompose a task into a JSON DAG, run each node as a Cursor SDK local subagent in topological order, and stream live status into a [Cursor Canvas](https://cursor.com/docs/agent/tools/canvas) that hot-reloads on every state change.
 
 ![Live DAG Canvas preview](docs/demo_vid_dag.gif)
 
