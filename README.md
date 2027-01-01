@@ -52,6 +52,10 @@ A minimal command-line interface that lets you spawn Cursor agents from your ter
 
 Decompose a task into a JSON DAG, fan it out across local subagents, and stream live status into a Cursor Canvas that hot-reloads on every state change. Ships as both a runnable example and a copyable Cursor skill at [`.cursor/skills/dag-task-runner`](.cursor/skills/dag-task-runner).
 
+### [x402 paid tool](sdk/x402-paid-tool)
+
+An agent needs to know a paid API's price before it spends anything. This recipe lets a Cursor agent check what a paid web service would charge before any money moves. The live example runs on Celo.
+
 ### [Perl bridge adapter](sdk/perl-bridge-adapter)
 
 A miniature Cursor SDK in Perl on the open [`sdk.v1` bridge](https://github.com/cursor/sdk-bridge). Shows how to spawn `cursor-sdk-bridge`, speak Connect JSON, and run one local agent turn without a first-party SDK.
