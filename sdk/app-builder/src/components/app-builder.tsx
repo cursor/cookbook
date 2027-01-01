@@ -64,6 +64,7 @@ import {
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { cn } from "@/lib/utils"
+import { requestSessionWithRestartRecovery } from "@/lib/app-builder/session-recovery"
 
 type Session = {
   id: string
@@ -342,10 +343,13 @@ export function AppBuilder() {
       }))
 
       try {
-        const data = await requestSession(
-          validSavedApiKey,
+        const data = await requestSessionWithRestartRecovery(
+          (sessionId) =>
+            requestSession(validSavedApiKey, sessionId, {
+              persistApiKey: hasValidSavedApiKey,
+            }),
           restoredSessionId,
-          { persistApiKey: hasValidSavedApiKey }
+          isUnknownSessionError
         )
 
         if (cancelled) {
@@ -750,9 +754,14 @@ export function AppBuilder() {
     }))
 
     try {
-      const data = await requestSession(trimmedApiKey, restoredSessionId, {
-        persistApiKey: options.persist,
-      })
+      const data = await requestSessionWithRestartRecovery(
+        (sessionId) =>
+          requestSession(trimmedApiKey, sessionId, {
+            persistApiKey: options.persist,
+          }),
+        restoredSessionId,
+        isUnknownSessionError
+      )
 
       restoredConversationIdsRef.current.add(conversationId)
       applySession(conversationId, data)
@@ -887,9 +896,14 @@ export function AppBuilder() {
     }))
 
     try {
-      const data = await requestSession(validSavedApiKey, restoredSessionId, {
-        persistApiKey: Boolean(validSavedApiKey),
-      })
+      const data = await requestSessionWithRestartRecovery(
+        (sessionId) =>
+          requestSession(validSavedApiKey, sessionId, {
+            persistApiKey: Boolean(validSavedApiKey),
+          }),
+        restoredSessionId,
+        isUnknownSessionError
+      )
       restoredConversationIdsRef.current.add(conversationId)
       applySession(conversationId, data)
       setHasSavedApiKey(true)
@@ -3862,6 +3876,10 @@ class SessionRequestError extends Error {
 
 function isMissingApiKeyError(error: unknown) {
   return error instanceof SessionRequestError && error.code === "missing_api_key"
+}
+
+function isUnknownSessionError(error: unknown) {
+  return error instanceof SessionRequestError && error.code === "unknown_session"
 }
 
 async function requestSession(
