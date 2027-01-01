@@ -43,6 +43,8 @@ jobs:
             check: pnpm exec tsc --noEmit && pnpm lint
           - dir: sdk/app-builder
             check: pnpm exec tsc --noEmit && pnpm lint
+          - dir: sdk/x402-paid-tool
+            check: pnpm typecheck
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
@@ -83,6 +85,8 @@ jobs:
             check: pnpm exec tsc --noEmit
           - dir: sdk/app-builder
             check: pnpm exec tsc --noEmit
+          - dir: sdk/x402-paid-tool
+            check: pnpm typecheck
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
